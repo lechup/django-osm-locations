@@ -206,10 +206,11 @@ Krakuszowice. Two multiplicative factors fix that:
   Override with `LOCATIONS_TYPE_BOOSTS`.
 - **size** — population where OSM provides it, area otherwise, both damped by a
   logarithm so size nudges the order rather than dictating it. A street has
-  neither and few districts have a population, so they rank by that of the
-  place they are in (`place_population` in the index): `Marszałkowska` is
-  Warszawa's first, and `Nowa Huta` the district of Kraków before the villages
-  of the name.
+  neither, so it ranks by the population of the place it is in
+  (`place_population` in the index), and so does a district, people of its own
+  or not: `Marszałkowska` is Warszawa's first, `Nowa Huta` the district of
+  Kraków before the villages of the name, and `Düsseldorf, Holthausen` is
+  Düsseldorf's before the one in Mülheim.
 
 Both apply only when there is a `q`; without one, results are sorted by size
 anyway.
@@ -221,6 +222,8 @@ Wrocławskie. A translation typed whole — `Warsaw` — counts as the native na
 typed whole. And the name of the place something is in counts above the rest
 of its ancestry, since a city is often called what its region is: `Calle de
 Granada 28, Madrid` is in Madrid, not in Leganés in the Comunidad de Madrid.
+A district's own name is not searched again in the districts above it:
+Mülheim's Holthausen lies in Menden-Holthausen, which for it is Menden.
 Among addresses the number typed comes first: `14`, then `14a`, then `142`.
 
 `prefer=lon,lat` is where the person asking is. Of the hundred streets called
