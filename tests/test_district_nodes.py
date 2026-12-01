@@ -106,6 +106,33 @@ class TestMerge:
         point.refresh_from_db()
         assert not point.is_merged
 
+    def test_a_point_just_over_the_border_of_its_name_in_the_same_town(self):
+        """Grafenberg, a point a few hundred metres over its border, in Ludenberg."""
+        Place.objects.create(name='Düsseldorf', border=MultiPolygon(square(6.70, 51.15, 0.2)))
+        border = PlaceSubarea.objects.create(name='Grafenberg', border=MultiPolygon(square(6.80, 51.23, 0.02)))
+        point = PlaceSubarea.objects.create(name='Grafenberg', center=Point(6.8240, 51.24), node_osm_id=18)
+        assert BaseImporter._merge_district_points() == (1, 0)
+        point.refresh_from_db()
+        assert point.is_merged and point.merged_into_id == border.id
+
+    def test_a_point_further_than_that_stays(self):
+        Place.objects.create(name='Düsseldorf', border=MultiPolygon(square(6.70, 51.15, 0.2)))
+        PlaceSubarea.objects.create(name='Grafenberg', border=MultiPolygon(square(6.80, 51.23, 0.02)))
+        point = PlaceSubarea.objects.create(name='Grafenberg', center=Point(6.84, 51.24), node_osm_id=19)
+        assert BaseImporter._merge_district_points() == (0, 0)
+        point.refresh_from_db()
+        assert not point.is_merged
+
+    def test_a_point_over_the_town_line_stays(self):
+        """Bövinghausen in Dortmund, and the one of Castrop-Rauxel next to it."""
+        Place.objects.create(name='Dortmund', border=MultiPolygon(square(7.30, 51.45, 0.1)))
+        Place.objects.create(name='Castrop-Rauxel', border=MultiPolygon(square(7.20, 51.45, 0.1)))
+        PlaceSubarea.objects.create(name='Bövinghausen', border=MultiPolygon(square(7.28, 51.50, 0.019)))
+        point = PlaceSubarea.objects.create(name='Bövinghausen', center=Point(7.301, 51.51), node_osm_id=20)
+        assert BaseImporter._merge_district_points() == (0, 0)
+        point.refresh_from_db()
+        assert not point.is_merged
+
     def test_a_point_named_as_the_place_around_it_adds_nothing(self):
         Place.objects.create(name='Gera', border=MultiPolygon(square(12.0, 50.8, 0.2)))
         point = PlaceSubarea.objects.create(name='Gera', center=Point(12.08, 50.88), node_osm_id=15)

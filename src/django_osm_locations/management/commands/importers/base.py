@@ -1311,6 +1311,33 @@ class BaseImporter(object):
         WHERE p.id = m.point
     """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'))
 
+    #: How far from the border of its name a district point may lie and be
+    #: that district. Düsseldorf's Grafenberg is a point a few hundred metres
+    #: over its border, in Ludenberg, and stayed a second Grafenberg; the
+    #: dumps of DE and PL have such pairs up to 920 m apart in one town, and
+    #: districts that only share a name kilometres apart.
+    BESIDE_ITS_BORDER_M = 1000
+    #: A district point beside a border of its name, both in one place.
+    SQL_FOR_DISTRICT_POINTS_BESIDE_A_BORDER = """
+        UPDATE "locations_placesubarea" AS p SET is_merged = true, merged_into_id = m.district
+        FROM (
+            SELECT DISTINCT ON (p.id) p.id AS point, d.id AS district
+            FROM "locations_placesubarea" p
+            JOIN "locations_placesubarea" d
+              ON d.border IS NOT NULL AND NOT d.is_merged AND {d_name} = {p_name}
+             AND d.border && ST_Expand(p.center, {degrees})
+             AND ST_DWithin(d.border::geography, p.center::geography, {metres})
+            JOIN "locations_place" c
+              ON c.border IS NOT NULL AND NOT c.is_merged
+             AND c.border && p.center AND ST_Intersects(c.border, p.center)
+             AND ST_Intersects(c.border, ST_Centroid(d.border))
+            WHERE p.border IS NULL AND p.center IS NOT NULL AND NOT p.is_merged
+            ORDER BY p.id, ST_Distance(d.border::geography, p.center::geography), d.id
+        ) AS m
+        WHERE p.id = m.point
+    """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'),
+               metres=BESIDE_ITS_BORDER_M, degrees=BESIDE_ITS_BORDER_M / 111000 * 2)
+
     #: A district point named as the place around it adds nothing to the place.
     SQL_FOR_DISTRICT_POINTS_OF_THEIR_PLACE = """
         UPDATE "locations_placesubarea" AS p SET is_merged = true
@@ -1326,12 +1353,15 @@ class BaseImporter(object):
         Fold the districts drawn as points into the borders they repeat.
 
         Dortmund's Huckarde is a border and a point inside it; the point's
-        ids go to the border as any merged row's do. A point whose name no
+        ids go to the border as any merged row's do, and so do Grafenberg's,
+        a point just over its border in the same city. A point whose name no
         border has -- Dorstfeld -- stays, a district without a border.
         """
         with connection.cursor() as cursor:
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_A_BORDER)
             into_borders = cursor.rowcount
+            cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_BESIDE_A_BORDER)
+            into_borders += cursor.rowcount
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_THEIR_PLACE)
             into_places = cursor.rowcount
         return into_borders, into_places
