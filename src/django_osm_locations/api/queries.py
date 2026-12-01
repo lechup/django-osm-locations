@@ -828,12 +828,18 @@ def apply_scoring(query, q=None, prefer=None):
     # Most places are nodes -- 97.9% of the imported UK ones have no border --
     # so this was the common case rather than an edge one.
     has_population = {'range': {'population': {'gt': 0}}}
+    has_place_population = {'range': {'place_population': {'gt': 0}}}
     # A street has neither, and few districts have people of their own, so
     # they take their place's: see PLACE_POPULATION in the index definitions.
-    in_a_place_with_one = {'bool': {'filter': [{'range': {'place_population': {'gt': 0}}}],
-                                    'must_not': [has_population]}}
+    # A district is as big as its place even when it has people of its own:
+    # sized by them, Düsseldorf's Holthausen (12,000) came after Mülheim's,
+    # a point with none, sized by its city (167,000) -- for "Düsseldorf,
+    # Holthausen". Its people are always fewer than its place's.
+    a_district_in_a_place = {'bool': {'filter': [{'term': {'type': 'place-subareas'}}, has_place_population]}}
+    by_its_people = {'bool': {'filter': [has_population], 'must_not': [a_district_in_a_place]}}
+    in_a_place_with_one = {'bool': {'filter': [has_place_population], 'must_not': [by_its_people]}}
     functions.append({
-        'filter': has_population,
+        'filter': by_its_people,
         'field_value_factor': {
             'field': 'population',
             'modifier': 'log2p',
@@ -851,7 +857,7 @@ def apply_scoring(query, q=None, prefer=None):
         }
     })
     functions.append({
-        'filter': {'bool': {'must_not': [has_population, {'range': {'place_population': {'gt': 0}}}]}},
+        'filter': {'bool': {'must_not': [has_population, has_place_population]}},
         'field_value_factor': {
             'field': 'area',
             'modifier': 'log2p',
