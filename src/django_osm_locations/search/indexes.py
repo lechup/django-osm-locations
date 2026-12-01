@@ -5,6 +5,7 @@ One index per location type, each behind an alias. Readers only ever talk to the
 alias, so a rebuild can swap the whole dataset atomically.
 """
 import json
+import re
 
 from django.contrib.gis.geos import GEOSGeometry
 
@@ -258,10 +259,38 @@ def place_names(entries):
     return [e['name'] for e in entries if e.get('level') == 'place' and e.get('name')] or None
 
 
-def flatten_ancestry(entries):
-    """``(entries, slugs, names)``: the entries, and what is searched of them."""
+#: What is left between two words when a name is taken out of another.
+_JOIN = r'[\s,/–-]*'
+
+
+def without_own_name(name, own):
+    """
+    ``name`` without ``own`` where it is a part of it: "Menden-Holthausen"
+    without Holthausen is Menden. A name that is ``own`` and nothing more, or
+    does not have it, is left as it is.
+    """
+    if not own or not name:
+        return name
+    rest = re.sub(r'{join}(?<!\w){own}(?!\w){join}'.format(join=_JOIN, own=re.escape(own)), ' ', name,
+                  flags=re.IGNORECASE).strip(' ,/–-')
+    return rest or name
+
+
+def flatten_ancestry(entries, own_name=None):
+    """
+    ``(entries, slugs, names)``: the entries, and what is searched of them.
+
+    ``own_name``, for a district: the districts above it are searched
+    without it. Mülheim's Holthausen lies in Menden-Holthausen, so its
+    ancestry had Holthausen as much as its name did and, under
+    Regierungsbezirk Düsseldorf, one field had every word of "Düsseldorf,
+    Holthausen" -- the rare word scoring high where it is rare -- and it came
+    before Düsseldorf's own Holthausen. "Menden Holthausen" still finds it,
+    each word where it is. ``entries``, what the path shows, are kept whole.
+    """
     slugs = [e['slug'] for e in entries if e.get('slug')]
-    names = [e['name'] for e in entries if e.get('name')]
+    names = [without_own_name(e['name'], own_name) if e.get('level') == 'placesubarea' else e['name']
+             for e in entries if e.get('name')]
     return entries, slugs, names
 
 
@@ -329,8 +358,9 @@ class LocationIndex:
                 name = pair[0] if len(pair) > 0 else ''
                 slug = pair[1] if len(pair) > 1 else ''
                 entries.append({'level': level, 'slug': slug, 'name': name})
-        return flatten_ancestry(clean_ancestry(
-            entries, self.model.__name__.lower(), getattr(obj, 'slug', None)))
+        own_level = self.model.__name__.lower()
+        return flatten_ancestry(clean_ancestry(entries, own_level, getattr(obj, 'slug', None)),
+                                own_name=obj.name if own_level == 'placesubarea' else None)
 
     def merged_osm_ids(self, ids):
         """

@@ -504,3 +504,49 @@ class TestNamesWrittenTwoWays:
 
     def test_the_translation_only_the_point_had(self, client):
         assert self.first(client, 'Monachium') == 'München'
+
+
+class TestADistrictInADistrictOfItsName:
+    """
+    "Düsseldorf, Holthausen" was Mülheim's Holthausen, a point inside
+    Menden-Holthausen: its ancestry had both words, Düsseldorf in
+    Regierungsbezirk Düsseldorf above both cities. Düsseldorf's comes first.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import PlaceSubarea
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        region = [['Regierungsbezirk Düsseldorf', 'regierungsbezirk-dusseldorf']]
+        Place.objects.create(name='Düsseldorf', border=MultiPolygon(square(1, 1)), area=4.0, population=620000,
+                             countrysubarea=region)
+        Place.objects.create(name='Mülheim an der Ruhr', border=MultiPolygon(square(5, 1)), area=4.0,
+                             population=170000, countrysubarea=region)
+        PlaceSubarea.objects.create(name='Holthausen', border=MultiPolygon(square(1.2, 1.2, 0.5)), area=0.25,
+                                    countrysubarea=region, place=[['Düsseldorf', 'dusseldorf']],
+                                    placesubarea=[['Stadtbezirk 9', 'stadtbezirk-9']])
+        PlaceSubarea.objects.create(name='Menden-Holthausen', border=MultiPolygon(square(5.2, 1.2, 0.5)),
+                                    area=0.25, countrysubarea=region,
+                                    place=[['Mülheim an der Ruhr', 'mulheim-an-der-ruhr']],
+                                    placesubarea=[['Rechtsruhr-Süd', 'rechtsruhr-sud']])
+        PlaceSubarea.objects.create(name='Holthausen', center=Point(5.3, 1.3), area=0, countrysubarea=region,
+                                    place=[['Mülheim an der Ruhr', 'mulheim-an-der-ruhr']],
+                                    placesubarea=[['Rechtsruhr-Süd', 'rechtsruhr-sud'],
+                                                  ['Menden-Holthausen', 'menden-holthausen']])
+        for name in ('places', 'place-subareas'):
+            reindex(name, prefix, opensearch)
+
+    def paths(self, client, q):
+        return [f['path'][1:] for f in client.get('/api/search/', {'q': q}).json()['results']]
+
+    @pytest.mark.parametrize('q', ['Düsseldorf, Holthausen', 'Holthausen Düsseldorf'])
+    def test_the_citys_own_first(self, client, q):
+        assert self.paths(client, q)[0] == ['Düsseldorf', 'Stadtbezirk 9', 'Holthausen']
+
+    def test_the_other_still_found_by_its_districts(self, client):
+        assert self.paths(client, 'Menden Holthausen')[0][-2:] == ['Menden-Holthausen', 'Holthausen']
+

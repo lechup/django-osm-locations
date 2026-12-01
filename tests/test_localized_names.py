@@ -20,7 +20,9 @@ from django_osm_locations.management.commands.importers.base import (
     BaseImporter,
     language_names,
 )
-from django_osm_locations.search.indexes import BASE_PROPERTIES, names_all, place_names
+from django_osm_locations.search.indexes import (
+    BASE_PROPERTIES, flatten_ancestry, names_all, place_names, without_own_name,
+)
 
 
 class TestGrammarIsNotALanguage:
@@ -122,6 +124,37 @@ class TestIndexShape:
                    {'level': 'placesubarea', 'name': 'Centro'}]
         assert place_names(entries) == ['Madrid']
         assert place_names(entries[:2]) is None
+
+
+class TestADistrictsOwnNameAbove:
+    """
+    Mülheim's Holthausen lies in Menden-Holthausen: searched, the district
+    above is Menden, so the word typed for the district is found in its name.
+    """
+
+    @pytest.mark.parametrize('name, own, searched', [
+        ('Menden-Holthausen', 'Holthausen', 'Menden'),
+        ('Krzyki-Partynice', 'krzyki', 'Partynice'),
+        ('Biskupin-Sępolno-Dąbie-Bartoszowice', 'Biskupin', 'Sępolno-Dąbie-Bartoszowice'),
+        ('Gartenstadt, Wendelhöfen', 'Gartenstadt', 'Wendelhöfen'),
+        ('Łódź-Widzew', 'Widzew', 'Łódź'),
+        ('Holthausen', 'Holthausen', 'Holthausen'),          # the name and nothing more stays
+        ('Holthausener Mark', 'Holthausen', 'Holthausener Mark'),  # not a whole word of it
+        ('Rechtsruhr-Süd', 'Holthausen', 'Rechtsruhr-Süd'),
+    ])
+    def test_the_name_taken_out(self, name, own, searched):
+        assert without_own_name(name, own) == searched
+
+    def test_only_the_districts_above_and_only_what_is_searched(self):
+        entries = [{'level': 'countrysubarea', 'slug': 'regierungsbezirk-dusseldorf',
+                    'name': 'Regierungsbezirk Düsseldorf'},
+                   {'level': 'place', 'slug': 'holthausen', 'name': 'Holthausen'},
+                   {'level': 'placesubarea', 'slug': 'menden-holthausen', 'name': 'Menden-Holthausen'}]
+        kept, slugs, names = flatten_ancestry(entries, own_name='Holthausen')
+        assert names == ['Regierungsbezirk Düsseldorf', 'Holthausen', 'Menden']
+        assert kept == entries
+        assert slugs == ['regierungsbezirk-dusseldorf', 'holthausen', 'menden-holthausen']
+        assert flatten_ancestry(entries)[2] == [e['name'] for e in entries]
 
 
 class TestDisplay:
