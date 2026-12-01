@@ -510,7 +510,9 @@ class TestADistrictInADistrictOfItsName:
     """
     "Düsseldorf, Holthausen" was Mülheim's Holthausen, a point inside
     Menden-Holthausen: its ancestry had both words, Düsseldorf in
-    Regierungsbezirk Düsseldorf above both cities. Düsseldorf's comes first.
+    Regierungsbezirk Düsseldorf above both cities, and it was sized by its
+    city while Düsseldorf's was sized by its own people. Düsseldorf's comes
+    first.
     """
 
     @pytest.fixture(autouse=True)
@@ -526,8 +528,9 @@ class TestADistrictInADistrictOfItsName:
                              countrysubarea=region)
         Place.objects.create(name='Mülheim an der Ruhr', border=MultiPolygon(square(5, 1)), area=4.0,
                              population=170000, countrysubarea=region)
+        # with people of its own, as in OSM: fewer than Mülheim's, which the point took
         PlaceSubarea.objects.create(name='Holthausen', border=MultiPolygon(square(1.2, 1.2, 0.5)), area=0.25,
-                                    countrysubarea=region, place=[['Düsseldorf', 'dusseldorf']],
+                                    population=12000, countrysubarea=region, place=[['Düsseldorf', 'dusseldorf']],
                                     placesubarea=[['Stadtbezirk 9', 'stadtbezirk-9']])
         PlaceSubarea.objects.create(name='Menden-Holthausen', border=MultiPolygon(square(5.2, 1.2, 0.5)),
                                     area=0.25, countrysubarea=region,

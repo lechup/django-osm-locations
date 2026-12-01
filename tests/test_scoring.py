@@ -172,10 +172,20 @@ class TestSizeFallback:
         by_field = {f['field_value_factor']['field']: f['filter'] for f in size_functions}
         has_population = {'range': {'population': {'gt': 0}}}
         in_a_place = {'range': {'place_population': {'gt': 0}}}
-        assert by_field['population'] == has_population
-        assert by_field['place_population'] == {
-            'bool': {'filter': [in_a_place], 'must_not': [has_population]}}
+        district = {'bool': {'filter': [{'term': {'type': 'place-subareas'}}, in_a_place]}}
+        by_its_people = {'bool': {'filter': [has_population], 'must_not': [district]}}
+        assert by_field['population'] == by_its_people
+        assert by_field['place_population'] == {'bool': {'filter': [in_a_place], 'must_not': [by_its_people]}}
         assert by_field['area'] == {'bool': {'must_not': [has_population, in_a_place]}}
+
+    def test_a_district_is_as_big_as_its_place(self, size_functions):
+        """
+        Sized by its own 12,000 people, Düsseldorf's Holthausen came after
+        Mülheim's, a point with none, sized by the 167,000 of its city.
+        """
+        by_field = {f['field_value_factor']['field']: f['filter'] for f in size_functions}
+        district = by_field['population']['bool']['must_not'][0]
+        assert district['bool']['filter'][0] == {'term': {'type': 'place-subareas'}}
 
     def test_a_street_and_a_district_rank_by_the_place_they_are_in(self, size_functions):
         """
