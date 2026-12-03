@@ -603,11 +603,40 @@ class Command(BaseCommand):
 
         The modal settlement wins, because a long road can carry addresses
         from more than one village and the majority is the better answer.
+
+        The settlement has to be within NEAREST_PLACE_KM of the street, as the
+        nearest-place guess has to be. Uncapped, the nearest namesake could
+        be anywhere in the country: Sweden's addresses name their post town,
+        and where the town was a point merged into its kommun, the nearest
+        place left with its name was a hamlet. Västerås's 981 streets went to
+        a Västerås in Sollefteå, 408km north, and took its county with them;
+        Göteborg's 1,430 went 617km to a Göteborg in Sundsvall. 11,612 of
+        Sweden's streets in se-2026-11-20 were more than 25km from their
+        place, 8,092 of them more than 100km. A street with no settlement in
+        reach keeps the place its position gave it. Distances are in metres,
+        not degrees, which in Sweden count a kilometre east as nearly two
+        north.
+
+        The street goes into the settlement and into the places the
+        settlement is in. Linköping is a point inside Linköpings kommun, and a
+        street that took Linköping alone left the kommun out of its ancestry,
+        while its houses -- placed by the kommun's border -- kept it: asked
+        for with the kommun's name, the street was not found and its houses
+        were. The kommun comes first in the array, as the containment pass
+        orders it, largest first, so the slug and the street's other lookups,
+        which read the first pair, see what they saw before the town was a
+        place of its own.
         """
         return """
             UPDATE "locations_street" AS s SET place = x.pair
             FROM (
-                SELECT ranked.street_id, ARRAY[ARRAY[p.name, p.slug]]::varchar[] AS pair
+                SELECT ranked.street_id,
+                       -- the settlement's own places, then the settlement; a
+                       -- place in none, or holding only the old placeholder,
+                       -- adds nothing before it
+                       array_cat(CASE WHEN p.place[1][2] <> '' THEN p.place
+                                      ELSE ARRAY[]::varchar[] END,
+                                 ARRAY[ARRAY[p.name, p.slug]]::varchar[]) AS pair
                 FROM (
                     SELECT DISTINCT ON (v.street_id)
                            v.street_id, v.settlement_name
@@ -637,13 +666,15 @@ class Command(BaseCommand):
                 -- index beats walking the spatial index outward until the
                 -- name turns up. ST_Distance rather than the KNN operator,
                 -- because the operator would steer the planner back to the
-                -- spatial walk.
+                -- spatial walk. Only a namesake within reach, and both
+                -- measured in metres on the ground.
                 CROSS JOIN LATERAL (
-                    SELECT name, slug
+                    SELECT name, slug, place
                     FROM "locations_place" p
                     WHERE p.name = ranked.settlement_name
                       AND NOT p.is_merged AND p.center IS NOT NULL
-                    ORDER BY ST_Distance(p.center, st2.center)
+                      AND ST_DWithin(p.center::geography, st2.center::geography, %s)
+                    ORDER BY ST_Distance(p.center::geography, st2.center::geography), p.id
                     LIMIT 1
                 ) p
             ) AS x
@@ -1392,7 +1423,7 @@ class Command(BaseCommand):
             print("Street - reading the settlement from its own addresses...")
             cursor.execute(
                 cls.get_sql_for_street_settlement_from_addresses(),
-                [cls.ADDRESS_MATCH_METRES],
+                [cls.ADDRESS_MATCH_METRES, cls.NEAREST_PLACE_KM * 1000],
             )
             print("  {} from addresses".format(cursor.rowcount))
 

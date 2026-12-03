@@ -91,14 +91,14 @@ class TestTheMatchBox:
             assert 'ST_Expand' in sql and name_match in sql
             assert sql.index('ST_Expand') < sql.index(name_match)
 
-    def test_each_still_takes_exactly_one_parameter(self):
+    def test_the_box_adds_no_parameter(self):
         """
-        The box is formatted in, the distance stays bound. psycopg2 counts
-        placeholders across the whole string, comments included.
+        The box is formatted in, the distances stay bound: the link's one, and
+        the vote's two, the address's and the settlement's reach. psycopg2
+        counts placeholders across the whole string, comments included.
         """
-        for sql in (Denorm.get_sql_for_street_settlement_from_addresses(),
-                    Denorm.get_sql_for_address_street_link()):
-            assert sql.count('%s') == 1
+        assert Denorm.get_sql_for_street_settlement_from_addresses().count('%s') == 2
+        assert Denorm.get_sql_for_address_street_link().count('%s') == 1
 
     @pytest.mark.parametrize('latitude', [0, 45, 55, 60, 71])
     def test_the_box_never_drops_a_match_within_the_radius(self, latitude):
@@ -129,11 +129,11 @@ class TestThePlaceIsFoundByName:
     def test_the_lookup_orders_by_distance_not_the_knn_operator(self):
         sql = Denorm.get_sql_for_street_settlement_from_addresses()
         lookup = sql[sql.index('CROSS JOIN LATERAL'):]
-        assert 'ORDER BY ST_Distance(p.center, st2.center)' in lookup
+        assert 'ORDER BY ST_Distance(p.center::geography, st2.center::geography)' in lookup
         assert '<->' not in lookup
 
     def test_the_comment_keeps_the_placeholder_count(self):
         """The SQL carries comments now, and psycopg2 counts placeholders in them."""
         sql = Denorm.get_sql_for_street_settlement_from_addresses()
-        assert sql.count('%s') == 1
-        assert sql.count('%') == 1
+        assert sql.count('%s') == 2
+        assert sql.count('%') == 2
