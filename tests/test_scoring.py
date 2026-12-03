@@ -10,6 +10,7 @@ import pytest
 from django_osm_locations.api.queries import (
     DEFAULT_TYPE_BOOSTS,
     EXACT_NAME_WEIGHT,
+    EXACT_RUNS_MOST,
     apply_scoring,
     build_body,
     exact_name_functions,
@@ -124,6 +125,20 @@ class TestAWholeNameAmongTheWordsTyped:
         (function,) = exact_name_functions('Floriańska 14, Kraków')
         runs = {m['match'].get('name.exact') for m in function['filter']['bool']['should']}
         assert '14' not in runs and 'Floriańska 14' in runs
+
+    def test_nor_the_whole_query_as_typed(self):
+        (function,) = exact_name_functions('Porto, Aldoar, Foz do Douro e Nevogilde')
+        runs = {m['match'].get('name.exact') for m in function['filter']['bool']['should']}
+        assert 'Aldoar, Foz do Douro e Nevogilde' in runs
+        assert not runs & {'Porto, Aldoar, Foz do Douro e Nevogilde', 'Porto Aldoar Foz do Douro e Nevogilde'}
+
+    def test_a_long_query_tries_its_shorter_runs(self):
+        """Each run is a clause for each name field, and a query has a limit of them."""
+        (function,) = exact_name_functions(' '.join('w{}'.format(i) for i in range(60)))
+        matches = function['filter']['bool']['should']
+        runs = [m['match']['name.exact'] for m in matches if 'name.exact' in m['match']]
+        assert len(runs) == EXACT_RUNS_MOST
+        assert 'w0' in runs and 'w0 w1' in runs and 'w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11' not in runs
 
 
 class TestWhenScoringApplies:

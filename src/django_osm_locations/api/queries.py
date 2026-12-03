@@ -377,7 +377,18 @@ WHOLE_WORD_BOOST = 1.5
 # same word in the rest of its ancestry.
 PLACE_NAME_BOOST = 2
 # The longest run of words tried as a whole name: see exact_name_functions.
-EXACT_RUN_WORDS = 6
+# Portugal's merged parishes are named after the ones merged, "São Martinho do
+# Bispo e Ribeira de Frades", and Toulouse's quarters after their parts; at
+# six words neither was ever typed whole, and the part was.
+EXACT_RUN_WORDS = 12
+# The most runs tried, the shortest first: each is a clause for each name
+# field, and a query has a limit of them.
+EXACT_RUNS_MOST = 200
+# A word of a query, as runs are made of them: what is between spaces and commas.
+RUN_WORD = re.compile(r'[^\s,]+')
+# One that is only a mark -- the slashes of "Rangueil / Sauzelong /
+# Jules-Julien" -- is in a run but neither starts nor ends one, nor counts.
+RUN_MARK = re.compile(r'[^\w]+')
 
 
 def whole_run(q):
@@ -386,15 +397,32 @@ def whole_run(q):
 
 
 def word_runs(text, longest=EXACT_RUN_WORDS):
-    """Every run of up to ``longest`` words of ``text``, commas aside, but a number alone."""
-    words = [word for word in re.split(r'[\s,]+', text or '') if word]
-    runs = []
-    for start in range(len(words)):
-        for end in range(start + 1, min(len(words), start + longest) + 1):
-            run = ' '.join(words[start:end])
-            if run not in runs and not HOUSE_NUMBER.fullmatch(run):
-                runs.append(run)
-    return runs
+    """
+    Every run of up to ``longest`` words of ``text``, but a number alone.
+
+    Each with its words a space apart, and as typed where that is otherwise:
+    a name is matched whole, its commas too, and "Porto, Aldoar, Foz do Douro
+    e Nevogilde" is the parish of Aldoar, Foz do Douro e Nevogilde typed.
+    """
+    text = text or ''
+    words = list(RUN_WORD.finditer(text))
+    runs = {}
+    for start, first in enumerate(words):
+        if RUN_MARK.fullmatch(first.group()):
+            continue
+        counted = 0
+        for end in range(start, len(words)):
+            if RUN_MARK.fullmatch(words[end].group()):
+                continue
+            counted += 1
+            if counted > longest:
+                break
+            spaced = ' '.join(word.group() for word in words[start:end + 1])
+            typed = ' '.join(text[first.start():words[end].end()].split())
+            for run in (spaced, typed):
+                if not HOUSE_NUMBER.fullmatch(run):
+                    runs.setdefault(run)
+    return list(runs)
 
 
 # How far a word may be from the one meant, in the stage for typos: one
@@ -777,14 +805,15 @@ def exact_name_functions(q):
     whole query, which name.exact weighs already: typed whole, "Vila" is as
     likely the start of Vila Nova de Gaia as the village called Vila.
     """
-    runs = []
+    runs = {}
     for variant in (read_query(q).variants if q else ()):
         # "Berliner Str. Potsdam" is tried as Berliner Straße, and "Pariser
         # Pl." as Pariser plac, Platz and Place
-        whole = ' '.join(_words(variant))
-        runs.extend(run for run in word_runs(variant) if run != whole and run not in runs)
+        whole = {' '.join(_words(variant)), ' '.join(variant.split())}
+        runs.update((run, None) for run in word_runs(variant) if run not in whole)
     if not runs:
         return []
+    runs = sorted(runs, key=lambda run: len(_words(run)))[:EXACT_RUNS_MOST]
     return [{
         'filter': {'bool': {'should': [
             {'match': {field: run}} for run in runs for field in ('name.exact', 'names_all.exact')
