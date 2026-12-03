@@ -224,6 +224,10 @@ of its ancestry, since a city is often called what its region is: `Calle de
 Granada 28, Madrid` is in Madrid, not in Leganés in the Comunidad de Madrid.
 A district's own name is not searched again in the districts above it:
 Mülheim's Holthausen lies in Menden-Holthausen, which for it is Menden.
+A whole name among the words typed counts above its words found apart —
+`Berlin, Friedrichshain` is Friedrichshain before Friedrichshain-Kreuzberg —
+up to twelve words long and as written, commas too: `Porto, Aldoar, Foz do
+Douro e Nevogilde` is that parish before Foz do Douro inside it.
 Among addresses the number typed comes first: `14`, then `14a`, then `142`.
 
 `prefer=lon,lat` is where the person asking is. Of the hundred streets called

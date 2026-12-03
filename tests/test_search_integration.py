@@ -10,6 +10,7 @@ import uuid
 
 import pytest
 from django.contrib.gis.geos import LineString, MultiLineString, MultiPolygon
+from django.utils.text import slugify
 
 from django_osm_locations.models import Country, Place, Street
 from django_osm_locations.search.indexer import Reindexer
@@ -552,4 +553,63 @@ class TestADistrictInADistrictOfItsName:
 
     def test_the_other_still_found_by_its_districts(self, client):
         assert self.paths(client, 'Menden Holthausen')[0][-2:] == ['Menden-Holthausen', 'Holthausen']
+
+
+class TestADistrictNamedAfterItsParts:
+    """
+    Portugal merged its parishes in 2013 and named each after the ones merged
+    -- "Aldoar, Foz do Douro e Nevogilde" -- and Toulouse names its quarters
+    after their parts. The parts are districts too, inside the whole one, and
+    with the whole name typed one of them came first: its own name was a run
+    of the words typed, the whole one's was not -- longer than six words, or
+    written with its commas. Typed whole, the whole one comes first; a part
+    typed is the part.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import PlaceSubarea
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        for city, x, whole, parts in [
+                ('Porto', 1, 'Aldoar, Foz do Douro e Nevogilde', ['Aldoar', 'Foz do Douro', 'Nevogilde']),
+                ('Coimbra', 5, 'São Martinho do Bispo e Ribeira de Frades',
+                 ['São Martinho do Bispo', 'Ribeira de Frades']),
+                ('Toulouse', 9, 'Rangueil / Sauzelong / Jules-Julien / Pech-David / Pouvourville',
+                 ['Rangueil', 'Sauzelong', 'Jules-Julien', 'Pech-David', 'Pouvourville'])]:
+            place = [[city, slugify(city)]]
+            Place.objects.create(name=city, border=MultiPolygon(square(x, 1)), area=4.0, population=230000)
+            PlaceSubarea.objects.create(name=whole, border=MultiPolygon(square(x + 0.2, 1.2, 0.5)), area=0.25,
+                                        place=place)
+            for i, part in enumerate(parts):
+                PlaceSubarea.objects.create(name=part, center=Point(x + 0.25 + i * 0.05, 1.25), area=0,
+                                            place=place, placesubarea=[[whole, slugify(whole)]])
+        for name in ('places', 'place-subareas'):
+            reindex(name, prefix, opensearch)
+
+    def names(self, client, q):
+        return [f['name'] for f in client.get('/api/search/', {'q': q}).json()['results']]
+
+    @pytest.mark.parametrize('q, whole', [
+        ('Porto, Aldoar, Foz do Douro e Nevogilde', 'Aldoar, Foz do Douro e Nevogilde'),
+        ('Aldoar, Foz do Douro e Nevogilde Porto', 'Aldoar, Foz do Douro e Nevogilde'),
+        ('Coimbra, São Martinho do Bispo e Ribeira de Frades', 'São Martinho do Bispo e Ribeira de Frades'),
+        ('Sao Martinho do Bispo e Ribeira de Frades Coimbra', 'São Martinho do Bispo e Ribeira de Frades'),
+        ('Toulouse, Rangueil / Sauzelong / Jules-Julien / Pech-David / Pouvourville',
+         'Rangueil / Sauzelong / Jules-Julien / Pech-David / Pouvourville'),
+    ])
+    def test_the_whole_name_typed_is_the_whole_one(self, client, q, whole):
+        assert self.names(client, q)[0] == whole
+
+    @pytest.mark.parametrize('q, part', [
+        ('Porto, Foz do Douro', 'Foz do Douro'),
+        ('Foz do Douro Porto', 'Foz do Douro'),
+        ('Coimbra, Ribeira de Frades', 'Ribeira de Frades'),
+        ('Toulouse, Sauzelong', 'Sauzelong'),
+    ])
+    def test_a_part_typed_is_the_part(self, client, q, part):
+        assert self.names(client, q)[0] == part
 

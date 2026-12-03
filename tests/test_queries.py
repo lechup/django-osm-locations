@@ -472,14 +472,26 @@ class TestQuery:
 
     def test_runs_of_words(self):
         assert word_runs('Berlin, Friedrichshain') == [
-            'Berlin', 'Berlin Friedrichshain', 'Friedrichshain']
+            'Berlin', 'Berlin Friedrichshain', 'Berlin, Friedrichshain', 'Friedrichshain']
+
+    def test_and_as_typed_with_the_commas_a_name_has(self):
+        """Portugal's merged parishes are named after the ones merged, commas and all."""
+        runs = word_runs('Porto, Aldoar, Foz do Douro e Nevogilde')
+        assert 'Aldoar, Foz do Douro e Nevogilde' in runs and 'Foz do Douro' in runs
+
+    def test_a_mark_between_words_is_not_one(self):
+        """Toulouse's quarters, named after their parts: nine words and four slashes."""
+        runs = word_runs('Rangueil / Sauzelong / Jules-Julien / Pech-David / Pouvourville / Saouzelong Toulouse',
+                         longest=6)
+        assert 'Rangueil / Sauzelong / Jules-Julien / Pech-David / Pouvourville / Saouzelong' in runs
+        assert not any(run.startswith('/') or run.endswith('/') for run in runs)
 
     def test_a_number_alone_is_no_name(self):
         assert word_runs('Floriańska 14/3') == ['Floriańska', 'Floriańska 14/3']
 
     def test_runs_are_not_longer_than_that(self):
-        runs = word_runs('a b c d e f g h')
-        assert 'a b c d e f' in runs and 'a b c d e f g' not in runs
+        runs = word_runs('a b c d e f g h i j k l m n')
+        assert 'a b c d e f g h i j k l' in runs and 'a b c d e f g h i j k l m' not in runs
 
     def test_relaxed_has_no_whole_words_to_add(self):
         """Anything with any word scores already; whole ones are for telling apart."""
