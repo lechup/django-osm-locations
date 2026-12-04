@@ -1,0 +1,246 @@
+"""
+The settlement a street's addresses name: only one where the street is, and with the places it is in.
+
+The cases are Sweden's, from se-2026-11-20 and se-2026-12-03. Its addresses name their post town.
+Where the town was a point merged into its kommun, the nearest place left with its name was a
+hamlet: Västerås's 981 streets went to a Västerås in Sollefteå, 408 km north, and took its county.
+Where the town was a place of its own, a point inside Linköpings kommun, its streets took Linköping
+alone and left out the kommun their houses are in: "Hovslagaregatan Linköpings kommun" found the
+houses and not the street.
+"""
+import pytest
+from django.contrib.gis.geos import LineString, MultiLineString, Point
+
+from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
+    Command as Denorm,
+)
+from django_osm_locations.management.commands.locations_recalculate_slugs import (
+    Command as Slugs,
+)
+from django_osm_locations.models import Address, Place, Street
+
+pytestmark = pytest.mark.django_db
+
+KOMMUN = ['Linköpings kommun', 'linkopings-kommun']
+NEIGHBOUR = ['Norrköpings kommun', 'norrkopings-kommun']
+TOWN = ['Linköping', 'linkoping']
+# Linköping, near 58.4 degrees north
+LON, LAT = 15.62, 58.41
+# a kilometre north, and a kilometre east there
+NORTH = 1 / 111.32
+EAST = 1 / (111.32 * 0.5240)
+
+
+def street(name='Hovslagaregatan', place=(KOMMUN,), lon=LON, lat=LAT):
+    lines = MultiLineString(LineString((lon, lat), (lon + 0.001, lat)))
+    return Street.objects.create(name=name, slug='street-{}'.format(Street.objects.count()),
+                                 place=[list(p) for p in place], lines=lines,
+                                 center=Point(lon + 0.0005, lat))
+
+
+def house(on, settlement, number='8', place=(KOMMUN,)):
+    return Address.objects.create(
+        name='{} {}'.format(on.name, number), house_number=number, street_name=on.name,
+        settlement_name=settlement, place=[list(p) for p in place],
+        center=Point(on.center.x, on.center.y + 0.0002))
+
+
+def town(name, slug, lon, lat, place=()):
+    return Place.objects.create(name=name, slug=slug, center=Point(lon, lat),
+                                place=[list(p) for p in place])
+
+
+def vote():
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute(Denorm.get_sql_for_street_settlement_from_addresses(),
+                       [Denorm.ADDRESS_MATCH_METRES, Denorm.NEAREST_PLACE_KM * 1000])
+
+
+class TestInAPlaceOnlyASettlementInIt:
+    """A street its border pass put in a place takes that place, or one inside it, at any distance."""
+
+    def test_a_namesake_hundreds_of_km_off_is_not_taken(self):
+        """Västerås's streets went to a Västerås in Sollefteå, 408 km north."""
+        vasteras_kommun = ['Västerås kommun', 'vasteras-kommun']
+        s = street('Östra Ringvägen', place=[vasteras_kommun], lon=16.555, lat=59.614)
+        house(s, 'Västerås', place=[vasteras_kommun])
+        town('Västerås', 'vasteras-solleftea-kommun', 17.184, 63.272,
+             place=[['Sollefteå kommun', 'solleftea-kommun']])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [vasteras_kommun]
+
+    def test_a_namesake_in_the_next_kommun_is_not_taken_however_near(self):
+        """Its houses are in the street's kommun, by the same borders, and would not find it."""
+        s = street()
+        house(s, 'Linköping')
+        town(*TOWN, LON + 5 * EAST, LAT, place=[NEIGHBOUR])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [KOMMUN]
+
+    def test_a_settlement_in_its_kommun_is_taken_at_any_distance(self):
+        s = street()
+        house(s, 'Linköping')
+        town(*TOWN, LON, LAT + (Denorm.NEAREST_PLACE_KM + 15) * NORTH, place=[KOMMUN])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [KOMMUN, TOWN]
+
+    def test_the_nearer_of_two_in_its_kommun(self):
+        s = street()
+        house(s, 'Linköping')
+        town('Linköping', 'linkoping-far', LON, LAT + 20 * NORTH, place=[KOMMUN])
+        town('Linköping', 'linkoping-near', LON + 15 * EAST, LAT, place=[KOMMUN])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place[-1] == ['Linköping', 'linkoping-near']
+
+    def test_the_place_it_is_in(self):
+        """Addresses in Kraków name Kraków, the place whose border holds the street."""
+        krakow = ['Kraków', 'krakow']
+        s = street('Floriańska', place=[krakow])
+        house(s, 'Kraków', place=[krakow])
+        town(*krakow, LON + 0.01, LAT)
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [krakow]
+
+    def test_the_smallest_place_it_is_in_decides(self):
+        """
+        In a town with a border of its own, the hamlet of the name in that town, not the nearer
+        one elsewhere in the kommun.
+        """
+        s = street(place=[KOMMUN, TOWN])
+        house(s, 'Hjulsbro', place=[KOMMUN, TOWN])
+        town('Hjulsbro', 'hjulsbro-kommun', LON + 1 * EAST, LAT, place=[KOMMUN])
+        town('Hjulsbro', 'hjulsbro', LON + 3 * EAST, LAT, place=[KOMMUN, TOWN])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [KOMMUN, TOWN, ['Hjulsbro', 'hjulsbro']]
+
+
+class TestInNoPlaceOnlyASettlementInReach:
+    """A street no border holds takes the nearest namesake within NEAREST_PLACE_KM."""
+
+    def test_a_namesake_just_out_of_reach_is_not_taken(self):
+        s = street(place=())
+        house(s, 'Linköping', place=())
+        town(*TOWN, LON, LAT + (Denorm.NEAREST_PLACE_KM + 1) * NORTH)
+
+        vote()
+
+        s.refresh_from_db()
+        assert not s.place
+
+    def test_a_namesake_just_in_reach_is(self):
+        s = street(place=())
+        house(s, 'Linköping', place=())
+        town(*TOWN, LON, LAT + (Denorm.NEAREST_PLACE_KM - 1) * NORTH, place=[KOMMUN])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [KOMMUN, TOWN]
+
+    def test_the_old_placeholder_is_no_place(self):
+        s = street(place=[['', '']])
+        house(s, 'Linköping', place=())
+        town(*TOWN, LON + 0.01, LAT)
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [TOWN]
+
+    def test_the_nearest_is_nearest_in_km_not_in_degrees(self):
+        """
+        At 58 degrees a degree east is about half as long as one north: 15 km east is 0.26 degrees,
+        20 km north 0.18, and by degrees the further one won.
+        """
+        s = street(place=())
+        house(s, 'Linköping', place=())
+        town('Linköping', 'linkoping-north', LON, LAT + 20 * NORTH)
+        town('Linköping', 'linkoping-east', LON + 15 * EAST, LAT)
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place[-1] == ['Linköping', 'linkoping-east']
+
+
+class TestTheSettlementBringsItsPlaces:
+    def test_the_town_comes_with_its_kommun(self):
+        s = street()
+        house(s, 'Linköping')
+        town(*TOWN, LON + 0.01, LAT, place=[KOMMUN])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [KOMMUN, TOWN]
+
+    def test_the_kommun_comes_first_as_containment_orders_it(self):
+        """The slug reads the first pair, and before Linköping was a place of its own it was the kommun."""
+        s = street()
+        house(s, 'Linköping')
+        town(*TOWN, LON + 0.01, LAT, place=[KOMMUN])
+
+        vote()
+
+        s.refresh_from_db()
+        assert Slugs._ancestry_qualifier(s, 'place') == KOMMUN[1]
+
+    def test_a_town_in_no_place_is_the_whole_of_it(self):
+        s = street(place=())
+        house(s, 'Linköping', place=())
+        town(*TOWN, LON + 0.01, LAT)
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [TOWN]
+
+    def test_the_old_placeholder_adds_nothing(self):
+        s = street(place=())
+        house(s, 'Linköping', place=())
+        town(*TOWN, LON + 0.01, LAT, place=[['', '']])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [TOWN]
+
+    def test_its_houses_then_find_it_in_their_place(self):
+        """
+        A house links to the street of its name in its own place, read from the first pair: the
+        kommun for both now, where the street's Linköping and the house's kommun never matched.
+        """
+        from django.db import connection
+
+        s = street()
+        h = house(s, 'Linköping')
+        town(*TOWN, LON + 0.01, LAT, place=[KOMMUN])
+        vote()
+        s.refresh_from_db()
+        assert h.street == []
+
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_address_street_in_place())
+
+        h.refresh_from_db()
+        assert h.street == [[s.name, s.slug]]

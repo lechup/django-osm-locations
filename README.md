@@ -530,8 +530,11 @@ qualifier itself is a local name.
 
 The cascade differs by type — streets and place subareas use their parent place,
 places use the nearest larger place within about 110 km, country subareas use
-their country. The OSM id remains as a last resort for what geography cannot
-separate, such as two streets of the same name in the same town. On the Isle of
+their country. A row in several places tries each, the largest first: a street
+in Löberöd is `nygatan-eslovs-kommun`, or `nygatan-loberod` when another Nygatan
+of Eslövs kommun took that. The OSM id remains as a last resort for what
+geography cannot separate, such as two streets of the same name in the same
+town. On the Isle of
 Man extract it is never needed: all 2008 streets get a readable slug.
 
 ### A slug is unique within a country, not across them
@@ -592,6 +595,13 @@ the `addr:place` — a village, or an estate numbered without streets, as much
 of Nowa Huta is: `Osiedle Urocze 1`. The town in `addr:city` is its
 settlement, not its name. It carries no translations: the `name:*` tags of
 what is mapped at an address belong to the shop or the hotel.
+
+A street is in the settlement its addresses name, and in the places that one
+is in, so a street in Linköping is in Linköpings kommun too. The settlement
+has to be where the street is: inside the smallest place whose border holds
+the street, or that place itself. A street no border holds takes the nearest
+place of that name within 25 km. Anywhere else, the name is another town's,
+and the street stays in the place its position puts it in.
 
 Ordering is by house number by default for an addresses-only request, because
 an address has no size worth sorting by. `?order=number` asks for it anywhere.
@@ -867,7 +877,10 @@ clip, names the gaps by what holds them, and takes off the water inside them,
 read from the extract; `scripts/country-db.sh` writes its report beside the
 logs. Each importer says what its two tiers are in `coverage_regions` and
 `coverage_municipalities`, where the levels it declares do not: Poland's gminy
-are country subareas, Sweden's kommuner places.
+are country subareas, Sweden's kommuner places. Land that no tier is meant to
+cover -- Svalbard and Jan Mayen, in no kommune; Crimea, with no hromada mapped
+-- is named in `coverage_outside` by the OSM relation of its border, and comes
+off the country before it is measured.
 
 ### Hooks
 

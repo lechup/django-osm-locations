@@ -22,8 +22,9 @@ def box(x0, y0, x1, y1):
     return MultiPolygon(Polygon(((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))))
 
 
-def division(name, level, border, merged=False):
-    row = CountrySubarea.objects.create(name=name, border=border, admin_level=level)
+def division(name, level, border, merged=False, relation=None):
+    row = CountrySubarea.objects.create(name=name, border=border, admin_level=level,
+                                        relation_osm_id=relation)
     if merged:
         row.mark_as_merged()
     return row
@@ -47,7 +48,7 @@ def gminy(hole=None):
 class TestCoverage:
     def test_a_country_its_tiers_cover(self, regions):
         gminy()
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['regions']['coverage'] == pytest.approx(100, abs=0.01)
         assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
         assert report['tiers']['municipalities']['gaps'] == []
@@ -56,7 +57,7 @@ class TestCoverage:
         """Wien: a Land, no Gemeinde."""
         gminy(hole=(5, 5))
         division('Warszawa', 6, box(5, 5, 6, 6))
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         tier = report['tiers']['municipalities']
         assert tier['coverage'] == pytest.approx(99, abs=0.1)
         [gap] = tier['gaps']
@@ -66,7 +67,7 @@ class TestCoverage:
     def test_the_regions_are_checked_apart(self, country):
         division('zachodnie', 4, box(0, 0, 5, 10))
         gminy()
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['regions']['coverage'] == pytest.approx(50, abs=1)
         assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
 
@@ -74,14 +75,14 @@ class TestCoverage:
         """Kraków's gmina is merged into Kraków, and its land is still a gmina's."""
         gminy(hole=(5, 5))
         division('Kraków', 7, box(5, 5, 6, 6), merged=True)
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
 
     def test_other_levels_do_not_count(self, regions):
         gminy(hole=(5, 5))
         division('powiat', 6, box(5, 5, 6, 6))
         Place.objects.create(name='Miasto', border=box(5, 5, 6, 6), admin_level=8)
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['municipalities']['coverage'] < 99.5
 
     def test_require_fails_a_short_tier(self, regions):
@@ -92,6 +93,49 @@ class TestCoverage:
     def test_require_passes_a_covered_country(self, regions):
         gminy()
         call_command('locations_check_coverage', 'poland', '--no-water', '--require', '99.5')
+
+    def test_runs_from_the_command_line(self, regions):
+        """manage.py runs Django's system checks first, which call_command skips."""
+        gminy()
+        call_command('locations_check_coverage', 'poland', '--no-water', skip_checks=False)
+
+
+SVALBARD = 1337397
+
+
+class TestOutside:
+    """Svalbard is Norway's and in no kommune: no gap of the kommuner."""
+
+    def test_a_territory_no_tier_covers_comes_off_the_country(self, regions, monkeypatch):
+        gminy(hole=(9, 9))
+        division('Svalbard', 4, box(9, 9, 10, 10), relation=SVALBARD)
+        whole = Command.measure(POLAND)['country_km2']
+        monkeypatch.setattr(POLAND, 'coverage_outside', (SVALBARD,))
+        report = Command.measure(POLAND)
+        [svalbard] = report['outside']
+        assert svalbard['name'] == 'Svalbard'
+        assert report['country_km2'] + svalbard['km2'] == pytest.approx(whole, rel=0.001)
+        assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
+        assert report['tiers']['regions']['coverage'] == pytest.approx(100, abs=0.01)
+
+    def test_without_it_the_territory_is_a_gap(self, regions):
+        gminy(hole=(9, 9))
+        division('Svalbard', 4, box(9, 9, 10, 10), relation=SVALBARD)
+        report = Command.measure(POLAND)
+        assert report['outside'] == []
+        assert report['tiers']['municipalities']['coverage'] == pytest.approx(99, abs=0.1)
+
+    def test_a_territory_not_found_takes_nothing_off(self, regions, monkeypatch):
+        gminy(hole=(9, 9))
+        monkeypatch.setattr(POLAND, 'coverage_outside', (SVALBARD,))
+        report = Command.measure(POLAND)
+        assert report['outside'] == [{'relation': SVALBARD, 'name': None, 'km2': None}]
+        assert report['tiers']['municipalities']['coverage'] == pytest.approx(99, abs=0.1)
+        assert 'relation 1337397 not found' in '\n'.join(Command.summary(report))
+
+    def test_norway_and_ukraine_name_theirs(self):
+        assert get_importer('norway').coverage_outside == (1337397, 1337126)
+        assert get_importer('ukraine').coverage_outside == (72639,)
 
 
 OSM_LAKE = """<?xml version='1.0' encoding='UTF-8'?>
@@ -115,14 +159,14 @@ class TestWater:
         gminy(hole=(5, 5))
         extract = tmp_path / 'lake.osm'
         extract.write_text(OSM_LAKE)
-        report = Command.check(POLAND, extract=str(extract))
+        report = Command.measure(POLAND, extract=str(extract))
         tier = report['tiers']['municipalities']
         assert tier['water_km2'] == pytest.approx(tier['gaps_km2'], rel=0.01)
         assert tier['coverage'] == pytest.approx(100, abs=0.01)
 
     def test_without_an_extract_nothing_comes_off(self, regions):
         gminy(hole=(5, 5))
-        tier = Command.check(POLAND)['tiers']['municipalities']
+        tier = Command.measure(POLAND)['tiers']['municipalities']
         assert tier['water_km2'] == 0
         assert tier['coverage'] == pytest.approx(99, abs=0.1)
 

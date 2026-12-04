@@ -40,6 +40,9 @@ class UkraineImporter(AdminLevelImporter):
     # the hromady are the municipalities; the places below them are settlements
     coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
     coverage_municipalities = (('countrysubarea', (7,)), ('place', (4,)))
+    # the Autonomous Republic of Crimea: its Ukrainian raiony are mapped, no
+    # hromada under them
+    coverage_outside = (72639,)
 
     #: The import keeps only the tags it needs, and these were not among
     #: them: without them the test below saw no Russian tag on anything, and

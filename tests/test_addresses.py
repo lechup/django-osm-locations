@@ -266,7 +266,7 @@ class TestTheSettlementJoinIsDeterministic:
     def test_it_picks_the_nearest_place_of_that_name(self):
         sql = Denorm.get_sql_for_street_settlement_from_addresses()
         assert 'p.name = ranked.settlement_name' in sql
-        assert 'ORDER BY ST_Distance(p.center, st2.center)' in sql
+        assert 'ORDER BY ST_Distance(p.center::geography, st2.center::geography)' in sql
         assert 'LIMIT 1' in sql
 
     def test_it_is_a_lateral_not_a_join(self):
@@ -294,7 +294,7 @@ class TestTheSettlementJoinIsDeterministic:
 
         with connection.cursor() as cursor:
             cursor.execute(Denorm.get_sql_for_street_settlement_from_addresses(),
-                           [Denorm.ADDRESS_MATCH_METRES])
+                           [Denorm.ADDRESS_MATCH_METRES, Denorm.NEAREST_PLACE_KM * 1000])
 
         street.refresh_from_db()
         assert street.place == [['Kowale', 'kowale']]
@@ -355,7 +355,7 @@ class TestParameterisedSqlIsSafeToExecute:
     STRAY = _re.compile(r'%[^s%(]')
 
     @pytest.mark.parametrize('sql,params', [
-        (Denorm.get_sql_for_street_settlement_from_addresses(), 1),
+        (Denorm.get_sql_for_street_settlement_from_addresses(), 2),
         (Denorm.get_sql_for_address_street_link(), 1),
         (Denorm.get_sql_for_street_place_field(), 1),
         (Denorm.get_sql_for_address_slugs(), 0),
