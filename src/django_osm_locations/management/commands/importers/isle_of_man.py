@@ -24,6 +24,8 @@ class IsleOfManImporter(BaseImporter):
     country_name = 'Isle of Man'
     country_slug = 'isle-of-man'
     iso2, iso3, un = 'IM', 'IMN', 833
+    coverage_regions = (('countrysubarea', (6,)),)
+    coverage_municipalities = (('place', (8,)),)
 
     @classmethod
     def _is_relation_countrysubarea(cls, osm_id, tags, members):

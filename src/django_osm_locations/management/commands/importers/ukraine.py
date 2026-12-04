@@ -37,6 +37,8 @@ class UkraineImporter(AdminLevelImporter):
     country_name = 'Україна'
     country_slug = 'ukraina'
     iso2, iso3, un = 'UA', 'UKR', 804
+    # the hromady are the municipalities; the places below them are settlements
+    coverage_municipalities = (('countrysubarea', (7,)),)
 
     #: The import keeps only the tags it needs, and these were not among
     #: them: without them the test below saw no Russian tag on anything, and

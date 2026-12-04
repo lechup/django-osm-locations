@@ -13,6 +13,7 @@ class MonacoImporter(AdminLevelImporter):
     country_name = 'Monaco'
     country_slug = 'monaco'
     iso2, iso3, un = 'MC', 'MCO', 492
+    coverage_regions = ()
 
     countrysubarea_levels = ()
     place_levels = ('8',)

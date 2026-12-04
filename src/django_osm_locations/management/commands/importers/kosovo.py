@@ -21,6 +21,8 @@ class KosovoImporter(AdminLevelImporter):
     country_name = 'Kosova / Kosovo'
     country_slug = 'kosova-kosovo'
     iso2, iso3, un = 'XK', 'XKK', 900
+    # the komuna, as divisions
+    coverage_municipalities = (('countrysubarea', (6,)),)
 
     countrysubarea_levels = ('5', '6')
     place_levels = ('8',)

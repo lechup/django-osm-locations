@@ -8,6 +8,9 @@ class GermanyImporter(BaseImporter):
     country_name = 'Deutschland'
     country_slug = 'deutschland'
     iso2, iso3, un = 'DE', 'DEU', 276
+    # Berlin and Hamburg are Länder and cities at once, kept as places
+    coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
+    coverage_municipalities = (('place', (4, 6, 8)),)
     whitelist_tags = BaseImporter.whitelist_tags + ['de:place']
 
     @classmethod

@@ -119,6 +119,12 @@ if [ "$FROM" = import ] || [ "$FROM" = clip ]; then
     step "clip $COUNTRY"
     guarded "clip-$ISO" locations_clip_borders_to_land
     analyze
+    # Its regions and its municipalities have to cover the country before a
+    # pack of it is published: the report says how much they do, and what
+    # holds the gaps. It stops nothing here; whoever publishes reads it.
+    step "coverage $COUNTRY"
+    guarded "coverage-$ISO" locations_check_coverage "$COUNTRY" --json "$LOGS/coverage-$ISO.json" \
+        || echo "the coverage check failed: $LOGS/coverage-$ISO.log"
 fi
 if [ "$FROM" != reindex ]; then
     # the whole database is this country: no --country, no scope
