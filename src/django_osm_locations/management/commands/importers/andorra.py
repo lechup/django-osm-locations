@@ -13,6 +13,7 @@ class AndorraImporter(AdminLevelImporter):
     country_name = 'Andorra'
     country_slug = 'andorra'
     iso2, iso3, un = 'AD', 'AND', 20
+    coverage_regions = ()
 
     countrysubarea_levels = ()
     place_levels = ('7',)

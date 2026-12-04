@@ -17,6 +17,8 @@ class PortugalImporter(AdminLevelImporter):
     country_name = 'Portugal'
     country_slug = 'portugal'
     iso2, iso3, un = 'PT', 'PRT', 620
+    # the Azores and Madeira at 4, the mainland districts at 6
+    coverage_regions = (('countrysubarea', (4, 6)),)
 
     countrysubarea_levels = ('4', '6')
     place_levels = ('7',)

@@ -23,6 +23,8 @@ class IrelandImporter(AdminLevelImporter):
     country_name = 'Éire / Ireland'
     country_slug = 'eire-ireland'
     iso2, iso3, un = 'IE', 'IRL', 372
+    # municipal districts, and the city councils no district divides
+    coverage_municipalities = (('countrysubarea', (7, 8)),)
 
     countrysubarea_levels = ('5', '6', '7', '8')
     place_levels = ()

@@ -18,6 +18,9 @@ class PolandImporter(BaseImporter):
     country_name = 'Polska'
     country_slug = 'polska'
     iso2, iso3, un = 'PL', 'POL', 616
+    # gminy are divisions here; a city's gmina, merged into the city, still counts
+    coverage_regions = (('countrysubarea', (4,)),)
+    coverage_municipalities = (('countrysubarea', (7,)),)
 
     #: What joins a name in two languages into one: "Wilamowice - Wymysoü".
     TWO_LANGUAGE_SEPARATORS = (' - ', ' – ', ' / ', '/')
