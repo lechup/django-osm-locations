@@ -326,7 +326,33 @@ class BaseImporter(object):
     iso3 = None
     un = None
 
-    whitelist_tags = ['name', 'admin_level', 'boundary', 'place', 'highway', 'population',
+    #: What has to cover the country before a pack of it is published (see
+    #: locations_check_coverage): its regions -- voivodeships, län, Länder --
+    #: and its municipalities -- gminy, kommuner, Gemeinden. Each is a tuple of
+    #: (model, admin levels), whatever model the tier is stored as: Poland's
+    #: gminy are ``('countrysubarea', (7,))``, Sweden's kommuner
+    #: ``('place', (7,))``. None derives the tier from the levels an
+    #: AdminLevelImporter declares; ``()`` says the country has none, as the
+    #: Vatican has no municipality and Monaco no region.
+    coverage_regions = None
+    coverage_municipalities = None
+
+    @classmethod
+    def coverage_tiers(cls):
+        """
+        ``{'regions': tier, 'municipalities': tier}``; a tier is None when it is
+        neither declared nor derivable, which is not the same as declared empty.
+        """
+        divisions = sorted(int(level) for level in getattr(cls, 'countrysubarea_levels', ()))
+        places = tuple(int(level) for level in getattr(cls, 'place_levels', ()))
+        regions, municipalities = cls.coverage_regions, cls.coverage_municipalities
+        if regions is None and divisions:
+            regions = (('countrysubarea', (divisions[0],)),)
+        if municipalities is None and places:
+            municipalities = (('place', places),)
+        return {'regions': regions, 'municipalities': municipalities}
+
+    whitelist_tags =['name', 'admin_level', 'boundary', 'place', 'highway', 'population',
                       'ISO3166-1', 'ISO3166-1:alpha2',
                       # An address states which street and settlement it is on,
                       # which 0.6% of roads do for themselves.

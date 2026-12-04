@@ -21,6 +21,8 @@ class SloveniaImporter(AdminLevelImporter):
     country_name = 'Slovenija'
     country_slug = 'slovenija'
     iso2, iso3, un = 'SI', 'SVN', 705
+    # no region tier is mapped as a boundary
+    coverage_regions = ()
 
     countrysubarea_levels = ()
     place_levels = ('8',)

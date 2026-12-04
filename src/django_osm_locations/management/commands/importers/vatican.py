@@ -20,6 +20,8 @@ class VaticanImporter(AdminLevelImporter):
     country_name = 'Civitas Vaticana - Città del Vaticano'
     country_slug = 'civitas-vaticana-citta-del-vaticano'
     iso2, iso3, un = 'VA', 'VAT', 336
+    coverage_regions = ()
+    coverage_municipalities = ()
 
     countrysubarea_levels = ()
     place_levels = ()

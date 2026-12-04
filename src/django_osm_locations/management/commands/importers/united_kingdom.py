@@ -41,6 +41,9 @@ class UnitedKingdomImporter(AdminLevelImporter):
     country_name = 'United Kingdom'
     country_slug = 'united-kingdom'
     iso2, iso3, un = 'GB', 'GBR', 826
+    # the lowest local authority: unitary and Scottish and Welsh councils at 6,
+    # Northern Ireland's districts at 7, English districts and London boroughs at 8
+    coverage_municipalities = (('countrysubarea', (6, 7)), ('place', (8,)))
 
     countrysubarea_levels = ('4', '5', '6', '7')
     place_levels = ('8',)

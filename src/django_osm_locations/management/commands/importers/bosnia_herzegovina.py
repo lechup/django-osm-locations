@@ -19,6 +19,8 @@ class BosniaHerzegovinaImporter(AdminLevelImporter):
     country_name = 'Bosna i Hercegovina / Босна и Херцеговина'
     country_slug = 'bosna-i-hercegovina-bosna-i-khertsegovina'
     iso2, iso3, un = 'BA', 'BIH', 70
+    # the cities and the municipalities, as divisions
+    coverage_municipalities = (('countrysubarea', (6, 7)),)
 
     countrysubarea_levels = ('4', '5', '6', '7')
     place_levels = ('9',)

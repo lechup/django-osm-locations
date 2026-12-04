@@ -1,0 +1,155 @@
+"""
+A country is published only when its regions and its municipalities cover it.
+
+Austria's Gemeinden left out Wien and the Statutarstädte, Czechia's obce Praha,
+Ukraine's hromady Crimea: every row inside them was in no municipality.
+"""
+import pytest
+from django.contrib.gis.geos import MultiPolygon, Polygon
+from django.core.management import call_command
+from django.core.management.base import CommandError
+
+from django_osm_locations.management.commands.importers import get_importer
+from django_osm_locations.management.commands.locations_check_coverage import Command
+from django_osm_locations.models import CountrySubarea, Place
+
+pytestmark = pytest.mark.django_db
+
+POLAND = get_importer('poland')
+
+
+def box(x0, y0, x1, y1):
+    return MultiPolygon(Polygon(((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))))
+
+
+def division(name, level, border, merged=False):
+    row = CountrySubarea.objects.create(name=name, border=border, admin_level=level)
+    if merged:
+        row.mark_as_merged()
+    return row
+
+
+@pytest.fixture
+def regions(country):
+    """Two voivodeships, the west and the east half of the 10 by 10 country."""
+    division('zachodnie', 4, box(0, 0, 5, 10))
+    division('wschodnie', 4, box(5, 0, 10, 10))
+
+
+def gminy(hole=None):
+    """Gminy of one degree square over the country, but for the one at ``hole``."""
+    for x in range(10):
+        for y in range(10):
+            if (x, y) != hole:
+                division('gmina {}-{}'.format(x, y), 7, box(x, y, x + 1, y + 1))
+
+
+class TestCoverage:
+    def test_a_country_its_tiers_cover(self, regions):
+        gminy()
+        report = Command.check(POLAND)
+        assert report['tiers']['regions']['coverage'] == pytest.approx(100, abs=0.01)
+        assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
+        assert report['tiers']['municipalities']['gaps'] == []
+
+    def test_a_city_left_out_is_a_gap_and_named(self, regions):
+        """Wien: a Land, no Gemeinde."""
+        gminy(hole=(5, 5))
+        division('Warszawa', 6, box(5, 5, 6, 6))
+        report = Command.check(POLAND)
+        tier = report['tiers']['municipalities']
+        assert tier['coverage'] == pytest.approx(99, abs=0.1)
+        [gap] = tier['gaps']
+        assert gap['inside'] == 'Warszawa (countrysubarea 6)'
+        assert gap['km2'] == pytest.approx(tier['gaps_km2'], rel=0.01)
+
+    def test_the_regions_are_checked_apart(self, country):
+        division('zachodnie', 4, box(0, 0, 5, 10))
+        gminy()
+        report = Command.check(POLAND)
+        assert report['tiers']['regions']['coverage'] == pytest.approx(50, abs=1)
+        assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
+
+    def test_a_merged_gmina_still_covers(self, regions):
+        """Kraków's gmina is merged into Kraków, and its land is still a gmina's."""
+        gminy(hole=(5, 5))
+        division('Kraków', 7, box(5, 5, 6, 6), merged=True)
+        report = Command.check(POLAND)
+        assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
+
+    def test_other_levels_do_not_count(self, regions):
+        gminy(hole=(5, 5))
+        division('powiat', 6, box(5, 5, 6, 6))
+        Place.objects.create(name='Miasto', border=box(5, 5, 6, 6), admin_level=8)
+        report = Command.check(POLAND)
+        assert report['tiers']['municipalities']['coverage'] < 99.5
+
+    def test_require_fails_a_short_tier(self, regions):
+        gminy(hole=(5, 5))
+        with pytest.raises(CommandError, match='municipalities'):
+            call_command('locations_check_coverage', 'poland', '--no-water', '--require', '99.5')
+
+    def test_require_passes_a_covered_country(self, regions):
+        gminy()
+        call_command('locations_check_coverage', 'poland', '--no-water', '--require', '99.5')
+
+
+OSM_LAKE = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6">
+  <node id="1" lat="4.9" lon="4.9"/>
+  <node id="2" lat="4.9" lon="6.1"/>
+  <node id="3" lat="6.1" lon="6.1"/>
+  <node id="4" lat="6.1" lon="4.9"/>
+  <way id="10">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+    <tag k="natural" v="water"/>
+  </way>
+</osm>
+"""
+
+
+class TestWater:
+    """A lake in no gmina is not missing land."""
+
+    def test_the_water_in_a_gap_comes_off_the_country(self, regions, tmp_path):
+        gminy(hole=(5, 5))
+        extract = tmp_path / 'lake.osm'
+        extract.write_text(OSM_LAKE)
+        report = Command.check(POLAND, extract=str(extract))
+        tier = report['tiers']['municipalities']
+        assert tier['water_km2'] == pytest.approx(tier['gaps_km2'], rel=0.01)
+        assert tier['coverage'] == pytest.approx(100, abs=0.01)
+
+    def test_without_an_extract_nothing_comes_off(self, regions):
+        gminy(hole=(5, 5))
+        tier = Command.check(POLAND)['tiers']['municipalities']
+        assert tier['water_km2'] == 0
+        assert tier['coverage'] == pytest.approx(99, abs=0.1)
+
+    def test_water_polygons_are_read_from_the_extract(self, tmp_path):
+        extract = tmp_path / 'lake.osm'
+        extract.write_text(OSM_LAKE)
+        [lake] = list(Command.water_polygons(str(extract)))
+        assert lake.bounds == pytest.approx((4.9, 4.9, 6.1, 6.1))
+
+
+class TestTiers:
+    def test_derived_from_the_levels(self):
+        assert get_importer('sweden').coverage_tiers() == {
+            'regions': (('countrysubarea', (4,)),),
+            'municipalities': (('place', (7,)),),
+        }
+
+    def test_poland_s_gminy_are_divisions(self):
+        assert POLAND.coverage_tiers()['municipalities'] == (('countrysubarea', (7,)),)
+
+    def test_declared_none_is_not_undeclared(self):
+        assert get_importer('vatican').coverage_tiers() == {'regions': (), 'municipalities': ()}
+        assert get_importer('azerbaijan').coverage_tiers()['municipalities'] is None
+
+    def test_every_importer_names_its_tiers_or_says_it_has_none(self):
+        from django_osm_locations.management.commands.importers import registry
+
+        unnamed = sorted(name for name, importer in registry().items()
+                         if None in importer.coverage_tiers().values())
+        assert unnamed == ['azerbaijan']

@@ -61,6 +61,8 @@ class UnitedStatesImporter(AdminLevelImporter):
     country_name = 'United States'
     country_slug = 'united-states'
     iso2, iso3, un = 'US', 'USA', 840
+    # counties: towns and cities leave most of the land unincorporated
+    coverage_municipalities = (('countrysubarea', (6,)),)
     #: set per state
     state_code = None
 

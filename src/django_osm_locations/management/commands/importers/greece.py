@@ -19,6 +19,8 @@ class GreeceImporter(AdminLevelImporter):
     country_name = 'Ελλάς'
     country_slug = 'ellas'
     iso2, iso3, un = 'GR', 'GRC', 300
+    # Mount Athos at 3, the decentralised administrations at 4
+    coverage_regions = (('countrysubarea', (3, 4)),)
 
     countrysubarea_levels = ('3', '4', '5', '6')
     place_levels = ('7',)

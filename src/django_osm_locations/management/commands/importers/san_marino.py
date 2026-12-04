@@ -19,6 +19,7 @@ class SanMarinoImporter(AdminLevelImporter):
     country_name = 'San Marino'
     country_slug = 'san-marino'
     iso2, iso3, un = 'SM', 'SMR', 674
+    coverage_regions = ()
 
     countrysubarea_levels = ()
     place_levels = ('8',)

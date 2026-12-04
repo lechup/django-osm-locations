@@ -18,6 +18,8 @@ class AlbaniaImporter(AdminLevelImporter):
     country_name = 'Shqipëria'
     country_slug = 'shqiperia'
     iso2, iso3, un = 'AL', 'ALB', 8
+    # the bashki, as divisions
+    coverage_municipalities = (('countrysubarea', (7,)),)
 
     countrysubarea_levels = ('6', '7')
     place_levels = ('8',)
