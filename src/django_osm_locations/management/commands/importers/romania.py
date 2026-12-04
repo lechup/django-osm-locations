@@ -23,4 +23,8 @@ class RomaniaImporter(AdminLevelImporter):
 
     countrysubarea_levels = ('4',)
     place_levels = ('8',)
+    #: București is a județ at 4, with no municipality's boundary at 8
+    city_division_levels = ('4',)
+    coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
+    coverage_municipalities = (('place', (4, 8)),)
     placesubarea_levels = ('9', '10')

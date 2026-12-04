@@ -856,6 +856,11 @@ Countries with quirks get their own class instead of subclassing
 `AdminLevelImporter`: Germany has to read `de:place` to tell a city from a
 region, and Poland merges a city with the county of the same name.
 
+A city mapped as a region is a place, not a division, wherever a country names
+the level in `city_division_levels`: Praha, București and Kyiv at 4 by their
+`place=city`, Wien at 4 and Austria's Statutarstädte at 6 by a Gemeinde's
+five-digit `ref:at:gkz`. Without it a capital's streets were in no place.
+
 A country's regions and its municipalities have to cover it before a pack of
 it is published. `locations_check_coverage <country>` measures each after the
 clip, names the gaps by what holds them, and takes off the water inside them,

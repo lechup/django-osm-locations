@@ -26,3 +26,18 @@ class AustriaImporter(AdminLevelImporter):
     countrysubarea_levels = ('4', '6')
     place_levels = ('8',)
     placesubarea_levels = ('9',)
+
+    #: Wien is a Land at 4 and the fourteen Statutarstädte -- Graz, Linz,
+    #: Salzburg -- Bezirke at 6, each a Gemeinde as well, with no boundary at
+    #: 8: their 1,552 km2 were in no Gemeinde, and their streets in no place.
+    #: They carry no place=city but a Gemeinde's five-digit ref:at:gkz (Wien
+    #: 90001, Graz 60101), where a Land's has one digit and a Bezirk's three.
+    city_division_levels = ('4', '6')
+    whitelist_tags = AdminLevelImporter.whitelist_tags + ['ref:at:gkz']
+    coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
+    coverage_municipalities = (('place', (4, 6, 8)),)
+
+    @classmethod
+    def _is_city_division(cls, tags):
+        code = tags.get('ref:at:gkz') or ''
+        return cls._is_admin(tags, cls.city_division_levels) and len(code) == 5 and code.isdigit()

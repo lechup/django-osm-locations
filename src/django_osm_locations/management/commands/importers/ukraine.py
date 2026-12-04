@@ -38,17 +38,33 @@ class UkraineImporter(AdminLevelImporter):
     country_slug = 'ukraina'
     iso2, iso3, un = 'UA', 'UKR', 804
     # the hromady are the municipalities; the places below them are settlements
-    coverage_municipalities = (('countrysubarea', (7,)),)
+    coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
+    coverage_municipalities = (('countrysubarea', (7,)), ('place', (4,)))
 
     #: The import keeps only the tags it needs, and these were not among
     #: them: without them the test below saw no Russian tag on anything, and
     #: the first run imported "Республика Крым" and 58 Russian okruga beside
     #: the Ukrainian divisions.
-    whitelist_tags = AdminLevelImporter.whitelist_tags + ['addr:country', 'disputed_by']
+    whitelist_tags = AdminLevelImporter.whitelist_tags + ['addr:country', 'disputed_by',
+                                                          'official_status']
 
     countrysubarea_levels = ('4', '5', '6', '7')
     place_levels = ('8', '9', '10', '11')
     placesubarea_levels = ('8', '9', '10')
+
+    #: Kyiv and Sevastopol are cities with a special status at 4, in no
+    #: hromada. Kyiv carries place=city; Sevastopol, disputed, only its
+    #: official_status, "місто зі спеціальним статусом".
+    city_division_levels = ('4',)
+
+    @classmethod
+    def _is_city_division(cls, tags):
+        return (
+            cls._is_admin(tags, cls.city_division_levels)
+            and not cls._is_russian(tags)
+            and (tags.get('place') == 'city'
+                 or (tags.get('official_status') or '').startswith('uk:міст'))
+        )
 
     @staticmethod
     def _is_russian(tags):
@@ -56,11 +72,15 @@ class UkraineImporter(AdminLevelImporter):
 
     @classmethod
     def _is_relation_countrysubarea(cls, osm_id, tags, members):
-        return cls._is_admin(tags, cls.countrysubarea_levels) and not cls._is_russian(tags)
+        return (
+            cls._is_admin(tags, cls.countrysubarea_levels)
+            and not cls._is_russian(tags)
+            and not cls._is_city_division(tags)
+        )
 
     @classmethod
     def _is_relation_place(cls, osm_id, tags, members):
-        return (
+        return cls._is_city_division(tags) or (
             cls._is_admin(tags, cls.place_levels)
             and not cls._is_russian(tags)
             and tags.get('place') in SETTLEMENT

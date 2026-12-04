@@ -18,6 +18,11 @@ class AdminLevelImporter(BaseImporter):
     place_levels = ()
     #: Levels below a municipality: boroughs, districts, neighbourhoods.
     placesubarea_levels = ()
+    #: Division levels at which a city can stand as its own municipality:
+    #: Praha, București and Kyiv are regions at 4, Austria's Statutarstädte
+    #: Bezirke at 6. Such a boundary is a place, not a division, as Germany's
+    #: de:place=city ones are, so that the city's streets are in a place.
+    city_division_levels = ()
 
     @classmethod
     def _is_admin(cls, tags, levels):
@@ -28,12 +33,17 @@ class AdminLevelImporter(BaseImporter):
         )
 
     @classmethod
+    def _is_city_division(cls, tags):
+        """A boundary at a division level that is a city: ``place=city`` on it."""
+        return cls._is_admin(tags, cls.city_division_levels) and tags.get('place') == 'city'
+
+    @classmethod
     def _is_relation_countrysubarea(cls, osm_id, tags, members):
-        return cls._is_admin(tags, cls.countrysubarea_levels)
+        return cls._is_admin(tags, cls.countrysubarea_levels) and not cls._is_city_division(tags)
 
     @classmethod
     def _is_relation_place(cls, osm_id, tags, members):
-        return cls._is_admin(tags, cls.place_levels)
+        return cls._is_admin(tags, cls.place_levels) or cls._is_city_division(tags)
 
     @classmethod
     def _is_relation_placesubarea(cls, osm_id, tags, members):

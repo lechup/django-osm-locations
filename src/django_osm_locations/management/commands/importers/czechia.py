@@ -24,4 +24,8 @@ class CzechiaImporter(AdminLevelImporter):
 
     countrysubarea_levels = ('4', '5')
     place_levels = ('8',)
+    #: Praha is a kraj at 4 and an obec with no boundary at 8
+    city_division_levels = ('4',)
+    coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
+    coverage_municipalities = (('place', (4, 8)),)
     placesubarea_levels = ('9', '10')
