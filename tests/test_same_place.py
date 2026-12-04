@@ -104,6 +104,22 @@ class TestTheNodeABorderNames:
         assert place['population'] == '13000'
         assert importer.already_imported_places_node_ids == set()
 
+    def test_a_municipality_without_people_has_its_seats(self, importer):
+        """Δήμος Θεσσαλονίκης is no name of Θεσσαλονίκη's, and had nobody."""
+        importer.nodes = {7: ({'name': 'Θεσσαλονίκη', 'name:en': 'Thessaloniki',
+                               'population': '790824'}, (5.0, 5.0))}
+        importer._import_place_from_relation(1, {'name': 'Δήμος Θεσσαλονίκης'}, self.MEMBERS)
+        place, = importer.written
+        assert place['population'] == '790824'
+        assert place['names'] == {}
+        assert importer.already_imported_places_node_ids == set()
+
+    def test_a_seat_outside_the_border_gives_it_nobody(self, importer):
+        importer.nodes = {7: ({'name': 'Θεσσαλονίκη', 'population': '790824'}, (50.0, 50.0))}
+        importer._import_place_from_relation(1, {'name': 'Δήμος Θεσσαλονίκης'}, self.MEMBERS)
+        place, = importer.written
+        assert place['population'] is None
+
     def test_a_label_without_a_name_is_the_place(self, importer):
         importer.nodes = {7: ({}, (5.0, 5.0))}
         importer._import_place_from_relation(1, {'name': 'Kraków'}, self.MEMBERS)

@@ -1574,6 +1574,14 @@ class BaseImporter(object):
                         if center_node_population:
                             population = center_node_population
                         names = self._names_with_the_nodes(tags, names, center_node_tags)
+                    elif not population and border.contains(Point(center_node_coords)):
+                        # A municipality has at least the people of the town
+                        # it sits in. Greece's dimoi are named in the
+                        # genitive, "Δήμος Θεσσαλονίκης" for Θεσσαλονίκη, so
+                        # no name says the point is the border's place; with
+                        # no people of their own, 167 of 276 ranked below
+                        # every street named for them.
+                        population = center_node_tags.get('population', None)
                 place_defaults = {
                     'name': tags.get('name'),
                     'names': names,

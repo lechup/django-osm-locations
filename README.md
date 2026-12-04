@@ -697,7 +697,10 @@ otherwise -- "Schwarzenbach an der Saale" on the border "Schwarzenbach
 a.d.Saale" -- it is kept as `names['und']`: a name and no translation, found
 like the others and never shown for a language. A node that is another place
 -- Raisdorf, the seat of Schwentinental -- is not folded in at all; it stays a
-place of its own (`utils/same_place.py`).
+place of its own (`utils/same_place.py`). A border with no population of its
+own still takes its seat's, when the seat is inside it: a municipality has at
+least the people of the town it sits in. Greece's dimoi are named in the
+genitive, "Δήμος Θεσσαλονίκης" for Θεσσαλονίκη, and without it they had none.
 
 Names are read the way they are written. A dot between two letters ends a
 word, so "a.d.Saale" is found by "Saale" and by "a.d. Saale"; and a saint is
