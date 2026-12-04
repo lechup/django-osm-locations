@@ -872,7 +872,10 @@ clip, names the gaps by what holds them, and takes off the water inside them,
 read from the extract; `scripts/country-db.sh` writes its report beside the
 logs. Each importer says what its two tiers are in `coverage_regions` and
 `coverage_municipalities`, where the levels it declares do not: Poland's gminy
-are country subareas, Sweden's kommuner places.
+are country subareas, Sweden's kommuner places. Land that no tier is meant to
+cover -- Svalbard and Jan Mayen, in no kommune; Crimea, with no hromada mapped
+-- is named in `coverage_outside` by the OSM relation of its border, and comes
+off the country before it is measured.
 
 ### Hooks
 

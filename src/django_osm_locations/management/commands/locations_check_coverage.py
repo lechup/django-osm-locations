@@ -20,6 +20,12 @@ left of the country is the gaps. Each is named by the smallest location that
 holds it -- Wien, a Land with no Gemeinde -- so the report says what is
 missing, not only how much.
 
+Some land is no tier's to cover: Svalbard and Jan Mayen are Norway's and in
+no kommune, and Crimea's Ukrainian raiony have no hromada under them. The
+importer names those by the OSM relation of their border
+(``BaseImporter.coverage_outside``); they come off the country before anything
+is measured, and the report names them with their area.
+
 Lakes are not missing land. Some lie in no municipality -- Swiss cantons leave
 parts of their lakes to none -- so the water inside the gaps is read from the
 extract, when one is given, and taken off the country's area before the share
@@ -105,10 +111,11 @@ class Command(BaseCommand):
         country = Country.objects.get(iso2=importer.iso2)
         with connection.cursor() as cursor:
             cls._country_pieces(cursor, country.pk)
+            outside = cls._take_off(cursor, importer.coverage_outside)
             cursor.execute('SELECT coalesce(sum(ST_Area(g::geography)), 0) / 1e6 FROM cov_country')
             country_km2 = cursor.fetchone()[0]
             report = {'country': country.name, 'iso2': importer.iso2, 'extract': extract,
-                      'country_km2': round(country_km2, 1), 'tiers': {}}
+                      'country_km2': round(country_km2, 1), 'outside': outside, 'tiers': {}}
             for name, tier in importer.coverage_tiers().items():
                 report['tiers'][name] = cls._tier(cursor, tier, country_km2, extract)
             cursor.execute('DROP TABLE IF EXISTS cov_country')
@@ -123,6 +130,39 @@ class Command(BaseCommand):
             FROM "locations_country" WHERE id = %s AND border IS NOT NULL
         """, [SUBDIVIDE_VERTICES, country_id])
         cursor.execute('CREATE INDEX ON cov_country USING gist (g)')
+
+    @staticmethod
+    def _take_off(cursor, relation_ids):
+        """Cut the territories no tier covers out of the country's pieces; what was cut, by relation."""
+        if not relation_ids:
+            return []
+        selects = ' UNION ALL '.join(
+            'SELECT name, relation_osm_id, border FROM "{}" '
+            'WHERE relation_osm_id = ANY(%s) AND border IS NOT NULL'.format(table)
+            for table in TABLES.values())
+        cursor.execute('DROP TABLE IF EXISTS cov_outside')
+        cursor.execute("""
+            CREATE TEMP TABLE cov_outside AS
+            SELECT name, relation_osm_id, ST_Subdivide(ST_MakeValid(border), %s) AS g
+            FROM (SELECT DISTINCT ON (relation_osm_id) * FROM ({}) t) o
+        """.format(selects), [SUBDIVIDE_VERTICES] + [list(relation_ids)] * len(TABLES))
+        cursor.execute('CREATE INDEX ON cov_outside USING gist (g)')
+        cursor.execute("""
+            SELECT relation_osm_id, min(name), sum(ST_Area(g::geography)) / 1e6
+            FROM cov_outside GROUP BY relation_osm_id
+        """)
+        found = {relation: (name, km2) for relation, name, km2 in cursor.fetchall()}
+        cursor.execute("""
+            UPDATE cov_country c
+            SET g = ST_Difference(c.g, (SELECT ST_Union(o.g) FROM cov_outside o WHERE o.g && c.g))
+            WHERE EXISTS (SELECT 1 FROM cov_outside o WHERE o.g && c.g)
+        """)
+        cursor.execute('DELETE FROM cov_country WHERE ST_IsEmpty(g)')
+        cursor.execute('DROP TABLE cov_outside')
+        return [{'relation': relation,
+                 'name': found[relation][0] if relation in found else None,
+                 'km2': round(found[relation][1], 1) if relation in found else None}
+                for relation in relation_ids]
 
     @classmethod
     def _tier(cls, cursor, tier, country_km2, extract):
@@ -266,6 +306,13 @@ class Command(BaseCommand):
     @staticmethod
     def summary(report):
         yield '{} ({}): {:,.1f} km2'.format(report['country'], report['iso2'], report['country_km2'])
+        for territory in report.get('outside', ()):
+            if territory['name'] is None:
+                yield '  outside the tiers: relation {} not found, nothing taken off'.format(
+                    territory['relation'])
+            else:
+                yield '  outside the tiers, taken off: {} {:,.1f} km2'.format(
+                    territory['name'], territory['km2'])
         for name, tier in report['tiers'].items():
             if tier['none']:
                 yield '  {}: the country has none'.format(name)

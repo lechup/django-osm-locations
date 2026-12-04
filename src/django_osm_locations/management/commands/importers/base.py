@@ -337,6 +337,12 @@ class BaseImporter(object):
     coverage_regions = None
     coverage_municipalities = None
 
+    #: Territories of the country that neither tier is meant to cover, by the
+    #: OSM relation of their border: Svalbard and Jan Mayen are Norway's and in
+    #: no kommune. They are taken off the country before its coverage is
+    #: measured, and named in the report; the pack keeps them.
+    coverage_outside = ()
+
     @classmethod
     def coverage_tiers(cls):
         """

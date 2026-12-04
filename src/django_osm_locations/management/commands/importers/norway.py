@@ -20,4 +20,6 @@ class NorwayImporter(AdminLevelImporter):
 
     countrysubarea_levels = ('4',)
     place_levels = ('7',)
+    # Svalbard and Jan Mayen are fylker of their own, in no kommune
+    coverage_outside = (1337397, 1337126)
     placesubarea_levels = ('9',)
