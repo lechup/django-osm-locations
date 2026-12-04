@@ -530,8 +530,11 @@ qualifier itself is a local name.
 
 The cascade differs by type — streets and place subareas use their parent place,
 places use the nearest larger place within about 110 km, country subareas use
-their country. The OSM id remains as a last resort for what geography cannot
-separate, such as two streets of the same name in the same town. On the Isle of
+their country. A row in several places tries each, the largest first: a street
+in Löberöd is `nygatan-eslovs-kommun`, or `nygatan-loberod` when another Nygatan
+of Eslövs kommun took that. The OSM id remains as a last resort for what
+geography cannot separate, such as two streets of the same name in the same
+town. On the Isle of
 Man extract it is never needed: all 2008 streets get a readable slug.
 
 ### A slug is unique within a country, not across them
