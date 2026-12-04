@@ -171,10 +171,10 @@ def source_fields(fields):
 
     More than is answered with: the names and the ancestry are what a
     language is applied to, and what the typo stage reads the first hit by
-    (``found_as_typed``), so the same query finds the same whatever fields
-    are asked for.
+    (``found_as_typed``, which reads ``ancestry_latin`` too), so the same
+    query finds the same whatever fields are asked for.
     """
-    wanted = {'name', 'type', 'ancestry', 'names'}
+    wanted = {'name', 'type', 'ancestry', 'names', 'ancestry_latin'}
     for name in fields:
         wanted.update(MADE_FROM.get(name, (name,)))
     return sorted(wanted)
@@ -448,12 +448,13 @@ def fuzzy_clause(word):
     return {'bool': {'minimum_should_match': 1, 'should': [
         {'multi_match': {
             'query': word,
-            'fields': ['name', 'ancestry_names', 'names_all'],
+            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all'],
             'type': 'best_fields',
         }},
         {'multi_match': {
             'query': word,
-            'fields': ['name.words^2', 'ancestry_names.words', 'names_all.words^0.5'],
+            'fields': ['name.words^2', 'ancestry_names.words', 'ancestry_latin.words',
+                       'names_all.words^0.5'],
             'type': 'best_fields',
             'fuzziness': FUZZINESS,
             'prefix_length': FUZZY_PREFIX_LENGTH,
@@ -474,6 +475,7 @@ def found_as_typed(q, source):
         return True
     texts = [source.get('name')] + [entry.get('name') for entry in source.get('ancestry') or []]
     texts.extend((source.get('names') or {}).values())
+    texts.extend(source.get('ancestry_latin') or [])
     have = {word for text in texts if text for word in re.findall(r'\w+', fold(text))}
     whole, last = (words[:-1], words[-1]) if len(words) > 1 else (words, None)
     if any(word not in have for part in whole for word in re.findall(r'\w+', part)):
@@ -486,9 +488,9 @@ def strict_clause(reading):
     return {
         'multi_match': {
             'query': reading.required,
-            # one analyzer across the three, so each word may be found in
+            # one analyzer across them, so each word may be found in
             # whichever of them holds it
-            'fields': ['name', 'ancestry_names', 'names_all'],
+            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all'],
             'type': 'cross_fields',
             'operator': 'and',
         }
@@ -551,7 +553,7 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
                 # Polish translation happens to match. A whole translation
                 # typed -- "Warsaw" -- is the native name's whole name typed.
                 'fields': ['name.exact^4', 'names_all.exact^3', 'name^2', 'ancestry_names',
-                           'names_all^0.5'],
+                           'ancestry_latin', 'names_all^0.5'],
                 'type': 'best_fields',
             }
         })
@@ -565,7 +567,7 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
                 # the rest of the ancestry, which also has the regions named
                 # after their cities: see place_names.
                 'fields': ['name.words^2', 'place_names^{}'.format(PLACE_NAME_BOOST),
-                           'ancestry_names.words', 'names_all.words^0.5'],
+                           'ancestry_names.words', 'ancestry_latin.words', 'names_all.words^0.5'],
                 'type': 'cross_fields',
                 'boost': WHOLE_WORD_BOOST,
             }

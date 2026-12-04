@@ -10,6 +10,7 @@ import re
 from django.contrib.gis.geos import GEOSGeometry
 
 from ..models import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
+from ..utils.romanize import LATIN, romanize
 from ..utils.shared_slugs import SHARED_SLUG
 from ..utils.twins import TWIN_OF, twins_of
 
@@ -161,6 +162,16 @@ BASE_PROPERTIES = {
         'search_analyzer': 'location_prefix_search',
         'fields': {'words': dict(WORDS)},
     },
+    # The ancestors' names in Latin letters, where they are written in another
+    # script -- Θεσσαλονίκη as Thessaloniki -- so a street is found by its
+    # town typed so. Apart from ancestry_names, which is kept in step with the
+    # ancestry it is shown as; see latin_names.
+    'ancestry_latin': {
+        'type': 'text',
+        'analyzer': 'location_prefix',
+        'search_analyzer': 'location_prefix_search',
+        'fields': {'words': dict(WORDS)},
+    },
     # The places among the ancestors, in whole words. A city is often called
     # what the region round it is -- Comunidad de Madrid, the province of
     # Palermo -- so in ancestry_names a suburb's house had the city's name as
@@ -252,6 +263,25 @@ MERGED_OSM_IDS = ('merged_node_ids', 'merged_way_ids', 'merged_relation_ids')
 def names_all(names):
     """Every translation once, in a stable order, or None when there is none."""
     return sorted(set(value for value in (names or {}).values() if value)) or None
+
+
+def latin_names(doc, country=None):
+    """
+    ``doc`` with its names in Latin letters as well, where they are written in
+    another script (utils.romanize): its own under ``names['und-Latn']``, and
+    so in ``names_all``, its ancestors' in ``ancestry_latin``. A Latin name a
+    mapper gave, ``name:el-Latn``, stands. ``country``: ISO 3166-1 alpha-2,
+    which says what language a Cyrillic name is in.
+    """
+    names = doc.get('names') or {}
+    latin = romanize(doc.get('name'), country)
+    if latin and not any(key.endswith('-Latn') for key in names):
+        names = dict(names, **{LATIN: latin})
+        doc['names'] = names
+        doc['names_all'] = names_all(names)
+    ancestors = (romanize(name, country) for name in doc.get('ancestry_names') or [])
+    doc['ancestry_latin'] = list(dict.fromkeys(name for name in ancestors if name)) or None
+    return doc
 
 
 def place_names(entries):
@@ -407,12 +437,14 @@ class LocationIndex:
         """
         return twins_of(self.model.__name__.lower(), ids)
 
-    def document(self, obj, merged=None, twin=None, populations=None):
+    def document(self, obj, merged=None, twin=None, populations=None, country=None):
         """
         Build the OpenSearch document for one model instance.
 
         ``merged``: what ``merged_osm_ids`` found for it; ``twin``: what
-        ``twin_fields`` did; ``populations``: what ``place_populations`` did.
+        ``twin_fields`` did; ``populations``: what ``place_populations`` did;
+        ``country``: the ISO 3166-1 alpha-2 of the country being built, which
+        says how its names read in Latin letters.
         """
         entries, slugs, names = self._ancestry(obj)
         doc = {
@@ -471,7 +503,7 @@ class LocationIndex:
             # told apart from others that had it: see utils.shared_slugs
             derived = obj.slugify[:255]
             doc[SHARED_SLUG] = derived if obj.slug != derived else None
-        return doc
+        return latin_names(doc, country)
 
 
 INDEXES = {
