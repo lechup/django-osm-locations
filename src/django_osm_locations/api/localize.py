@@ -19,13 +19,44 @@ from django.core.cache import cache
 
 from ..conf import ancestor_names_cache_timeout
 from ..search.indexes import INDEXES
+from ..utils.romanize import LATIN
+
+
+#: Languages written in a script of their own: asked for one of these, a name
+#: with no translation is given as written, not in Latin letters.
+NOT_LATIN = frozenset(
+    'am ar as be bg bn bo dv dz el fa gu he hi hy iu ja ka kk km kn ko ky lo ml mn mr my ne '
+    'or pa ps ru sa sd si sr ta te tg th ti tt ug uk ur yi zh'.split()
+)
+
+
+def writes_latin(language):
+    """Whether ``language`` (``pl``, ``en-GB``, ``sr-Latn``) is written in Latin letters."""
+    base, _, rest = language.lower().partition('-')
+    return 'latn' in rest.split('-') or base not in NOT_LATIN
+
+
+def latin_name(names):
+    """The name in Latin letters a document has where its own is in another script."""
+    names = names or {}
+    return names.get(LATIN) or next(
+        (value for key, value in sorted(names.items()) if key.endswith('-Latn') and value), None)
+
+
+def translated_name(names, language):
+    """
+    ``names`` in ``language``: its translation, or, where there is none and
+    the language is written in Latin letters, the name romanized.
+    """
+    names = names or {}
+    return names.get(language) or (latin_name(names) if writes_latin(language) else None)
 
 
 def localized_name(source, language):
     """A document's own name in ``language``, falling back to what OSM called it."""
     if not language:
         return source.get('name')
-    return (source.get('names') or {}).get(language) or source.get('name')
+    return translated_name(source.get('names'), language) or source.get('name')
 
 
 def ancestor_keys(hits):
@@ -105,7 +136,7 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
         fresh.update({(index, slug): '' for slug in slugs})
         for hit in response.get('hits', {}).get('hits', []):
             source = hit.get('_source', {})
-            translated = (source.get('names') or {}).get(language)
+            translated = translated_name(source.get('names'), language)
             if translated:
                 fresh[(index, source.get('slug'))] = translated
     if timeout and fresh:
@@ -134,6 +165,9 @@ def apply_language(hits, language, ancestor_names):
             # it: with lang=pl "Marszałkowska 81" came back as "Żabka", the
             # shop's name:pl, and "Floriańska 38" as "Hotel Floryan".
             hit['name'] = localized_name(hit, language)
+        elif writes_latin(language):
+            # its own name in Latin letters is still its street and number
+            hit['name'] = (hit.get('names') or {}).get(LATIN) or hit.get('name')
         entries = hit.get('ancestry') or []
         for entry in entries:
             index = LEVEL_TO_INDEX.get(entry.get('level'))

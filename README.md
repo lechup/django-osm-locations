@@ -144,7 +144,7 @@ Types are `countries`, `country-subareas`, `places`, `place-subareas`,
 | `fields` | `?fields=suggest` | answer with these fields only: `suggest`, or a list such as `name,slug,center` |
 | `admin_level` | `?admin_level=4,6` | only these OSM admin levels |
 | `order` | `?order=name` | `relevance` (default with `q`), `name`, `size`, `number` |
-| `lang` | `?lang=pl` | names in that language where OSM has one, ancestry included |
+| `lang` | `?lang=pl` | names in that language where OSM has one, ancestry included; in Latin letters where it has none and the language is written so (see [Latin letters](#latin-letters)) |
 | `geometry` | `?geometry=true` | include full geometry in list results |
 | `page`, `page_size` | `?page=2&page_size=50` | paging, max 200 per page |
 
@@ -711,6 +711,38 @@ Translations are stored but not indexed field-by-field — a mapping field per
 language would be 375 of them — and one `names_all` field makes them all
 searchable, so "niemcy" finds Deutschland. Slugs stay monolingual: they are
 identifiers, not labels.
+
+### Latin letters
+
+Where a name is written in another script, the index also has it in Latin
+letters, as `names['und-Latn']`. It is found like a translation, and the
+ancestors' names are in `ancestry_latin`, so "Egnatias 24 Thessaloniki" finds
+the house as "Εγνατίας 24, Θεσσαλονίκη" does. A language written in Latin
+letters that has no translation is answered with it:
+
+```
+GET /api/search/?q=kalamaki&lang=en     → "Kalamaki" (Καλαμάκι, no name:en)
+GET /api/search/?q=kalamaki&lang=ru     → "Καλαμάκι": Russian is not written so
+```
+
+Each script goes by the romanization its country made official, the one on its
+road signs, not a letter for a letter (`utils/romanize.py`):
+
+| Script | System | |
+|---|---|---|
+| Greek | ELOT 743 | Θεσσαλονίκη Thessaloniki, Αυλώνας Avlonas, Ευκαρπία Efkarpia |
+| Ukrainian | national, 2010 | Київ Kyiv, Харків Kharkiv, Запоріжжя Zaporizhzhia |
+| Bulgarian | Streamlined System, 2009 | Търговище Targovishte, София Sofia |
+| Serbian | the Latin alphabet | Чачак Čačak, Ћуприја Ćuprija |
+| Macedonian | official | Ѓевгелија Gjevgelija, Кичево Kichevo |
+| Belarusian | national, 2007 | Магілёў Mahilioŭ, Гомель Homieĺ |
+| Russian (Moldova) | BGN/PCGN | Тирасполь Tiraspol |
+| Georgian | national, 2002, without the ejectives' apostrophes | ქუთაისი Kutaisi, მცხეთა Mtskheta |
+| Armenian | BGN/PCGN | Երևան Yerevan, Գյումրի Gyumri |
+
+Cyrillic reads differently in each language, Г h in Ukraine and g in Bulgaria,
+so it goes by the country the pack is built for. A Latin name a mapper gave,
+`name:sr-Latn`, stands. Index-side: a pack built before has none.
 
 ## Subdomain middleware
 

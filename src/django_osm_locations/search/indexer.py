@@ -100,6 +100,11 @@ class Reindexer:
             return self.token
         return self.country.iso2.lower() if self.country else None
 
+    @property
+    def country_iso2(self):
+        """The country's ISO 3166-1 alpha-2, which says how its names read in Latin letters."""
+        return self.country.iso2 if self.country else None
+
     def queryset(self):
         """
         Rows to index, narrowed to one country when this is a country build.
@@ -174,7 +179,7 @@ class Reindexer:
                     '_index': self.index_name,
                     '_id': obj.id,
                     '_source': self.index.document(obj, merged.get(obj.id), twins.get(obj.id),
-                                                   populations),
+                                                   populations, self.country_iso2),
                 }
 
     def populate(self, total=None):
@@ -240,7 +245,8 @@ class Reindexer:
         refused_rows = list(self.queryset().filter(pk__in=list(reasons)))
         populations = self.index.place_populations(refused_rows)
         for obj in refused_rows:
-            document = self.index.document(obj, merged.get(obj.id), twins.get(obj.id), populations)
+            document = self.index.document(obj, merged.get(obj.id), twins.get(obj.id), populations,
+                                           self.country_iso2)
             document['geometry'] = None
             self.client.index(index=self.index_name, id=obj.id, body=document)
             indexed.append((obj.id, obj.name, reasons[obj.id]))
