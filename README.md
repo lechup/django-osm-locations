@@ -856,6 +856,14 @@ Countries with quirks get their own class instead of subclassing
 `AdminLevelImporter`: Germany has to read `de:place` to tell a city from a
 region, and Poland merges a city with the county of the same name.
 
+A country's regions and its municipalities have to cover it before a pack of
+it is published. `locations_check_coverage <country>` measures each after the
+clip, names the gaps by what holds them, and takes off the water inside them,
+read from the extract; `scripts/country-db.sh` writes its report beside the
+logs. Each importer says what its two tiers are in `coverage_regions` and
+`coverage_municipalities`, where the levels it declares do not: Poland's gminy
+are country subareas, Sweden's kommuner places.
+
 ### Hooks
 
 Work that is specific to one country hangs off four hooks rather than an
