@@ -98,6 +98,46 @@ class TestStreets:
         assert len(values) == len(set(values))
 
 
+class TestStreetsInSeveralPlaces:
+    """
+    A street in a town that is a point in its kommun is in both, the kommun first. Sweden's
+    se-2026-12-04 qualified them by the kommun alone: a second Nygatan of Eslövs kommun took its
+    OSM id, nygatan-23624489, where it had been nygatan-loberod.
+    """
+    KOMMUN = ['Eslövs kommun', 'eslovs-kommun']
+
+    def nygatan(self, town, length, subarea=None):
+        """The longer street ranks first, so each test knows which keeps the bare slug."""
+        return Street.objects.create(
+            name='Nygatan', length=length,
+            lines=MultiLineString(LineString((length, length), (length + 0.1, length + 0.1))),
+            place=[self.KOMMUN, [town.title(), town]],
+            placesubarea=[[subarea.title(), subarea]] if subarea else [],
+        )
+
+    def test_the_kommun_qualifies_and_then_the_town(self):
+        eslov, loberod, marieholm = (self.nygatan(town, 3 - i)
+                                     for i, town in enumerate(['eslov', 'loberod', 'marieholm']))
+        call_command('locations_recalculate_slugs', 'street')
+        assert [Street.objects.get(pk=s.pk).slug for s in (eslov, loberod, marieholm)] == [
+            'nygatan', 'nygatan-eslovs-kommun', 'nygatan-marieholm']
+
+    def test_the_town_before_the_subarea(self):
+        self.nygatan('eslov', 3)
+        self.nygatan('eslov', 2)
+        loberod = self.nygatan('loberod', 1, subarea='loberods-distrikt')
+        call_command('locations_recalculate_slugs', 'street')
+        loberod.refresh_from_db()
+        assert loberod.slug == 'nygatan-loberod'
+
+    def test_the_osm_id_only_when_every_place_is_taken(self):
+        streets = [self.nygatan('eslov', 4 - i) for i in range(4)]
+        call_command('locations_recalculate_slugs', 'street')
+        slugs = [Street.objects.get(pk=s.pk).slug for s in streets]
+        assert slugs[:3] == ['nygatan', 'nygatan-eslovs-kommun', 'nygatan-eslov']
+        assert slugs[3].rsplit('-', 1)[1].isdigit()
+
+
 class TestMergedRows:
     def test_merged_rows_never_take_the_readable_slug(self):
         """

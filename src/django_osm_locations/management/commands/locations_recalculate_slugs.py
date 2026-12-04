@@ -142,12 +142,24 @@ class Command(BaseCommand):
         return fields
 
     @classmethod
-    def _ancestry_qualifier(cls, obj, field):
-        """The slug of a denormalised ancestor, e.g. the place a street is in."""
+    def _ancestry_qualifiers(cls, obj, field):
+        """
+        The slugs of a row's denormalised ancestors of one kind, largest first.
+
+        A street in Löberöd is in Eslövs kommun, then in Löberöd. The kommun
+        qualifies it; when another Nygatan of that kommun took it first, the
+        town still tells them apart, where the next kind of ancestor might not
+        and the OSM id never reads: Sweden's town streets gave 190 slugs such
+        as ``nygatan-23624489`` once they were in their kommun first.
+        """
         for pair in getattr(obj, field, None) or []:
             if len(pair) > 1 and pair[1]:
-                return pair[1]
-        return None
+                yield pair[1]
+
+    @classmethod
+    def _ancestry_qualifier(cls, obj, field):
+        """The slug of a denormalised ancestor, e.g. the place a street is in."""
+        return next(cls._ancestry_qualifiers(obj, field), None)
 
     @classmethod
     def _nearest_qualifier(cls, obj, model_class):
@@ -180,10 +192,11 @@ class Command(BaseCommand):
         for field in cls.QUALIFIERS.get(model_class, ()):
             if field == 'nearest':
                 value = cls._nearest_qualifier(obj, model_class)
+                if value:
+                    yield value
             else:
-                value = cls._ancestry_qualifier(obj, field)
-            if value:
-                yield value
+                # each ancestor of the kind, the largest first
+                yield from cls._ancestry_qualifiers(obj, field)
 
     @classmethod
     def scopes_for(cls, model_class):
