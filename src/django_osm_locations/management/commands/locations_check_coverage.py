@@ -71,7 +71,7 @@ class Command(BaseCommand):
         extract = None
         if not options.get('no_water'):
             extract = options.get('extract') or self.default_extract(options['country'])
-        report = self.check(importer, extract=extract)
+        report = self.measure(importer, extract=extract)
         for line in self.summary(report):
             self.stdout.write(line)
         if options.get('json'):
@@ -99,7 +99,7 @@ class Command(BaseCommand):
         return None
 
     @classmethod
-    def check(cls, importer, extract=None):
+    def measure(cls, importer, extract=None):
         from ...models import Country
 
         country = Country.objects.get(iso2=importer.iso2)
