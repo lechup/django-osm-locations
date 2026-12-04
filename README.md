@@ -596,10 +596,12 @@ of Nowa Huta is: `Osiedle Urocze 1`. The town in `addr:city` is its
 settlement, not its name. It carries no translations: the `name:*` tags of
 what is mapped at an address belong to the shop or the hotel.
 
-A street is in the settlement its addresses name: the place of that name
-nearest to it, within 25 km, and the places that one is in, so a street in
-Linköping is in Linköpings kommun too. Further off, the name is another
-town's, and the street stays in the place its position puts it in.
+A street is in the settlement its addresses name, and in the places that one
+is in, so a street in Linköping is in Linköpings kommun too. The settlement
+has to be where the street is: inside the smallest place whose border holds
+the street, or that place itself. A street no border holds takes the nearest
+place of that name within 25 km. Anywhere else, the name is another town's,
+and the street stays in the place its position puts it in.
 
 Ordering is by house number by default for an addresses-only request, because
 an address has no size worth sorting by. `?order=number` asks for it anywhere.
