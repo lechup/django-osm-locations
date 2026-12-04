@@ -47,7 +47,7 @@ def gminy(hole=None):
 class TestCoverage:
     def test_a_country_its_tiers_cover(self, regions):
         gminy()
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['regions']['coverage'] == pytest.approx(100, abs=0.01)
         assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
         assert report['tiers']['municipalities']['gaps'] == []
@@ -56,7 +56,7 @@ class TestCoverage:
         """Wien: a Land, no Gemeinde."""
         gminy(hole=(5, 5))
         division('Warszawa', 6, box(5, 5, 6, 6))
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         tier = report['tiers']['municipalities']
         assert tier['coverage'] == pytest.approx(99, abs=0.1)
         [gap] = tier['gaps']
@@ -66,7 +66,7 @@ class TestCoverage:
     def test_the_regions_are_checked_apart(self, country):
         division('zachodnie', 4, box(0, 0, 5, 10))
         gminy()
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['regions']['coverage'] == pytest.approx(50, abs=1)
         assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
 
@@ -74,14 +74,14 @@ class TestCoverage:
         """Kraków's gmina is merged into Kraków, and its land is still a gmina's."""
         gminy(hole=(5, 5))
         division('Kraków', 7, box(5, 5, 6, 6), merged=True)
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['municipalities']['coverage'] == pytest.approx(100, abs=0.01)
 
     def test_other_levels_do_not_count(self, regions):
         gminy(hole=(5, 5))
         division('powiat', 6, box(5, 5, 6, 6))
         Place.objects.create(name='Miasto', border=box(5, 5, 6, 6), admin_level=8)
-        report = Command.check(POLAND)
+        report = Command.measure(POLAND)
         assert report['tiers']['municipalities']['coverage'] < 99.5
 
     def test_require_fails_a_short_tier(self, regions):
@@ -92,6 +92,11 @@ class TestCoverage:
     def test_require_passes_a_covered_country(self, regions):
         gminy()
         call_command('locations_check_coverage', 'poland', '--no-water', '--require', '99.5')
+
+    def test_runs_from_the_command_line(self, regions):
+        """manage.py runs Django's system checks first, which call_command skips."""
+        gminy()
+        call_command('locations_check_coverage', 'poland', '--no-water', skip_checks=False)
 
 
 OSM_LAKE = """<?xml version='1.0' encoding='UTF-8'?>
@@ -115,14 +120,14 @@ class TestWater:
         gminy(hole=(5, 5))
         extract = tmp_path / 'lake.osm'
         extract.write_text(OSM_LAKE)
-        report = Command.check(POLAND, extract=str(extract))
+        report = Command.measure(POLAND, extract=str(extract))
         tier = report['tiers']['municipalities']
         assert tier['water_km2'] == pytest.approx(tier['gaps_km2'], rel=0.01)
         assert tier['coverage'] == pytest.approx(100, abs=0.01)
 
     def test_without_an_extract_nothing_comes_off(self, regions):
         gminy(hole=(5, 5))
-        tier = Command.check(POLAND)['tiers']['municipalities']
+        tier = Command.measure(POLAND)['tiers']['municipalities']
         assert tier['water_km2'] == 0
         assert tier['coverage'] == pytest.approx(99, abs=0.1)
 
