@@ -587,3 +587,61 @@ class TestUnitedStates:
         assert importer._is_relation_place(1, admin('8'), [])
         assert not importer._is_relation_place(1, admin('6'), [])
         assert importer._is_relation_countrysubarea(1, admin('6'), [])
+
+
+class TestCitiesAtDivisionLevels:
+    """
+    A city mapped as a region is a place, not a division, as Germany's de:place=city ones are.
+
+    Praha, București and Kyiv are regions at 4, Austria's Statutarstädte Bezirke at 6; with no
+    municipality's boundary of their own, their streets were in no place: Wien's 6,779, Graz's
+    1,768, București's 4,214 street documents.
+    """
+
+    @pytest.mark.parametrize('importer,tags', [
+        (CzechiaImporter, admin('4', name='Praha', place='city')),
+        (RomaniaImporter, admin('4', name='București', place='city')),
+        (UkraineImporter, admin('4', name='Київ', place='city')),
+        (AzerbaijanImporter, admin('6', name='Bakı', place='city')),
+        (AustriaImporter, admin('4', name='Wien', **{'ref:at:gkz': '90001'})),
+        (AustriaImporter, admin('6', name='Graz', **{'ref:at:gkz': '60101'})),
+        (UkraineImporter, admin('4', name='Севастополь', disputed_by='RU',
+                                official_status='uk:місто зі спеціальним статусом')),
+    ])
+    def test_a_city_at_a_division_level_is_a_place(self, importer, tags):
+        assert importer._is_relation_place(1, tags, [])
+        assert not importer._is_relation_countrysubarea(1, tags, [])
+
+    @pytest.mark.parametrize('importer,tags', [
+        (CzechiaImporter, admin('4', name='Středočeský kraj')),
+        (RomaniaImporter, admin('4', name='Ilfov')),
+        (UkraineImporter, admin('4', name='Київська область')),
+        (AustriaImporter, admin('4', name='Niederösterreich', **{'ref:at:gkz': '3'})),
+        (AustriaImporter, admin('6', name='Bezirk Voitsberg', **{'ref:at:gkz': '616'})),
+    ])
+    def test_a_region_stays_a_division(self, importer, tags):
+        assert importer._is_relation_countrysubarea(1, tags, [])
+        assert not importer._is_relation_place(1, tags, [])
+
+    def test_only_where_a_country_says_so(self):
+        """Sweden names no such level: a place=city on a län is still a län."""
+        lan = admin('4', name='Stockholms län', place='city')
+        assert SwedenImporter._is_relation_countrysubarea(1, lan, [])
+        assert not SwedenImporter._is_relation_place(1, lan, [])
+
+    def test_a_russian_city_division_stays_out(self):
+        tags = admin('4', name='Севастополь', place='city', disputed_by='UA')
+        assert not UkraineImporter._is_relation_place(1, tags, [])
+        assert not UkraineImporter._is_relation_countrysubarea(1, tags, [])
+
+    def test_the_tags_that_tell_them_apart_are_kept(self):
+        assert 'ref:at:gkz' in AustriaImporter.whitelist_tags
+        assert 'official_status' in UkraineImporter.whitelist_tags
+        assert 'place' in CzechiaImporter.whitelist_tags
+
+    @pytest.mark.parametrize('importer', [AustriaImporter, CzechiaImporter, RomaniaImporter,
+                                          UkraineImporter])
+    def test_the_city_counts_as_a_region_and_a_municipality(self, importer):
+        tiers = importer.coverage_tiers()
+        assert ('place', (4,)) in tiers['regions']
+        assert any(model == 'place' and 4 in levels for model, levels in tiers['municipalities'])

@@ -19,8 +19,10 @@ class AzerbaijanImporter(AdminLevelImporter):
     country_slug = 'azerbaycan'
     iso2, iso3, un = 'AZ', 'AZE', 31
     # Nakhchivan alone is at 4; the rayons beside it at 6
-    coverage_regions = (('countrysubarea', (4, 6)),)
+    coverage_regions = (('countrysubarea', (4, 6)), ('place', (6,)))
 
     countrysubarea_levels = ('4', '6', '7', '8')
     place_levels = ()
+    #: Bakı is a rayon-level city at 6, tagged place=city
+    city_division_levels = ('6',)
     placesubarea_levels = ()
