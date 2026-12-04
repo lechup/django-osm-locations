@@ -604,18 +604,27 @@ class Command(BaseCommand):
         The modal settlement wins, because a long road can carry addresses
         from more than one village and the majority is the better answer.
 
-        The settlement has to be within NEAREST_PLACE_KM of the street, as the
-        nearest-place guess has to be. Uncapped, the nearest namesake could
-        be anywhere in the country: Sweden's addresses name their post town,
-        and where the town was a point merged into its kommun, the nearest
-        place left with its name was a hamlet. Västerås's 981 streets went to
-        a Västerås in Sollefteå, 408km north, and took its county with them;
-        Göteborg's 1,430 went 617km to a Göteborg in Sundsvall. 11,612 of
-        Sweden's streets in se-2026-11-20 were more than 25km from their
-        place, 8,092 of them more than 100km. A street with no settlement in
-        reach keeps the place its position gave it. Distances are in metres,
-        not degrees, which in Sweden count a kilometre east as nearly two
-        north.
+        The settlement has to be where the street is. A street the border
+        pass put in a place takes that place, or a place inside it, and
+        nothing else: its houses are in that place by the same borders. Of
+        several, the smallest: a street in Linköpings kommun takes a
+        Linköping inside the kommun, at any distance, and one in a town with
+        a border of its own a hamlet in that town, not one elsewhere in the
+        kommun. A street in no place takes the nearest namesake within
+        NEAREST_PLACE_KM, as the nearest-place guess does.
+
+        Unbounded, the nearest namesake could be anywhere in the country.
+        Sweden's addresses name their post town, and where the town was a
+        point merged into its kommun, the nearest place left with its name was
+        a hamlet. Västerås's 981 streets went to a Västerås in Sollefteå,
+        408km north, and took its county with them; Göteborg's 1,430 went
+        617km to a Göteborg in Sundsvall. 11,612 of Sweden's streets in
+        se-2026-11-20 were more than 25km from their place, 8,092 of them more
+        than 100km. A distance alone would still let a street take a town of
+        the neighbouring kommun, and its houses would not be in it. A street
+        with no such settlement keeps the place its position gave it.
+        Distances are in metres, not degrees, which in Sweden count a
+        kilometre east as nearly two north.
 
         The street goes into the settlement and into the places the
         settlement is in. Linköping is a point inside Linköpings kommun, and a
@@ -655,6 +664,14 @@ class Command(BaseCommand):
                     ORDER BY v.street_id, v.votes DESC, v.settlement_name
                 ) ranked
                 JOIN "locations_street" st2 ON st2.id = ranked.street_id
+                -- the smallest place the border pass put the street in, the
+                -- last of them (it orders them largest first); the old
+                -- placeholder is none
+                CROSS JOIN LATERAL (
+                    SELECT o.slugs[cardinality(o.slugs)] AS slug
+                    FROM (SELECT array_remove(ARRAY(SELECT unnest(st2.place[:][2:2])), '')::varchar[]
+                                 AS slugs) o
+                ) own
                 -- A name alone does not pick a place: nearly half of Polish
                 -- places share theirs with another, and a plain join on the
                 -- name matched every Kowale there is. The nearest namesake
@@ -666,14 +683,21 @@ class Command(BaseCommand):
                 -- index beats walking the spatial index outward until the
                 -- name turns up. ST_Distance rather than the KNN operator,
                 -- because the operator would steer the planner back to the
-                -- spatial walk. Only a namesake within reach, and both
-                -- measured in metres on the ground.
+                -- spatial walk. Only a namesake where the street is, and
+                -- distances in metres on the ground.
                 CROSS JOIN LATERAL (
                     SELECT name, slug, place
                     FROM "locations_place" p
                     WHERE p.name = ranked.settlement_name
                       AND NOT p.is_merged AND p.center IS NOT NULL
-                      AND ST_DWithin(p.center::geography, st2.center::geography, %s)
+                      AND CASE
+                          -- in a place: that place, or one inside it
+                          WHEN own.slug IS NOT NULL THEN
+                              p.slug = own.slug
+                              OR own.slug = ANY(ARRAY(SELECT unnest(p.place[:][2:2])))
+                          -- in none: the nearest within reach
+                          ELSE ST_DWithin(p.center::geography, st2.center::geography, %s)
+                          END
                     ORDER BY ST_Distance(p.center::geography, st2.center::geography), p.id
                     LIMIT 1
                 ) p
