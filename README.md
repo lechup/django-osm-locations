@@ -603,6 +603,15 @@ the street, or that place itself. A street no border holds takes the nearest
 place of that name within 25 km. Anywhere else, the name is another town's,
 and the street stays in the place its position puts it in.
 
+Except for a city whose body is a region. London is a point in the City of
+Westminster and the seat of Greater London, whose boroughs are the places,
+and every borough's addresses name London. A street in a place also takes
+the seat of the smallest region that place is in, when the seat is a point
+inside the region and no place's seat, and keeps its own places before it:
+Barry Road is in the London Borough of Southwark and in London. Stockholm is
+the seat of Stockholms kommun, so a street of Huddinge naming its post town
+Stockholm stays in Huddinge.
+
 Ordering is by house number by default for an addresses-only request, because
 an address has no size worth sorting by. `?order=number` asks for it anywhere.
 A keyword sorts `1, 10, 11, 2` and an integer cannot hold `12a` or `5/7`, so

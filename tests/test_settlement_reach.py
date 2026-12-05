@@ -183,6 +183,152 @@ class TestInNoPlaceOnlyASettlementInReach:
         assert s.place[-1] == ['Linköping', 'linkoping-east']
 
 
+class TestACityThatIsItsRegionsSeat:
+    """
+    London is a point in the City of Westminster and the seat of Greater London, whose boroughs are
+    the places, and the addresses of every borough name London. In gb-2026-12-05 a street in
+    Southwark kept Southwark alone, and "Barry Road London" found it outside London.
+    """
+
+    REGION = ['Greater London', 'greater-london']
+    BOROUGH = ['London Borough of Southwark', 'london-borough-of-southwark']
+    WESTMINSTER = ['City of Westminster', 'city-of-westminster']
+    LONDON = ['London', 'london']
+    NODE = 107775
+
+    def region(self, seat_node=NODE, around=0.5, slug='greater-london'):
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        from django_osm_locations.models import CountrySubarea
+
+        box = Polygon.from_bbox((LON - around, LAT - around, LON + around, LAT + around))
+        return CountrySubarea.objects.create(
+            name=self.REGION[0], slug=slug, border=MultiPolygon(box), center=Point(LON, LAT),
+            seat=Point(LON + 0.02, LAT), seat_osm_node_id=seat_node)
+
+    def place(self, pair, lon=LON, lat=LAT, region=REGION, **fields):
+        return Place.objects.create(name=pair[0], slug=pair[1], center=Point(lon, lat),
+                                    countrysubarea=[list(region)], **fields)
+
+    def london(self, **fields):
+        fields.setdefault('place', [self.WESTMINSTER])
+        return Place.objects.create(name='London', slug='london', center=Point(LON + 0.02, LAT),
+                                    node_osm_id=self.NODE, **fields)
+
+    def borough_street(self):
+        self.place(self.BOROUGH)
+        s = street('Barry Road', place=[self.BOROUGH])
+        house(s, 'London', place=[self.BOROUGH])
+        return s
+
+    def test_a_street_in_a_borough_takes_london_after_its_borough(self):
+        self.region()
+        self.london()
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH, self.LONDON]
+
+    def test_its_borough_stays_first_for_its_slug(self):
+        self.region()
+        self.london()
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert Slugs._ancestry_qualifier(s, 'place') == self.BOROUGH[1]
+
+    def test_a_street_in_the_borough_holding_the_city_is_as_before(self):
+        self.region()
+        self.london()
+        self.place(self.WESTMINSTER)
+        s = street('Bow Lane', place=[self.WESTMINSTER])
+        house(s, 'London', place=[self.WESTMINSTER])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.WESTMINSTER, self.LONDON]
+
+    def test_not_a_city_that_is_a_places_seat(self):
+        """Stockholm is the seat of Stockholms kommun: Huddinge's post town, not Huddinge's city."""
+        self.region()
+        self.london()
+        self.place(self.WESTMINSTER, seat_osm_node_id=self.NODE)
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH]
+
+    def test_not_a_seat_outside_its_region(self):
+        """Powiat krakowski's seat is Kraków, which it surrounds and leaves out."""
+        self.region(around=0.01)
+        self.london()
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH]
+
+    def test_not_a_city_with_a_border(self):
+        """Its border says where it is, and the street is not in it."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        self.region()
+        self.london(border=MultiPolygon(Polygon.from_bbox((LON + 0.01, LAT - 0.01, LON + 0.03, LAT + 0.01))))
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH]
+
+    def test_only_the_seat_of_the_smallest_region(self):
+        """England's seat is London too, and a street of Surrey naming London is in Surrey."""
+        self.region()
+        self.london()
+        surrey = ['Surrey', 'surrey']
+        self.place(self.BOROUGH, region=surrey)
+        s = street('Barry Road', place=[self.BOROUGH])
+        house(s, 'London', place=[self.BOROUGH])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH]
+
+    def test_a_namesake_in_its_borough_still_comes_first(self):
+        self.region()
+        self.london()
+        hamlet = ['London', 'london-southwark']
+        Place.objects.create(name='London', slug=hamlet[1], center=Point(LON + 0.3, LAT),
+                             place=[self.BOROUGH])
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH, hamlet]
+
+    def test_a_street_in_no_place_is_as_before(self):
+        """The nearest namesake in reach, with its own places: the City of London has no borough."""
+        self.region()
+        self.london()
+        s = street('Bishopsgate', place=())
+        house(s, 'London', place=())
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.WESTMINSTER, self.LONDON]
+
+
 class TestTheSettlementBringsItsPlaces:
     def test_the_town_comes_with_its_kommun(self):
         s = street()
