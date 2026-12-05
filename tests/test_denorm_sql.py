@@ -136,6 +136,86 @@ class TestALevelPushedOntoItself:
 
 
 @pytest.mark.django_db
+class TestACityIsNotUnderItsDistrict:
+    """
+    Praha's centre lies in obvod Praha 1, a country subarea a ninetieth of its size, and the push by
+    centre put Praha and every street in it under obvod Praha 1 (cz-2026-12-05).
+    """
+
+    @pytest.fixture
+    def prague(self):
+        from django.contrib.gis.geos import Point
+
+        kraj = CountrySubarea.objects.create(
+            name='Středočeský kraj', slug='stredocesky-kraj', border=square(0, 0, 10, 10),
+            center=Point(1, 1), countrysubarea=[])
+        obvod = CountrySubarea.objects.create(
+            name='obvod Praha 1', slug='obvod-praha-1', border=square(4.9, 4.9, 5.1, 5.1),
+            center=Point(5, 5), countrysubarea=[])
+        praha = Place.objects.create(name='Praha', slug='praha', border=square(4, 4, 6, 6),
+                                     center=Point(5, 5), countrysubarea=[])
+        return kraj, obvod, praha
+
+    def push(self, ancestor, one_pass=False):
+        from django.db import connection
+
+        if one_pass:
+            with connection.cursor() as cursor:
+                cursor.execute(Denorm.get_sql_for_update_denorm_fields_in_one_pass(
+                    'place', 'countrysubarea', 'locations_countrysubarea'))
+            return
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_update_denorm_fields(
+                'place', 'countrysubarea', 'locations_countrysubarea'),
+                {'name': ancestor.name, 'slug': ancestor.slug, 'id': ancestor.id})
+
+    def test_the_district_its_centre_is_in_is_no_ancestor(self, prague):
+        kraj, obvod, praha = prague
+        self.push(obvod)
+        praha.refresh_from_db()
+        assert ['obvod Praha 1', 'obvod-praha-1'] not in (praha.countrysubarea or [])
+
+    def test_a_region_round_it_still_is(self, prague):
+        kraj, obvod, praha = prague
+        self.push(kraj)
+        praha.refresh_from_db()
+        assert praha.countrysubarea == [['Středočeský kraj', 'stredocesky-kraj']]
+
+    def test_in_one_pass_too(self, prague):
+        kraj, obvod, praha = prague
+        self.push(None, one_pass=True)
+        praha.refresh_from_db()
+        assert praha.countrysubarea == [['Středočeský kraj', 'stredocesky-kraj']]
+
+    def test_a_city_that_is_its_region_stays_in_it(self):
+        """A kreisfreie Stadt and its Kreis, the same border read twice."""
+        from django.contrib.gis.geos import Point
+
+        kreis = CountrySubarea.objects.create(name='Kreis', slug='kreis', border=square(0, 0, 2, 2),
+                                              center=Point(1, 1), countrysubarea=[])
+        city = Place.objects.create(name='Stadt', slug='stadt', border=square(0, 0, 2, 2),
+                                    center=Point(1, 1), countrysubarea=[])
+        self.push(kreis)
+        city.refresh_from_db()
+        assert city.countrysubarea == [['Kreis', 'kreis']]
+
+    def test_a_point_is_in_any_region(self, prague):
+        from django.contrib.gis.geos import Point
+
+        kraj, obvod, praha = prague
+        village = Place.objects.create(name='Malá Strana', slug='mala-strana', center=Point(5, 5),
+                                       countrysubarea=[])
+        self.push(obvod)
+        village.refresh_from_db()
+        assert village.countrysubarea == [['obvod Praha 1', 'obvod-praha-1']]
+
+    def test_only_a_region_over_a_place(self):
+        assert Denorm.sql_for_no_smaller_region('street', 'locations_countrysubarea', 'area', 'x') == ''
+        assert Denorm.sql_for_no_smaller_region('placesubarea', 'locations_place', 'area', 'x') == ''
+        assert Denorm.sql_for_no_smaller_region('placesubarea', 'locations_countrysubarea', 'area', 'x')
+
+
+@pytest.mark.django_db
 class TestAMergedDuplicateIsNoAncestor:
     def test_a_district_drawn_twice_is_pushed_once(self):
         from django.contrib.gis.geos import Point

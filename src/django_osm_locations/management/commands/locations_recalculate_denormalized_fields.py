@@ -128,15 +128,42 @@ class Command(BaseCommand):
         return """
             UPDATE "locations_{model_name}" SET {field_name} =
             array_cat({field_name}, ARRAY[ARRAY[%(name)s, %(slug)s]]::varchar[]) WHERE
-              ST_Intersects(center, (SELECT border FROM "{ancestor_table}" WHERE id = %(id)s)){same_level}{scope}
+              ST_Intersects(center, (SELECT border FROM "{ancestor_table}" WHERE id = %(id)s)){same_level}{region}{scope}
             ;
         """.format(**{
             'model_name': model_name,
             'field_name': field_name,
             'ancestor_table': ancestor_table,
             'same_level': cls.sql_for_same_level(model_name, ancestor_table),
+            'region': cls.sql_for_no_smaller_region(
+                model_name, ancestor_table, 'area',
+                '(SELECT area FROM "{}" WHERE id = %(id)s)'.format(ancestor_table)),
             'scope': RecalcScope.sql(model_name, '"locations_{}"'.format(model_name)),
         })
+
+    #: How much larger than a region a place may measure and still be in it:
+    #: the same border, read twice, can come out a hair apart.
+    REGION_AREA_SLACK = 1.001
+
+    @classmethod
+    def sql_for_no_smaller_region(cls, model_name, ancestor_table, area, ancestor_area):
+        """
+        A region is no ancestor of a place larger than itself.
+
+        A place is pushed under a region by its centre, and the centre of a
+        city mapped as a region can lie in one of its own districts. Praha,
+        496 km2 and a place since #31, has its centre in obvod Praha 1, a
+        country subarea of 5.5 km2, so Praha and every street in it were in
+        obvod Praha 1 (cz-2026-12-05). Across 51 packs it was so for six
+        cities, and only those: Praha, Bratislava and Košice under one of
+        their okresy, Sarajevo under Općina Centar, Gəncə under Nizami rayonu,
+        and Шахтарське in Ukraine. A region holds its places, so it is at
+        least as large as each of them.
+        """
+        if ancestor_table != 'locations_countrysubarea' or model_name not in ('place', 'placesubarea'):
+            return ''
+        return '\n              AND coalesce({}, 0) <= {} * coalesce({}, 0)'.format(
+            area, cls.REGION_AREA_SLACK, ancestor_area)
 
     @staticmethod
     def sql_for_same_level(model_name, ancestor_table):
@@ -193,7 +220,7 @@ class Command(BaseCommand):
                 FROM "locations_{model_name}" d2
                 JOIN "{ancestor_table}" anc
                   ON anc.border IS NOT NULL
-                 AND ST_Intersects(d2.center, anc.border){not_merged}{same_level}
+                 AND ST_Intersects(d2.center, anc.border){not_merged}{same_level}{region}
                 GROUP BY d2.id
             ) AS a
             WHERE d.id = a.id;
@@ -208,6 +235,7 @@ class Command(BaseCommand):
             'same_level': ('' if ancestor_table != 'locations_{}'.format(model_name) else
                            '\n                 AND anc.id <> d2.id'
                            '\n                 AND coalesce(d2.area, 0) < coalesce(anc.area, 0)'),
+            'region': cls.sql_for_no_smaller_region(model_name, ancestor_table, 'd2.area', 'anc.area'),
         })
 
     @classmethod
