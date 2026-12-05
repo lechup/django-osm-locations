@@ -129,7 +129,7 @@ class TestThePlaceIsFoundByName:
     def test_the_lookup_orders_by_distance_not_the_knn_operator(self):
         sql = Denorm.get_sql_for_street_settlement_from_addresses()
         lookup = sql[sql.index('CROSS JOIN LATERAL'):]
-        assert 'ORDER BY ST_Distance(p.center::geography, st2.center::geography)' in lookup
+        assert 'ST_Distance(p.center::geography, st2.center::geography), p.id' in lookup
         assert '<->' not in lookup
 
     def test_the_comment_keeps_the_placeholder_count(self):

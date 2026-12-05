@@ -635,6 +635,20 @@ class Command(BaseCommand):
         orders it, largest first, so the slug and the street's other lookups,
         which read the first pair, see what they saw before the town was a
         place of its own.
+
+        One settlement is where the street is without holding it: a city
+        drawn as a point whose body is a region, not a municipality. London
+        is a point in the City of Westminster and the seat of Greater London,
+        whose 32 boroughs are the places; the addresses of all of them name
+        London. Held to its borough alone, a street in Southwark lost London,
+        and "Barry Road London" no longer found it in London (gb-2026-12-05).
+        So a street in a place also takes the seat of the smallest region
+        that place is in, if the seat is a point inside that region and no
+        place's seat -- Stockholm is the seat of Stockholms kommun, which is
+        its body, and a street of Huddinge naming its post town Stockholm
+        stays in Huddinge. Such a street keeps its own places and the city
+        comes after them, since the city's own place is a borough the street
+        is not in.
         """
         return """
             UPDATE "locations_street" AS s SET place = x.pair
@@ -642,8 +656,10 @@ class Command(BaseCommand):
                 SELECT ranked.street_id,
                        -- the settlement's own places, then the settlement; a
                        -- place in none, or holding only the old placeholder,
-                       -- adds nothing before it
-                       array_cat(CASE WHEN p.place[1][2] <> '' THEN p.place
+                       -- adds nothing before it. The seat of the street's
+                       -- region comes after the street's own places instead.
+                       array_cat(CASE WHEN p.by_seat THEN own.places
+                                      WHEN p.place[1][2] <> '' THEN p.place
                                       ELSE ARRAY[]::varchar[] END,
                                  ARRAY[ARRAY[p.name, p.slug]]::varchar[]) AS pair
                 FROM (
@@ -668,7 +684,11 @@ class Command(BaseCommand):
                 -- last of them (it orders them largest first); the old
                 -- placeholder is none
                 CROSS JOIN LATERAL (
-                    SELECT o.slugs[cardinality(o.slugs)] AS slug
+                    SELECT o.slugs[cardinality(o.slugs)] AS slug,
+                           -- and all of them, without the placeholder
+                           coalesce((SELECT array_agg(ARRAY[st2.place[i][1], st2.place[i][2]] ORDER BY i)
+                                     FROM generate_subscripts(st2.place, 1) i
+                                     WHERE st2.place[i][2] <> ''), ARRAY[]::varchar[]) AS places
                     FROM (SELECT array_remove(ARRAY(SELECT unnest(st2.place[:][2:2])), '')::varchar[]
                                  AS slugs) o
                 ) own
@@ -686,19 +706,44 @@ class Command(BaseCommand):
                 -- spatial walk. Only a namesake where the street is, and
                 -- distances in metres on the ground.
                 CROSS JOIN LATERAL (
-                    SELECT name, slug, place
+                    SELECT p.name, p.slug, p.place, NOT here.holds AS by_seat
                     FROM "locations_place" p
+                    CROSS JOIN LATERAL (
+                        SELECT CASE
+                               -- in a place: that place, or one inside it
+                               WHEN own.slug IS NOT NULL THEN
+                                   p.slug = own.slug
+                                   OR own.slug = ANY(ARRAY(SELECT unnest(p.place[:][2:2])))
+                               -- in none: the nearest within reach
+                               ELSE ST_DWithin(p.center::geography, st2.center::geography, %s)
+                               END AS holds
+                    ) here
                     WHERE p.name = ranked.settlement_name
                       AND NOT p.is_merged AND p.center IS NOT NULL
-                      AND CASE
-                          -- in a place: that place, or one inside it
-                          WHEN own.slug IS NOT NULL THEN
-                              p.slug = own.slug
-                              OR own.slug = ANY(ARRAY(SELECT unnest(p.place[:][2:2])))
-                          -- in none: the nearest within reach
-                          ELSE ST_DWithin(p.center::geography, st2.center::geography, %s)
-                          END
-                    ORDER BY ST_Distance(p.center::geography, st2.center::geography), p.id
+                      AND (here.holds
+                           -- or, for a street in a place, a city that is a
+                           -- point, the seat of the smallest region the
+                           -- place is in, inside it, and no place's seat
+                           OR (own.slug IS NOT NULL AND p.border IS NULL
+                               AND EXISTS (
+                                   SELECT 1 FROM "locations_countrysubarea" cs
+                                   WHERE cs.seat_osm_node_id = p.node_osm_id
+                                     AND NOT cs.is_merged
+                                     AND cs.slug = (
+                                         SELECT op.countrysubarea[array_length(op.countrysubarea, 1)][2]
+                                         FROM "locations_place" op
+                                         WHERE op.slug = own.slug AND NOT op.is_merged
+                                           AND op.center IS NOT NULL
+                                         ORDER BY ST_Distance(op.center, st2.center), op.id
+                                         LIMIT 1)
+                                     AND ST_Covers(cs.border, p.center))
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM "locations_place" q
+                                   WHERE q.seat_osm_node_id = p.node_osm_id
+                                     AND NOT q.is_merged)))
+                    -- one where the street is before the seat of its region
+                    ORDER BY NOT here.holds,
+                             ST_Distance(p.center::geography, st2.center::geography), p.id
                     LIMIT 1
                 ) p
             ) AS x
