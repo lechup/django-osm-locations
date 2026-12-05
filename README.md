@@ -915,6 +915,11 @@ the level in `city_division_levels`: Praha, București and Kyiv at 4 by their
 `place=city`, Wien at 4 and Austria's Statutarstädte at 6 by a Gemeinde's
 five-digit `ref:at:gkz`. Without it a capital's streets were in no place.
 
+A place takes its regions by its centre, and a region smaller than the place
+is not one of them. Praha's centre lies in obvod Praha 1, a ninetieth of its
+size, so it is under Česko alone, not under its own district. The same goes for
+Bratislava and Košice and their okresy, and for Sarajevo and Općina Centar.
+
 A country's regions and its municipalities have to cover it before a pack of
 it is published. `locations_check_coverage <country>` measures each after the
 clip, names the gaps by what holds them, and takes off the water inside them,
