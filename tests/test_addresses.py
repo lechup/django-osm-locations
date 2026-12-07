@@ -333,6 +333,8 @@ class TestSlugsRunLast:
                                   side_effect=lambda: order.append('link in place')), \
                 mock.patch.object(Denorm, 'merge_repeated_houses',
                                   side_effect=lambda: order.append('one per house')), \
+                mock.patch.object(Denorm, 'update_street_postal_names',
+                                  side_effect=lambda: order.append('postal names')), \
                 mock.patch.object(Denorm, 'clean_denorm_fields_after_update',
                                   side_effect=lambda: order.append('clean')), \
                 mock.patch.object(Denorm, 'update_address_slugs',
@@ -342,7 +344,7 @@ class TestSlugsRunLast:
             RecalculateAll().handle()
 
         assert order == ['streets joined', 'link', 'outside', 'link in place', 'one per house',
-                         'slugs', 'shared slugs']
+                         'postal names', 'slugs', 'shared slugs']
 
 
 class TestParameterisedSqlIsSafeToExecute:

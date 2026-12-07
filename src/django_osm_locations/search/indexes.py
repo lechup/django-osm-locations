@@ -11,6 +11,7 @@ from django.contrib.gis.geos import GEOSGeometry
 
 from ..models import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
 from ..utils.romanize import LATIN, romanize
+from ..utils.same_place import fold
 from ..utils.shared_slugs import SHARED_SLUG
 from ..utils.twins import TWIN_OF, twins_of
 
@@ -200,6 +201,17 @@ BORDER_PROPERTIES = {
 #: street and five others before the house.
 PLACE_POPULATION = 'place_population'
 
+#: The settlements a street's houses, or a house, name and its ancestry does
+#: not: Buffalo for a road in Cheektowaga, as America addresses by post
+#: office. Searched as the ancestry is, below it; see postal_names.
+POSTAL_NAMES = 'postal_names'
+POSTAL_NAMES_PROPERTY = {
+    'type': 'text',
+    'analyzer': 'location_prefix',
+    'search_analyzer': 'location_prefix_search',
+    'fields': {'words': dict(WORDS)},
+}
+
 ADDRESS_PROPERTIES = {
     # A point, and no extent: an address carries no geometry beyond where it
     # is, which is what makes 8.5 million of them affordable next to 1.9
@@ -216,6 +228,7 @@ ADDRESS_PROPERTIES = {
     # The slug the house shared with others, where it did: see
     # utils.shared_slugs. The detail endpoint names them all when asked for it.
     SHARED_SLUG: {'type': 'keyword'},
+    POSTAL_NAMES: POSTAL_NAMES_PROPERTY,
 }
 
 SUBAREA_PROPERTIES = dict(BORDER_PROPERTIES, **{
@@ -231,7 +244,9 @@ MULTILINE_PROPERTIES = {
     'length': {'type': 'double'},
     PLACE_POPULATION: {'type': 'long'},
     'geometry': {'type': 'geo_shape'},
+    POSTAL_NAMES: POSTAL_NAMES_PROPERTY,
 }
+
 
 
 def clean_ancestry(entries, own_level=None, own_slug=None):
@@ -282,6 +297,18 @@ def latin_names(doc, country=None):
     ancestors = (romanize(name, country) for name in doc.get('ancestry_names') or [])
     doc['ancestry_latin'] = list(dict.fromkeys(name for name in ancestors if name)) or None
     return doc
+
+
+def postal_names(names, known):
+    """
+    The settlements of ``names`` that ``known`` -- a location's own name and
+    its ancestors' -- does not have, or None. A street in Buffalo whose houses
+    say Buffalo has nothing to add; one in Cheektowaga whose houses say
+    Buffalo has Buffalo. Compared folded, as typed: "Bialystok" is Białystok.
+    """
+    have = {fold(name) for name in known if name}
+    found = [name for name in dict.fromkeys(names or []) if name and fold(name) not in have]
+    return found or None
 
 
 def place_names(entries):
@@ -489,6 +516,9 @@ class LocationIndex:
                 doc['population'] = twin['population']
         if 'length' in self.properties:
             doc['length'] = obj.length
+        if POSTAL_NAMES in self.properties:
+            given = obj.postal_names if hasattr(obj, 'postal_names') else [obj.settlement_name]
+            doc[POSTAL_NAMES] = postal_names(given, [obj.name] + (names or []))
         if PLACE_POPULATION in self.properties:
             # the largest, where a place lies within another
             found = [(populations or {}).get(pair[1]) for pair in (getattr(obj, 'place', None) or [])

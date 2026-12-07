@@ -171,10 +171,11 @@ def source_fields(fields):
 
     More than is answered with: the names and the ancestry are what a
     language is applied to, and what the typo stage reads the first hit by
-    (``found_as_typed``, which reads ``ancestry_latin`` too), so the same
+    (``found_as_typed``, which reads ``ancestry_latin`` and ``postal_names``
+    too), so the same
     query finds the same whatever fields are asked for.
     """
-    wanted = {'name', 'type', 'ancestry', 'names', 'ancestry_latin'}
+    wanted = {'name', 'type', 'ancestry', 'names', 'ancestry_latin', 'postal_names'}
     for name in fields:
         wanted.update(MADE_FROM.get(name, (name,)))
     return sorted(wanted)
@@ -376,6 +377,10 @@ WHOLE_WORD_BOOST = 1.5
 # A word found whole in the name of the place a location is in, against the
 # same word in the rest of its ancestry.
 PLACE_NAME_BOOST = 2
+# A word found whole among the settlements a street's houses name, which its
+# ancestry does not: Buffalo for a road in Cheektowaga. Below the ancestry, so
+# that a street in Buffalo comes before one addressed to it.
+POSTAL_NAME_BOOST = 0.5
 # The longest run of words tried as a whole name: see exact_name_functions.
 # Portugal's merged parishes are named after the ones merged, "São Martinho do
 # Bispo e Ribeira de Frades", and Toulouse's quarters after their parts; at
@@ -448,13 +453,13 @@ def fuzzy_clause(word):
     return {'bool': {'minimum_should_match': 1, 'should': [
         {'multi_match': {
             'query': word,
-            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all'],
+            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all', 'postal_names'],
             'type': 'best_fields',
         }},
         {'multi_match': {
             'query': word,
             'fields': ['name.words^2', 'ancestry_names.words', 'ancestry_latin.words',
-                       'names_all.words^0.5'],
+                       'names_all.words^0.5', 'postal_names.words^{}'.format(POSTAL_NAME_BOOST)],
             'type': 'best_fields',
             'fuzziness': FUZZINESS,
             'prefix_length': FUZZY_PREFIX_LENGTH,
@@ -476,6 +481,7 @@ def found_as_typed(q, source):
     texts = [source.get('name')] + [entry.get('name') for entry in source.get('ancestry') or []]
     texts.extend((source.get('names') or {}).values())
     texts.extend(source.get('ancestry_latin') or [])
+    texts.extend(source.get('postal_names') or [])
     have = {word for text in texts if text for word in re.findall(r'\w+', fold(text))}
     whole, last = (words[:-1], words[-1]) if len(words) > 1 else (words, None)
     if any(word not in have for part in whole for word in re.findall(r'\w+', part)):
@@ -489,8 +495,9 @@ def strict_clause(reading):
         'multi_match': {
             'query': reading.required,
             # one analyzer across them, so each word may be found in
-            # whichever of them holds it
-            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all'],
+            # whichever of them holds it; a street's postal town too, see
+            # POSTAL_NAME_BOOST
+            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all', 'postal_names'],
             'type': 'cross_fields',
             'operator': 'and',
         }
@@ -567,7 +574,8 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
                 # the rest of the ancestry, which also has the regions named
                 # after their cities: see place_names.
                 'fields': ['name.words^2', 'place_names^{}'.format(PLACE_NAME_BOOST),
-                           'ancestry_names.words', 'ancestry_latin.words', 'names_all.words^0.5'],
+                           'ancestry_names.words', 'ancestry_latin.words', 'names_all.words^0.5',
+                           'postal_names.words^{}'.format(POSTAL_NAME_BOOST)],
                 'type': 'cross_fields',
                 'boost': WHOLE_WORD_BOOST,
             }

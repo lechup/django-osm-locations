@@ -437,7 +437,8 @@ class TestQuery:
         match = build_query(q='krakow, kazimierz')['bool']['must'][0]['multi_match']
         assert match['type'] == 'cross_fields'
         assert match['operator'] == 'and'
-        assert set(match['fields']) == {'name', 'ancestry_names', 'ancestry_latin', 'names_all'}
+        assert set(match['fields']) == {'name', 'ancestry_names', 'ancestry_latin', 'names_all',
+                                        'postal_names'}
 
     def test_relaxed_any_word_will_do_as_before(self):
         query = build_query(q='krakow, kazimierz', strict=False)
@@ -450,7 +451,8 @@ class TestQuery:
         """"Lublin" found whole, not only as the start of Lubliniec."""
         words = build_query(q='Elizy Orzeszkowej 1, Lublin')['bool']['should'][1]['multi_match']
         assert set(words['fields']) == {'name.words^2', 'place_names^2', 'ancestry_names.words',
-                                        'ancestry_latin.words', 'names_all.words^0.5'}
+                                        'ancestry_latin.words', 'names_all.words^0.5',
+                                        'postal_names.words^0.5'}
         assert words['type'] == 'cross_fields'
         assert 'operator' not in words
 
@@ -633,8 +635,8 @@ class TestFields:
     def test_the_index_is_asked_for_what_they_are_made_from(self):
         """And for the names and ancestry, which the language and the typo stage read."""
         includes = build_body({'q': 'krak', 'fields': 'suggest'})[0]['_source']['includes']
-        assert includes == ['ancestry', 'ancestry_latin', 'bbox', 'center', 'name', 'names', 'slug',
-                            'type']
+        assert includes == ['ancestry', 'ancestry_latin', 'bbox', 'center', 'name', 'names',
+                            'postal_names', 'slug', 'type']
 
     def test_geometry_only_when_asked_for_twice(self):
         without = build_body({'fields': 'name,geometry'})[0]['_source']['includes']

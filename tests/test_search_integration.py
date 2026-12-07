@@ -613,3 +613,49 @@ class TestADistrictNamedAfterItsParts:
     def test_a_part_typed_is_the_part(self, client, q, part):
         assert self.names(client, q)[0] == part
 
+
+
+class TestThePostTownItsHousesName:
+    """
+    Lehigh Avenue is in Lackawanna and its houses say Buffalo, as America
+    addresses by post office: found by either, shown where it is, and after
+    the streets of its name that are in Buffalo.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        Place.objects.create(name='Buffalo', border=MultiPolygon(square(1, 1, 2)), area=100.0,
+                             population=278000)
+        Place.objects.create(name='Lackawanna', border=MultiPolygon(square(1, 4)), area=17.0,
+                             population=19900)
+        Place.objects.create(name='Cheektowaga', border=MultiPolygon(square(4, 1)), area=76.0,
+                             population=89000)
+        for name, place, at, postal in (
+                ('Lehigh Avenue', 'Lackawanna', (1.1, 4.1), ['Buffalo']),
+                ('Elm Street', 'Buffalo', (1.5, 1.5), ['Buffalo']),
+                ('Elm Street', 'Cheektowaga', (4.1, 1.1), ['Buffalo']),
+                ('Union Road', 'Cheektowaga', (4.5, 1.5), ['Cheektowaga'])):
+            x, y = at
+            Street.objects.create(name=name, lines=MultiLineString(LineString((x, y), (x + 0.1, y + 0.1))),
+                                  place=[[place, slugify(place)]], postal_names=postal)
+        for name in ('places', 'streets'):
+            reindex(name, prefix, opensearch)
+
+    def streets(self, client, q):
+        found = client.get('/api/search/', {'q': q, 'type': 'streets'}).json()['results']
+        return [(f['name'], f['path'][-2]) for f in found]
+
+    def test_found_by_the_town_its_houses_name(self, client):
+        assert self.streets(client, 'Lehigh Avenue Buffalo') == [('Lehigh Avenue', 'Lackawanna')]
+
+    def test_and_by_the_place_it_is_in(self, client):
+        assert self.streets(client, 'Lehigh Avenue Lackawanna') == [('Lehigh Avenue', 'Lackawanna')]
+
+    def test_the_street_in_the_town_comes_first(self, client):
+        assert self.streets(client, 'Elm Street Buffalo') == [('Elm Street', 'Buffalo'),
+                                                              ('Elm Street', 'Cheektowaga')]
+
+    def test_misspelt_as_well(self, client):
+        assert self.streets(client, 'Lehigh Avenue Bufalo')[:1] == [('Lehigh Avenue', 'Lackawanna')]

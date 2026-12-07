@@ -1506,6 +1506,54 @@ class Command(BaseCommand):
                 """, merged, page_size=1000)
             print("  {} houses from {} more rows".format(len(kept), len(merged)))
 
+    #: How many settlements a street keeps from its addresses, and how many of
+    #: its houses have to name one: one house may be a typo.
+    POSTAL_NAMES = 3
+    POSTAL_NAME_HOUSES = 2
+
+    @classmethod
+    def get_sql_for_street_postal_names(cls):
+        """
+        Give each street the settlements its addresses name, the most named first.
+
+        A house says which town it is in by its post office, in America and in
+        Sweden: Lehigh Avenue is in Lackawanna and Basswood Drive in
+        Cheektowaga, and their houses say Buffalo. us-ny-2026-11-25 put them in
+        Buffalo by that, and us-ny-2026-12-07 in the places their borders put
+        them in (#29), where "Lehigh Avenue Buffalo" no longer found them. The
+        street stays where it is; the names are searched as well. Most are
+        the street's own place, and the index leaves those out.
+        """
+        return """
+            UPDATE "locations_street" AS s SET postal_names = x.names
+            FROM (
+                SELECT slug, array_agg(name ORDER BY houses DESC, name) AS names
+                FROM (
+                    SELECT a.street[1][2] AS slug, a.settlement_name AS name, count(*) AS houses,
+                           row_number() OVER (PARTITION BY a.street[1][2]
+                                              ORDER BY count(*) DESC, a.settlement_name) AS rank
+                    FROM "locations_address" a
+                    WHERE NOT a.is_merged AND a.settlement_name <> '' AND cardinality(a.street) > 0
+                    GROUP BY a.street[1][2], a.settlement_name
+                    HAVING count(*) >= %(houses)s
+                ) named
+                WHERE rank <= %(most)s
+                GROUP BY slug
+            ) x
+            WHERE s.slug = x.slug AND NOT s.is_merged
+        """
+
+    @classmethod
+    @transaction.atomic
+    def update_street_postal_names(cls):
+        print("Street - the settlements its addresses name...")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """UPDATE "locations_street" SET postal_names = '{}' WHERE cardinality(postal_names) > 0""")
+            cursor.execute(cls.get_sql_for_street_postal_names(),
+                           {'houses': cls.POSTAL_NAME_HOUSES, 'most': cls.POSTAL_NAMES})
+            print("  {} streets".format(cursor.rowcount))
+
     @classmethod
     @transaction.atomic
     def update_street_place_field(cls):
