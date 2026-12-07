@@ -49,15 +49,31 @@ CYRILLIC = {
 }
 
 
+#: Between the parts of a name given in two scripts.
+_PARTS = re.compile(r'\s+/\s+')
+
+
 def romanize(text, country=None):
     """
     ``text`` in Latin letters, or None when it has none of another script.
+
+    A name given in both scripts, "Bosna i Hercegovina / Босна и Херцеговина",
+    is the one name in Latin letters: its two halves came out the same, and
+    ba-2026-12-07 called the country "Bosna i Hercegovina / Bosna i
+    Hercegovina" in English. Halves that come out different are both kept.
 
     ``country``: ISO 3166-1 alpha-2, which says what language its Cyrillic is.
     """
     if not text or not _NON_LATIN.search(text):
         return None
-    return _romanize(text, country)
+    parts = _PARTS.split(text)
+    if len(parts) == 1:
+        return _romanize(text, country)
+    latin = {}
+    for part in parts:
+        out = _romanize(part, country)
+        latin.setdefault(out.casefold(), out)
+    return ' / '.join(latin.values())
 
 
 @functools.lru_cache(maxsize=100000)
