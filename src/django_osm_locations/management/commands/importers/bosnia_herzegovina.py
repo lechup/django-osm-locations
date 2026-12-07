@@ -21,6 +21,10 @@ class BosniaHerzegovinaImporter(AdminLevelImporter):
     iso2, iso3, un = 'BA', 'BIH', 70
     # the cities and the municipalities, as divisions
     coverage_municipalities = (('countrysubarea', (6, 7)),)
+    # Brčko District, under neither entity and a municipality of its own: no
+    # city or municipality is mapped under it, and its 493 km2 held
+    # ba-2026-12-07 at 99.02%
+    coverage_outside = (2528143,)
 
     countrysubarea_levels = ('4', '5', '6', '7')
     place_levels = ('9',)

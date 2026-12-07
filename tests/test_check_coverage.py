@@ -137,6 +137,9 @@ class TestOutside:
         assert get_importer('norway').coverage_outside == (1337397, 1337126)
         assert get_importer('ukraine').coverage_outside == (72639,)
 
+    def test_bosnia_names_brcko_district(self):
+        assert get_importer('bosnia-herzegovina').coverage_outside == (2528143,)
+
 
 OSM_LAKE = """<?xml version='1.0' encoding='UTF-8'?>
 <osm version="0.6">

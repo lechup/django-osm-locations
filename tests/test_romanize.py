@@ -135,6 +135,23 @@ def test_a_name_in_latin_letters_needs_nothing(name):
     assert romanize(name, 'PL') is None
 
 
+@pytest.mark.parametrize('country, name, latin', [
+    ('BA', 'Bosna i Hercegovina / Босна и Херцеговина', 'Bosna i Hercegovina'),
+    ('BA', 'Република Српска / Republika Srpska', 'Republika Srpska'),
+    ('BA', 'Istočno Sarajevo / Источно Сарајево', 'Istočno Sarajevo'),
+    ('BA', 'BANJA LUKA / Бања Лука', 'BANJA LUKA'),
+    # halves that are not the same name stay two
+    ('BA', 'Sarajevo / Брчко', 'Sarajevo / Brčko'),
+    ('UA', 'Київ / Kiev', 'Kyiv / Kiev'),
+])
+def test_a_name_in_both_scripts_is_one_name(country, name, latin):
+    assert romanize(name, country) == latin
+
+
+def test_a_slash_in_a_word_is_no_second_script():
+    assert romanize('Улица 1/2', 'RS') == 'Ulica 1/2'
+
+
 def test_only_the_other_script_is_romanized():
     assert romanize('Λεωφόρος Βασιλίσσης Σοφίας (Vasilissis Sofias) 7', 'GR') == \
         'Leoforos Vasilissis Sofias (Vasilissis Sofias) 7'

@@ -759,7 +759,10 @@ road signs, not a letter for a letter (`utils/romanize.py`):
 
 Cyrillic reads differently in each language, Г h in Ukraine and g in Bulgaria,
 so it goes by the country the pack is built for. A Latin name a mapper gave,
-`name:sr-Latn`, stands. Index-side: a pack built before has none.
+`name:sr-Latn`, stands. A name given in both scripts, "Bosna i Hercegovina /
+Босна и Херцеговина", is one name in Latin letters, "Bosna i Hercegovina";
+halves that differ once romanized are both kept. Index-side: a pack built
+before has none.
 
 ## Subdomain middleware
 
@@ -935,8 +938,9 @@ read from the extract; `scripts/country-db.sh` writes its report beside the
 logs. Each importer says what its two tiers are in `coverage_regions` and
 `coverage_municipalities`, where the levels it declares do not: Poland's gminy
 are country subareas, Sweden's kommuner places. Land that no tier is meant to
-cover -- Svalbard and Jan Mayen, in no kommune; Crimea, with no hromada mapped
--- is named in `coverage_outside` by the OSM relation of its border, and comes
+cover -- Svalbard and Jan Mayen, in no kommune; Crimea, with no hromada mapped;
+Brčko District, a municipality of its own with none under it -- is named in
+`coverage_outside` by the OSM relation of its border, and comes
 off the country before it is measured.
 
 ### Hooks
