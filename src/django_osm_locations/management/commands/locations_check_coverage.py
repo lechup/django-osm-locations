@@ -21,7 +21,9 @@ holds it -- Wien, a Land with no Gemeinde -- so the report says what is
 missing, not only how much.
 
 Some land is no tier's to cover: Svalbard and Jan Mayen are Norway's and in
-no kommune, and Crimea's Ukrainian raiony have no hromada under them. The
+no kommune, Crimea's Ukrainian raiony have no hromada under them, and Brčko
+District, a municipality of its own under neither of Bosnia's entities, has
+no municipality under it. The
 importer names those by the OSM relation of their border
 (``BaseImporter.coverage_outside``); they come off the country before anything
 is measured, and the report names them with their area.
