@@ -1,0 +1,461 @@
+"""
+Whole-API check against one loaded pack: every endpoint and parameter asked of
+real data, each answer judged against the index itself.
+
+Requests go through the real URLconf and views in-process. Every record says
+which area and check it belongs to, whether it passed (None when it only
+measures something), and enough detail to see why.
+
+Poland gets more: its administrative counts, its largest cities, names
+everyone knows, and the ways people there type an address -- "ul.", a
+postcode, a flat number, a street named after a date.
+
+Run by ``locations_check_pack``; it was ``api_check.py`` beside the run.
+"""
+import json
+import math
+import re
+import time
+import unicodedata
+
+from django.test import RequestFactory
+from django.urls import resolve
+
+from ..search.client import get_client, get_index_prefix
+from .samples import Samples
+
+SEED = 20261031
+CITIES, PER_CITY = 10, 5
+
+
+def plain(text):
+    """Without diacritics, for Latin script only: what a keyboard without them types."""
+    stripped = ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
+    stripped = stripped.replace('ł', 'l').replace('Ł', 'L').replace('ø', 'o').replace('đ', 'd')
+    if stripped == text or not all(ord(c) < 0x250 for c in stripped):
+        return None
+    return stripped
+
+
+def find(hits, predicate):
+    """1-based rank of the first hit the predicate accepts, or None."""
+    for i, hit in enumerate(hits, 1):
+        if predicate(hit):
+            return i
+    return None
+
+
+def top_path(hits):
+    return ' > '.join(hits[0].get('path') or []) if hits else None
+
+
+def distance_m(center, lon, lat):
+    lon1, lat1, lon2, lat2 = map(math.radians, (center['lon'], center['lat'], lon, lat))
+    a = (math.sin((lat2 - lat1) / 2) ** 2
+         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
+    return 2 * 6371000 * math.asin(math.sqrt(a))
+
+
+def no_repeats(path):
+    return all(a != b for a, b in zip(path, path[1:]))
+
+
+# -- Poland ---------------------------------------------------------------------
+
+POLAND = {
+    'cities': ['Warszawa', 'Kraków', 'Wrocław', 'Łódź', 'Poznań', 'Gdańsk', 'Szczecin',
+               'Bydgoszcz', 'Lublin', 'Białystok'],
+    'districts': [('Warszawa', 'Mokotów'), ('Warszawa', 'Ursynów'), ('Warszawa', 'Wola'),
+                  ('Warszawa', 'Praga-Północ'), ('Warszawa', 'Żoliborz'), ('Kraków', 'Kazimierz'),
+                  ('Kraków', 'Nowa Huta'), ('Kraków', 'Podgórze'), ('Gdańsk', 'Wrzeszcz'),
+                  ('Gdańsk', 'Oliwa'), ('Wrocław', 'Krzyki'), ('Wrocław', 'Biskupin'),
+                  ('Poznań', 'Jeżyce'), ('Poznań', 'Łazarz'), ('Łódź', 'Bałuty'), ('Łódź', 'Widzew'),
+                  ('Szczecin', 'Pogodno'), ('Lublin', 'Czechów')],
+    'streets': [('Kraków', 'Floriańska'), ('Kraków', 'Grodzka'), ('Warszawa', 'Marszałkowska'),
+                ('Warszawa', 'Nowy Świat'), ('Warszawa', 'Krakowskie Przedmieście'),
+                ('Warszawa', 'Aleje Jerozolimskie'), ('Gdańsk', 'Długa'), ('Poznań', 'Półwiejska'),
+                ('Wrocław', 'Świdnicka'), ('Łódź', 'Piotrkowska'), ('Lublin', 'Krakowskie Przedmieście'),
+                ('Białystok', 'Lipowa'), ('Kraków', 'Aleja 3 Maja'), ('Warszawa', 'Aleja 3 Maja')],
+    'addresses': [('Wiejska', '4', 'Warszawa'), ('Plac Defilad', '1', 'Warszawa'),
+                  ('Rynek Główny', '1', 'Kraków'), ('Piotrkowska', '104', 'Łódź'),
+                  ('Floriańska', '1', 'Kraków'), ('Marszałkowska', '1', 'Warszawa'),
+                  ('Długa', '46', 'Gdańsk'), ('Świdnicka', '1', 'Wrocław')],
+    # what the name is in another language: names_all carries every one
+    'other names': [('Warsaw', 'Warszawa'), ('Warschau', 'Warszawa'), ('Breslau', 'Wrocław'),
+                    ('Danzig', 'Gdańsk'), ('Posen', 'Poznań'), ('Stettin', 'Szczecin'),
+                    ('Krakau', 'Kraków')],
+    # admin_level: what there should be, from GUS for 2026
+    'levels': [(4, 16, 'voivodeships'), (6, 380, 'powiats and cities with powiat rights'),
+               (7, 2477, 'gminas')],
+}
+
+
+def run(iso, out_path, samples_path=None, strict_city=True):
+    """
+    Check the pack loaded under this app's index prefix and append a record
+    per check to ``out_path``, as JSON lines.
+
+    ``samples_path``: drawn and written there when it does not exist, asked
+    again of this pack when it does (see samples). ``strict_city``: a city's
+    districts, streets and addresses are sampled from the city itself, not
+    from whatever shares its slug.
+    """
+    ISO = iso
+    #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
+    STRICT_CITY = strict_city
+    prefix = get_index_prefix()
+    client = get_client(timeout=120)
+    factory = RequestFactory()
+    out = open(out_path, 'a', encoding='utf-8')
+    latencies = []
+
+    def call(path, **params):
+        """(status, payload, ms) for a GET through the real URLconf."""
+        match = resolve(path)
+        request = factory.get(path, {k: v for k, v in params.items() if v is not None})
+        started = time.perf_counter()
+        response = match.func(request, *match.args, **match.kwargs)
+        ms = (time.perf_counter() - started) * 1000
+        latencies.append((path.split('/')[2], ms))
+        return response.status_code, response.data, ms
+
+    def results(path='/api/search/', **params):
+        status, data, ms = call(path, **params)
+        return (data.get('results', []) if status == 200 else []), data, ms
+
+    def raw(index, body):
+        if not client.indices.exists(index=prefix + '-' + index):
+            return []  # the US country's pack is that country alone
+        return client.search(index=prefix + '-' + index, body=body)['hits']['hits']
+
+    def loaded(index):
+        return client.indices.exists(index=prefix + '-' + index)
+
+    def count(index, query):
+        if not loaded(index):
+            return 0  # a US state's pack has no country index, nor the US one any other: the API counts 0 too
+        return int(client.count(index=prefix + '-' + index, body={'query': query})['count'])
+
+    def record(area, check, q, ok, rank=None, detail=None, ms=None):
+        out.write(json.dumps({'iso': ISO, 'area': area, 'check': check, 'q': q, 'ok': ok,
+                              'rank': rank, 'detail': detail, 'ms': ms and round(ms, 1)},
+                             ensure_ascii=False) + '\n')
+
+    samples = Samples(raw, samples_path)
+
+    def sample(index, filters, n, fields, salt=0):
+        body = {'size': n, '_source': fields + ['osm'], 'query': {'function_score': {
+            'query': {'bool': {'filter': filters}},
+            'random_score': {'seed': SEED + salt, 'field': 'id'}, 'boost_mode': 'replace'}}}
+        return samples(index, lambda: [h['_source'] for h in raw(index, body)])
+
+    def search_rank(area, check, q, predicate, page_size=20, **params):
+        if not q:
+            return None
+        hits, data, ms = results(q=q, page_size=page_size, **params)
+        found = find(hits, predicate)
+        record(area, check, q, found == 1, found, top_path(hits), ms)
+        return found
+
+    # -- the whole country ------------------------------------------------------
+
+    if loaded('countries'):
+        country = raw('countries', {'size': 1, '_source': ['name', 'slug', 'names']})[0]['_source']
+        cs = country['slug']
+
+        status, data, ms = call('/api/countries/{}/'.format(cs))
+        record('country', 'detail', cs, status == 200 and data.get('name') == country['name']
+               and (data.get('geometry') or {}).get('type') in ('Polygon', 'MultiPolygon'),
+               detail='{} {}'.format(status, (data.get('geometry') or {}).get('type')), ms=ms)
+        for language in ('en', 'de'):
+            status, data, ms = call('/api/countries/{}/'.format(cs), lang=language)
+            # a language written in Latin letters with no translation is answered
+            # with the name in Latin letters (#35): names['und-Latn'], or a Latin
+            # name a mapper gave, as api.localize.latin_name picks it
+            names = country.get('names') or {}
+            latin = names.get('und-Latn') or next(
+                (value for key, value in sorted(names.items()) if key.endswith('-Latn') and value), None)
+            expected = names.get(language) or latin or country['name']
+            record('country', 'detail lang=' + language, cs, status == 200 and data.get('name') == expected,
+                   detail=data.get('name'), ms=ms)
+    else:
+        # a US state's pack: the country is in another pack, its slug in every ancestry here
+        top = raw('country-subareas', {'size': 1, '_source': ['ancestry']})[0]['_source']
+        cs = next(e['slug'] for e in top['ancestry'] if e['level'] == 'country')
+
+    for kind in ('countries', 'country-subareas', 'places', 'place-subareas', 'streets', 'addresses'):
+        status, data, ms = call('/api/{}/'.format(kind), page_size=1)
+        direct = count(kind, {'match_all': {}})
+        record('listing', 'total', kind, status == 200 and data.get('total') == direct,
+               detail='api {} index {}'.format(data.get('total'), direct), ms=ms)
+
+    for params, expected in [
+        ({'type': 'villages'}, 400), ({'bbox': '1,2,3'}, 400), ({'near': '1'}, 400),
+        ({'page': '0'}, 400), ({'page_size': 'x'}, 400), ({'admin_level': 'x'}, 400),
+        ({'page_size': '10000'}, 200),
+    ]:
+        status, data, ms = call('/api/search/', **params)
+        record('errors', 'status', json.dumps(params), status == expected, detail=status, ms=ms)
+    for path, expected in [('/api/places/no-such-slug-anywhere/', 404),
+                           ('/api/villages/{}/'.format(cs), 404)]:
+        status, _, ms = call(path)
+        record('errors', 'status', path, status == expected, detail=status, ms=ms)
+
+    # -- cities -------------------------------------------------------------------
+
+    cities = samples('places', lambda: [h['_source'] for h in raw('places', {
+        'size': CITIES, '_source': ['name', 'slug', 'population', 'names', 'bbox', 'center', 'osm'],
+        'sort': [{'population': {'order': 'desc', 'missing': '_last'}},
+                 {'area': {'order': 'desc', 'missing': '_last'}}]})])
+
+    def the_city(city):
+        return lambda h: h['type'] == 'places' and h['slug'] == city['slug']
+
+    for city in cities:
+        record('data', 'city slug shared with a division', city['slug'], None,
+               detail=count('country-subareas', {'term': {'slug': city['slug']}}))
+
+    def city_rank(check, q, city):
+        """
+        The city, or the county or commune of the same name above it: a city with
+        county rights is three units called the same, and divisions rank above
+        places on purpose.
+        """
+        if not q:
+            return
+        hits, data, ms = results(q=q)
+        found = find(hits, the_city(city))
+        ok = found is not None and all(h['name'] == city['name'] for h in hits[:found])
+        record('cities', check, q, ok, found, top_path(hits), ms)
+
+    for city in cities:
+        name, slug = city['name'], city['slug']
+        city_rank('name', name, city)
+        city_rank('name, no diacritics', plain(name), city)
+        city_rank('name, lower case', name.lower(), city)
+        if len(name) >= 6:
+            hits, data, ms = results(q=name[:4], type='places')
+            found = find(hits, the_city(city))
+            record('cities', 'first four letters, places', name[:4], found is not None and found <= 3,
+                   found, top_path(hits), ms)
+
+        status, data, ms = call('/api/places/{}/'.format(slug))
+        if status == 409:
+            status, data, ms = call('/api/places/{}/'.format(slug), within=cs)
+        record('cities', 'detail', slug, status == 200 and data.get('name') == name
+               and (data.get('path') or [None])[-1] == name, detail=status, ms=ms)
+        english = (city.get('names') or {}).get('en')
+        if english:
+            status, data, ms = call('/api/places/{}/'.format(slug), lang='en')
+            record('cities', 'detail lang=en', slug, data.get('name') == english,
+                   detail=data.get('name'), ms=ms)
+            if english != name:
+                city_rank('english name', english, city)
+
+        lon0, lat0, lon1, lat1 = city['bbox']
+        hits, data, ms = results('/api/place-subareas/', bbox='{},{},{},{}'.format(lon0, lat0, lon1, lat1),
+                                 page_size=200)
+        outside = [h['name'] for h in hits if not (lon0 <= h['center']['lon'] <= lon1
+                                                   and lat0 <= h['center']['lat'] <= lat1)]
+        record('filters', 'bbox: centres inside', name, not outside, detail=outside[:3] or len(hits), ms=ms)
+
+        for kind in ('place-subareas', 'streets', 'addresses'):
+            hits, data, ms = results('/api/{}/'.format(kind), within=slug, page_size=50)
+            direct = count(kind, {'term': {'ancestry_slugs': slug}})
+            stray = [h['name'] for h in hits if slug not in h['ancestry_slugs']]
+            record('filters', 'within: {} total'.format(kind), name,
+                   data.get('total') == direct and not stray,
+                   detail='api {} index {} stray {}'.format(data.get('total'), direct, stray[:3]), ms=ms)
+
+        hits, data, ms = results('/api/streets/', within=slug, order='name', page_size=100)
+        names = [h['name'] for h in hits]
+        record('order', 'name', name, names == sorted(names), detail=names[:3], ms=ms)
+        hits, data, ms = results('/api/place-subareas/', within=slug, order='size', page_size=100)
+        areas = [h.get('area') or 0 for h in hits]
+        record('order', 'size', name, areas == sorted(areas, reverse=True), detail=areas[:3], ms=ms)
+
+        pages = [results('/api/streets/', within=slug, page_size=10, page=p) for p in (1, 2)]
+        one, two = [{h['slug'] for h in p[0]} for p in pages]
+        record('paging', 'pages 1 and 2', name, len(one) == 10 and not one & two
+               and pages[0][1].get('total') == pages[1][1].get('total'),
+               detail='{} {} overlap {}'.format(len(one), len(two), len(one & two)))
+
+        hits, data, ms = results(q=name, type='streets')
+        record('filters', 'type=streets', name, all(h['type'] == 'streets' for h in hits),
+               detail=len(hits), ms=ms)
+
+    # -- districts, streets, addresses in each city --------------------------------
+
+    for salt, city in enumerate(cities):
+        c, slug = city['name'], city['slug']
+        within = [{'term': {'ancestry_slugs': slug}}]
+        if STRICT_CITY:
+            # in the city itself: Antwerpen the city has the slug of Antwerpen the
+            # province, and by slug the province's 148 districts were sampled for its 10
+            within = [{'nested': {'path': 'ancestry', 'query': {'bool': {'filter': [
+                {'term': {'ancestry.level': 'place'}}, {'term': {'ancestry.slug': slug}}]}}}}]
+
+        for d in sample('place-subareas', within, PER_CITY, ['name', 'slug'], salt):
+            same_district = lambda h, d=d: h['type'] == 'place-subareas' and h['slug'] == d['slug']
+            search_rank('districts', 'city, district', '{}, {}'.format(c, d['name']), same_district)
+            search_rank('districts', 'district city', '{} {}'.format(d['name'], c), same_district)
+            search_rank('districts', 'no diacritics', plain('{}, {}'.format(c, d['name'])), same_district)
+            status, data, ms = call('/api/place-subareas/{}/'.format(d['slug']))
+            record('districts', 'detail', d['slug'], status == 200 and no_repeats(data.get('path', [])),
+                   detail=status, ms=ms)
+
+        for s in sample('streets', within, PER_CITY, ['name', 'slug'], salt):
+            # a city's street is often several ways, each its own document: any of
+            # them, by name and inside the city, is the street asked for
+            the_street = lambda h, s=s: (h['type'] == 'streets' and h['name'] == s['name']
+                                         and (any(e['level'] == 'place' and e['slug'] == slug
+                                                  for e in h.get('ancestry') or [])
+                                              if STRICT_CITY else slug in h['ancestry_slugs']))
+            search_rank('streets', 'street city', '{} {}'.format(s['name'], c), the_street)
+            search_rank('streets', 'no diacritics', plain('{} {}'.format(s['name'], c)), the_street)
+            status, data, ms = call('/api/streets/{}/'.format(s['slug']))
+            record('streets', 'detail', s['slug'], status == 200 and data.get('name') == s['name']
+                   and (data.get('geometry') or {}).get('type') in ('LineString', 'MultiLineString'),
+                   detail=status, ms=ms)
+            # the street, not whatever has its slug: within=minikowo was also every village Minikowo
+            hits, data, ms = results('/api/addresses/', within='streets:' + s['slug'], page_size=200)
+            keys = [h.get('house_number_sort') for h in hits]
+            numbered = [k for k in keys if k is not None]
+            walking = numbered == sorted(numbered) and keys[:len(numbered)] == numbered
+            record('streets', 'houses in walking order', s['slug'], walking,
+                   detail=[h['house_number'] for h in hits[:8]], ms=ms)
+            numbers = [h['house_number'] for h in hits]
+            record('data', 'same house twice on a street', s['slug'], None,
+                   detail={'houses': len(numbers), 'repeated': len(numbers) - len(set(numbers))})
+
+        for a in sample('addresses', within, PER_CITY,
+                        ['name', 'slug', 'street_name', 'house_number', 'center', 'postcode'], salt):
+            street, number = a.get('street_name') or a['name'].rsplit(' ', 1)[0], a['house_number']
+            the_address = lambda h, a=a: h['type'] == 'addresses' and h['slug'] == a['slug']
+            q = '{} {}, {}'.format(street, number, c)
+            search_rank('addresses', 'street number, city', q, the_address)
+            search_rank('addresses', 'no diacritics', plain(q), the_address)
+            search_rank('addresses', 'city, street number', '{}, {} {}'.format(c, street, number), the_address)
+            search_rank('addresses', 'lower case', q.lower(), the_address)
+            if re.search(r'[a-zA-Z]$', number):
+                flipped = number[:-1] + (number[-1].upper() if number[-1].islower() else number[-1].lower())
+                search_rank('addresses', 'letter in the other case', '{} {}, {}'.format(street, flipped, c),
+                            the_address)
+            if ISO == 'pl':
+                search_rank('polish habits', 'ul. street number, city',
+                            'ul. {} {}, {}'.format(street, number, c), the_address)
+                if a.get('postcode'):
+                    search_rank('polish habits', 'street number, postcode city',
+                                '{} {}, {} {}'.format(street, number, a['postcode'], c), the_address)
+                if re.fullmatch(r'\d+[a-zA-Z]?', number):
+                    search_rank('polish habits', 'flat number: street number/3, city',
+                                '{} {}/3, {}'.format(street, number, c), the_address)
+                    search_rank('polish habits', 'flat number: street number m. 3, city',
+                                '{} {} m. 3, {}'.format(street, number, c), the_address)
+            lon, lat = a['center']['lon'], a['center']['lat']
+            hits, data, ms = results('/api/addresses/', near='{},{}'.format(lon, lat), radius='30m',
+                                     page_size=200)
+            far = [h['name'] for h in hits if distance_m(h['center'], lon, lat) > 31]
+            record('filters', 'near 30m', a['slug'], find(hits, the_address) is not None and not far,
+                   detail='{} hits, {} too far'.format(len(hits), len(far)), ms=ms)
+            status, data, ms = call('/api/addresses/{}/'.format(a['slug']))
+            record('addresses', 'detail', a['slug'], status == 200 and data.get('house_number') == number,
+                   detail=status, ms=ms)
+
+        # a street named after a date or a number, of which Poland has thousands
+        for s in sample('streets', within + [{'regexp': {'name.keyword': '.*[0-9].*'}}], 3,
+                        ['name', 'slug'], salt):
+            the_street = lambda h, s=s: (h['type'] == 'streets' and h['name'] == s['name']
+                                         and (any(e['level'] == 'place' and e['slug'] == slug
+                                                  for e in h.get('ancestry') or [])
+                                              if STRICT_CITY else slug in h['ancestry_slugs']))
+            hits, data, ms = results(q='{} {}'.format(s['name'], c))
+            found = find(hits, the_street)
+            # the street, or the district called the same above it ("Osiedle 1 Maja")
+            ok = found is not None and all(h['type'] != 'addresses' for h in hits[:found])
+            record('number in street name', 'street city', '{} {}'.format(s['name'], c), ok, found,
+                   top_path(hits), ms)
+            for a in sample('addresses', [{'term': {'ancestry_slugs': s['slug']}}], 2,
+                            ['slug', 'house_number'], salt):
+                search_rank('number in street name', 'street number city',
+                            '{} {} {}'.format(s['name'], a['house_number'], c),
+                            lambda h, a=a: h['type'] == 'addresses' and h['slug'] == a['slug'])
+
+    if ISO == 'pl':
+        biggest = [c['name'] for c in cities]
+        record('poland', 'ten largest cities by population', ', '.join(biggest),
+               set(biggest) == set(POLAND['cities']),
+               detail=sorted(set(POLAND['cities']) ^ set(biggest)))
+
+        for level, expected, label in POLAND['levels']:
+            status, data, ms = call('/api/country-subareas/', admin_level=str(level), page_size=200)
+            total = data.get('total')
+            ok = total == expected if level == 4 else None
+            detail = '{} {} (GUS {})'.format(total, label, expected)
+            if level == 4:
+                off = [h['name'] for h in data.get('results', []) if not h['name'].startswith('województwo ')]
+                ok = ok and not off
+                detail += ' not "województwo ...": {}'.format(off)
+            record('poland', 'admin_level={}'.format(level), label, ok, detail=detail, ms=ms)
+
+        # the most populous of each name, for the towns that share a city's name
+        slugs = {h['_source']['name']: h['_source']['slug'] for h in raw('places', {
+            'size': 200, '_source': ['name', 'slug'], 'query': {'terms': {'name.keyword': POLAND['cities']}},
+            'sort': [{'population': {'order': 'desc', 'missing': '_last'}}]})[::-1]}
+
+        for city, district in POLAND['districts']:
+            in_city = slugs.get(city)
+            # Wrzeszcz is Wrzeszcz Górny and Wrzeszcz Dolny in the data and nothing else;
+            # Bałuty's border is Łódź-Bałuty. The district under a fuller name is the district.
+            predicate = lambda h, d=district, c=in_city: (
+                h['type'] == 'place-subareas' and c in h['ancestry_slugs']
+                and (h['name'] == d or h['name'].startswith(d + ' ') or h['name'].endswith('-' + d)))
+            for q in ('{}, {}'.format(city, district), plain('{}, {}'.format(city, district))):
+                search_rank('poland', 'known district', q, predicate)
+
+        for city, street in POLAND['streets']:
+            in_city = slugs.get(city)
+            predicate = lambda h, s=street, c=in_city: (h['type'] == 'streets' and h['name'] == s
+                                                        and c in h['ancestry_slugs'])
+            for q in ('{} {}'.format(street, city), plain('{} {}'.format(street, city))):
+                search_rank('poland', 'known street', q, predicate)
+
+        for street, number, city in POLAND['addresses']:
+            in_city = slugs.get(city)
+            # a city the pack does not have has none of its addresses either; a
+            # term of None is a query OpenSearch will not parse
+            exists = in_city and count('addresses', {'bool': {'filter': [
+                {'term': {'street_name': street}}, {'term': {'house_number': number}},
+                {'term': {'ancestry_slugs': in_city}}]}})
+            predicate = lambda h, s=street, n=number, c=in_city: (
+                h['type'] == 'addresses' and h.get('street_name') == s and h.get('house_number') == n
+                and c in h['ancestry_slugs'])
+            q = '{} {}, {}'.format(street, number, city)
+            if exists:
+                search_rank('poland', 'known address', q, predicate)
+                search_rank('poland', 'known address', plain(q), predicate)
+            else:
+                record('poland', 'known address', q, None, detail='not in the data')
+
+        for other, city in POLAND['other names']:
+            predicate = lambda h, c=city: h['type'] in ('places', 'country-subareas') and h['name'] == c
+            search_rank('poland', 'another language', other, predicate)
+
+        for language, expected in (('en', 'Poland'), ('de', 'Polen'), ('uk', 'Польща')):
+            hits, data, ms = results(q='Floriańska 1, Kraków', lang=language)
+            path = (hits[0].get('path') or [None]) if hits else [None]
+            record('poland', 'path in lang={}'.format(language), 'Floriańska 1, Kraków',
+                   path[0] == expected, detail=' > '.join(p or '' for p in path), ms=ms)
+
+    # -- latency --------------------------------------------------------------------
+
+    by_kind = {}
+    for kind, ms in latencies:
+        by_kind.setdefault(kind, []).append(ms)
+    for kind, values in sorted(by_kind.items()):
+        values.sort()
+        record('latency', kind, None, None, detail={
+            'n': len(values), 'p50': round(values[len(values) // 2], 1),
+            'p95': round(values[int(len(values) * 0.95)], 1), 'max': round(values[-1], 1)})
+    out.close()
+    samples.save()

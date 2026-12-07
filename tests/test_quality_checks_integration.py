@@ -1,0 +1,91 @@
+"""
+The API and search checks run end to end over a small Poland: the first run
+draws its sample, the second is asked the same questions of the same data.
+
+Needs the OpenSearch container from docker-compose.test.yml, so it is opt-in:
+
+    docker compose -f docker-compose.test.yml up -d
+    pytest -m search
+"""
+import json
+import uuid
+
+import pytest
+from django.db import transaction
+
+from django_osm_locations.quality import api_check, search_check
+from django_osm_locations.search.indexer import Reindexer
+from django_osm_locations.search.indexes import INDEXES
+
+from .test_api_poland import build_poland, opensearch  # noqa: F401 - the fixture
+
+pytestmark = [pytest.mark.search, pytest.mark.django_db]
+
+
+@pytest.fixture(scope='module')
+def prefix(opensearch, django_db_setup, django_db_blocker):  # noqa: F811
+    value = 'test-q-{}'.format(uuid.uuid4().hex[:8])
+    with django_db_blocker.unblock():
+        with transaction.atomic():
+            build_poland()
+            for name in INDEXES:
+                reindexer = Reindexer(INDEXES[name], client=opensearch, prefix=value)
+                reindexer.create()
+                reindexer.populate()
+                reindexer.promote()
+            transaction.set_rollback(True)
+    yield value
+    opensearch.indices.delete(index='{}-*'.format(value), ignore_unavailable=True)
+
+
+@pytest.fixture(autouse=True)
+def loaded(prefix, settings):
+    settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+    settings.ROOT_URL = 'testserver'
+
+
+def rows(path):
+    return [json.loads(line) for line in open(path, encoding='utf-8')]
+
+
+def questions(found):
+    """
+    What was asked. The small Poland's addresses have no OSM ids, so the second
+    run cannot find them again and asks of them as gone (see samples): the
+    same question, of a location the pack no longer has.
+    """
+    from django_osm_locations.quality.samples import GONE
+
+    return sorted({(r['area'], r['check'], (r['q'] or '').replace(GONE, ''))
+                   for r in found if r['area'] != 'latency'}, key=str)
+
+
+class TestTheAPICheck:
+    def test_every_area_is_asked(self, tmp_path):
+        out = str(tmp_path / 'api-old.jsonl')
+        api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
+        found = rows(out)
+        areas = {r['area'] for r in found}
+        assert {'country', 'listing', 'errors', 'cities', 'filters', 'order', 'paging', 'streets',
+                'addresses', 'poland', 'latency'} <= areas
+        assert all(set(r) == {'iso', 'area', 'check', 'q', 'ok', 'rank', 'detail', 'ms'} for r in found)
+        country = [r for r in found if (r['area'], r['check']) == ('country', 'detail')]
+        assert country[0]['ok'] is True
+
+    def test_the_second_pack_is_asked_the_same(self, tmp_path):
+        samples = str(tmp_path / 'samples-api.json')
+        api_check.run('pl', str(tmp_path / 'api-old.jsonl'), samples_path=samples)
+        assert json.load(open(samples))
+        api_check.run('pl', str(tmp_path / 'api-new.jsonl'), samples_path=samples)
+        assert questions(rows(str(tmp_path / 'api-old.jsonl'))) == questions(rows(str(tmp_path / 'api-new.jsonl')))
+
+
+class TestTheSearchCheck:
+    def test_drawn_then_asked_again(self, tmp_path):
+        samples = str(tmp_path / 'samples-search.json')
+        search_check.run('pl', str(tmp_path / 'search-old.jsonl'), samples_path=samples)
+        search_check.run('pl', str(tmp_path / 'search-new.jsonl'), samples_path=samples)
+        old, new = rows(str(tmp_path / 'search-old.jsonl')), rows(str(tmp_path / 'search-new.jsonl'))
+        assert old and [r['q'] for r in old] == [r['q'] for r in new]
+        assert {r['kind'] for r in old} >= {'street', 'golden'}
+        assert all(set(r) == {'iso', 'kind', 'city', 'q', 'expected', 'rank', 'top'} for r in old)

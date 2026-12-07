@@ -342,6 +342,40 @@ layout; the loader refuses a pack that asks for more than it is. After a pack
 is published, `scripts/pack_index.py --publish` rebuilds the pack index from
 the releases.
 
+**What a pack measured.** A new pack of a country is put beside the one it
+replaces before it is published: both are restored and asked the same
+questions, and it is published without asking only when it holds up.
+
+```bash
+python -m django locations_check_pack pl old --dir check/pl    # the old pack loaded: draws the sample
+python -m django locations_dump_pack check/pl/geo/pl-2026-11-29.jsonl.gz
+python -m django locations_check_pack pl new --dir check/pl    # the new one: asked the same
+python -m django locations_dump_pack check/pl/geo/pl-2026-12-08.jsonl.gz
+python -m django locations_check_geonames cities500.txt check/pl/geo check/pl/geonames.json
+python -m django locations_compare_packs pl pl-2026-11-29 pl-2026-12-08 check/pl   # exit 1: hold
+```
+
+`locations_check_pack` asks the loaded pack every endpoint of the API and a
+person's searches in its ten largest cities. The pack checked first draws a
+city's districts, streets and addresses into `samples-*.json`; the other is
+asked of the same ones, found again by their OSM ids. `locations_check_geonames`
+looks for every town of GeoNames over 1,000 people in each pack's dump.
+`locations_compare_packs` holds a pack that lost documents, towns or answers
+the old one had, or whose regions or municipalities cover less than 99.5% of
+the country (`locations_check_coverage`, run after the clip), and writes
+`quality.json` beside the checks: counts, GeoNames, the API's failures by
+area, searches found first and in the first twenty, coverage, how long each
+step of the build took -- of the new pack and of the old -- and the verdict.
+
+`scripts/pack_quality.py` puts it on the pack's release, as an asset and as a
+table in the notes. The pack index gives each pack a short `quality` in
+`packs.json`, and keeps `history.jsonl` on the same release: a line for every
+pack it has listed, with its quality.json. A pack's release is deleted when it
+is replaced; its line stays, so what every published pack measured can be
+compared with any other, across versions of this package. The verdicts of the
+runs before quality.json are in it too, as far as they said
+(`scripts/pack_index.py --backfill`).
+
 A pack built before a fix to the recalculation or the mapping can be repaired
 without the database it came from: `scripts/repair-packs.sh` restores each
 pack into an empty cluster, runs the `locations_repair_*` commands on its live
@@ -997,6 +1031,10 @@ everything in the file is imported, which is the behaviour this replaced.
 | `locations_clip_borders_to_land` | Trim borders back to that coastline |
 | `locations_export_snapshot` | Package a country's live indexes for publication |
 | `locations_import_snapshot` | Restore a published snapshot and alias it |
+| `locations_check_pack <iso> <old\|new> --dir <dir>` | Ask the loaded pack the API's questions and a person's searches |
+| `locations_dump_pack <out.jsonl.gz>` | Write the loaded pack's places and divisions, small |
+| `locations_check_geonames <cities500.txt> <dir> <out.json>` | Look for every GeoNames town in each pack dumped |
+| `locations_compare_packs <iso> <old> <new> <dir>` | Judge a new pack against the old one, and write quality.json |
 | `locations_repair_ancestry` | Repair the ancestry of indexes built before it was fixed |
 | `locations_repair_search_fields` | Add the whole-word and whole-translation fields to older indexes |
 | `locations_repair_addresses` | Join street pieces, link addresses, one address per house, in older indexes |

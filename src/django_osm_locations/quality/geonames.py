@@ -1,0 +1,135 @@
+"""
+Each pack against GeoNames: is every populated place of 1,000 people or more
+there, under its name, where GeoNames puts it? A missing one with a namesake
+in the pack some way off is the mark of a place merged into another.
+
+The packs are read as ``locations_dump_pack`` writes them, one gzipped JSON
+lines file per pack, ``<pack>.jsonl.gz``; GeoNames from its ``cities500.txt``.
+Run by ``locations_check_geonames``; it was ``geonames_check.py`` beside the
+run.
+"""
+import collections
+import glob
+import gzip
+import json
+import math
+import os
+import re
+import unicodedata
+
+CODES = {'PPL', 'PPLA', 'PPLA2', 'PPLA3', 'PPLA4', 'PPLA5', 'PPLC', 'PPLG', 'PPLL', 'PPLS', 'PPLF', 'PPLR'}
+TERRITORIES = {'pr', 'vi', 'gu', 'as', 'mp'}
+MIN_POP = 1000
+
+#: How near a namesake has to be for a missing town to count as swallowed by it.
+SWALLOWED_KM = 40
+
+QUALIFIER = re.compile(r'\s*\(.*$|\s*/.*$|\s+(?:an|am|bei|im|in|ob|vor|auf|unter)\s.*$|\s+[abiov]\.\s?(?:d\.)?\s?\S.*$',
+                       re.IGNORECASE)
+
+
+def fold(s):
+    s = unicodedata.normalize('NFKD', (s or '').casefold())
+    s = ''.join(c for c in s if not unicodedata.combining(c)).replace('ł', 'l').replace('ß', 'ss')
+    return re.sub(r'[\s\-–—/,.()\']+', ' ', s).strip()
+
+
+def km(lat1, lon1, lat2, lon2):
+    return math.hypot((lat1 - lat2) * 111.2, (lon1 - lon2) * 111.2 * math.cos(math.radians((lat1 + lat2) / 2)))
+
+
+def load_geonames(lines, min_pop=MIN_POP):
+    """(country, admin1 or None) -> the populated places of ``lines``, a cities500.txt."""
+    geo = collections.defaultdict(list)
+    for line in lines:
+        f = line.rstrip('\n').split('\t')
+        if f[7] not in CODES or int(f[14] or 0) < min_pop:
+            continue
+        row = {'id': f[0], 'name': f[1], 'names': {fold(f[1]), fold(f[2])} | {fold(a) for a in f[3].split(',') if a},
+               'lat': float(f[4]), 'lon': float(f[5]), 'code': f[7], 'pop': int(f[14])}
+        geo[(f[8], None)].append(row)
+        geo[(f[8], f[10])].append(row)
+    return geo
+
+
+def rows_for(geo, pack):
+    iso = re.sub(r'-\d{4}-\d{2}-\d{2}$', '', pack)
+    if iso.startswith('us-'):
+        state = iso[3:]
+        return geo[(state.upper(), None)] if state in TERRITORIES else geo[('US', state.upper())]
+    return geo[({'uk': 'GB'}.get(iso, iso.upper()), None)]
+
+
+def check(rows, docs):
+    """Each town of ``rows`` found among ``docs`` or not: the counts, and the ones missing."""
+    by_name = collections.defaultdict(list)
+    for d in docs:
+        keys = {fold(d['name'])} | {fold(v) for v in (d.get('names') or {}).values()}
+        # the official name says more than the one GeoNames has: Singen (Hohentwiel),
+        # Weiden in der Oberpfalz, Auerbach/Vogtland, Schwarzenbach a.d.Saale, Bad Kötzting
+        keys |= {fold(QUALIFIER.sub('', d['name']))} - {''}
+        if fold(d['name']).startswith('bad '):
+            keys.add(fold(d['name'])[4:])
+        for k in list(keys):
+            keys |= {p.strip() for p in re.split(r' - | / |/', k) if p.strip()}
+        for k in keys:
+            by_name[k].append(d)
+    counts, missing = collections.Counter(), []
+    for r in rows:
+        lim = 10.0 if r['pop'] >= 10000 else 5.0
+        best = None
+        for n in r['names']:
+            for d in by_name.get(n, []):
+                b, c = d.get('bbox') or [], d.get('center')
+                if len(b) == 4 and (d.get('area') or 0) > 0 and b[0] <= r['lon'] <= b[2] and b[1] <= r['lat'] <= b[3]:
+                    x = 0.0
+                elif c:
+                    x = km(r['lat'], r['lon'], c['lat'], c['lon'])
+                else:
+                    continue
+                if best is None or x < best[0]:
+                    best = (x, d)
+        if best and best[0] <= lim:
+            d = best[1]
+            kind = 'subarea' if d['index'] == 'place-subareas' else ('border' if (d.get('area') or 0) > 0 else 'point')
+            counts[kind] += 1
+        else:
+            counts['missing'] += 1
+            missing.append({'name': r['name'], 'pop': r['pop'], 'code': r['code'], 'lat': r['lat'], 'lon': r['lon'],
+                            'namesake_km': round(best[0], 1) if best else None,
+                            'namesake': best and best[1]['slug'],
+                            'namesake_border': bool(best and (best[1].get('area') or 0) > 0)})
+    missing.sort(key=lambda m: -m['pop'])
+    return {'towns': len(rows), **counts, 'missing_list': missing}
+
+
+def found_pct(result):
+    """The share of GeoNames' towns found, as the judge reads it."""
+    return 100.0 * (result['towns'] - result.get('missing', 0)) / (result['towns'] or 1)
+
+
+def swallowed(result):
+    """The towns missing with a namesake within SWALLOWED_KM: merged into it, most likely."""
+    return sum(1 for m in result['missing_list']
+               if m['namesake_km'] is not None and m['namesake_km'] <= SWALLOWED_KM)
+
+
+def summary_line(pack, result):
+    missing = result['missing_list']
+    tot = result['towns'] or 1
+    return '{:16} towns {:6}  found {:5.1f}%  missing {:5}  (namesake within 40 km: {:4})  top: {}'.format(
+        pack, result['towns'], 100 * (tot - result.get('missing', 0)) / tot, result.get('missing', 0),
+        swallowed(result),
+        ', '.join('{} {}{}'.format(m['name'], m['pop'], '' if m['namesake_km'] is None else ' @%skm' % m['namesake_km'])
+                  for m in missing[:4]))
+
+
+def check_dir(geo, packs_dir):
+    """pack -> its result, for every ``<pack>.jsonl.gz`` in ``packs_dir``."""
+    report = {}
+    for path in sorted(glob.glob(os.path.join(packs_dir, '*.jsonl.gz'))):
+        pack = os.path.basename(path)[:-len('.jsonl.gz')]
+        with gzip.open(path, 'rt') as f:
+            docs = [json.loads(line) for line in f]
+        report[pack] = check(rows_for(geo, pack), docs)
+    return report
