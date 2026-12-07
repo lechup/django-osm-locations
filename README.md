@@ -612,6 +612,14 @@ Barry Road is in the London Borough of Southwark and in London. Stockholm is
 the seat of Stockholms kommun, so a street of Huddinge naming its post town
 Stockholm stays in Huddinge.
 
+It is found by its post town all the same. America addresses by post office:
+Lehigh Avenue is in Lackawanna and its houses say Buffalo. A street keeps the
+three settlements its houses name most, each named by at least two of them,
+and the index searches those its ancestry does not have as `postal_names`; an
+address its own `addr:city`. "Lehigh Avenue Buffalo" finds it in Lackawanna,
+and "Elm Street Buffalo" the Elm Street in Buffalo first: the post town counts
+for half of what the ancestry does. The path is unchanged.
+
 Ordering is by house number by default for an addresses-only request, because
 an address has no size worth sorting by. `?order=number` asks for it anywhere.
 A keyword sorts `1, 10, 11, 2` and an integer cannot hold `12a` or `5/7`, so

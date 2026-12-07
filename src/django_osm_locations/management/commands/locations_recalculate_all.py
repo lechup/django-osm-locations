@@ -233,6 +233,10 @@ class Command(BaseCommand):
         with self.timed('one address for each house') as run:
             if run:
                 RecalculateDenormalizedFields.merge_repeated_houses()
+        # Once each house is linked to its street, and only once.
+        with self.timed('streets by the settlements their addresses name') as run:
+            if run:
+                RecalculateDenormalizedFields.update_street_postal_names()
         # Last, because an address's slug reads its parent -- its street, or
         # failing that its place -- from element [1] of those arrays, and both
         # are only final once the steps above have run. There used to be a

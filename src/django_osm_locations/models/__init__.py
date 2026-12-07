@@ -1,3 +1,4 @@
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from .base import LocationBase, LocationBorderBase, LocationOSMBase, \
@@ -122,6 +123,11 @@ class Street(LocationMergableBase, LocationOSMMultilineBase):
     countrysubarea = DenormArrayField(max_length=255)
     place = DenormArrayField(max_length=255)
     placesubarea = DenormArrayField(max_length=255)
+    #: The settlements its addresses name, the most named first. America
+    #: addresses by post office: Lehigh Avenue is in Lackawanna and its houses
+    #: say Buffalo. The street stays where its border puts it, and is found by
+    #: these as well; see search.indexes.postal_names.
+    postal_names = ArrayField(models.CharField(max_length=255), blank=True, default=list)
 
     class Meta:
         ordering = ['-length']
