@@ -192,11 +192,17 @@ class TestTiers:
 
     def test_declared_none_is_not_undeclared(self):
         assert get_importer('vatican').coverage_tiers() == {'regions': (), 'municipalities': ()}
-        assert get_importer('azerbaijan').coverage_tiers()['municipalities'] is None
 
     def test_every_importer_names_its_tiers_or_says_it_has_none(self):
         from django_osm_locations.management.commands.importers import registry
 
         unnamed = sorted(name for name, importer in registry().items()
                          if None in importer.coverage_tiers().values())
-        assert unnamed == ['azerbaijan']
+        assert unnamed == []
+
+    def test_azerbaijan_s_rayons_baku_s_outer_ones_too(self):
+        """Xəzər, Sabunçu and Pirallahı are under no rayon at 6: 829.8 km2 of az-2026-12-08's gap."""
+        assert get_importer('azerbaijan').coverage_tiers() == {
+            'regions': (('countrysubarea', (4, 6, 7, 8)),),
+            'municipalities': (('countrysubarea', (6, 7, 8)),),
+        }
