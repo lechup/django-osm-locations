@@ -19,6 +19,7 @@ from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street, \
 from ....conf import get_cache_dir
 from ....utils.progress import progress, show_progress_default  # noqa: F401
 from ....utils.same_place import differently_written, same_place
+from ....utils.wikidata import item_id
 from ....utils.settlements import streets_of
 
 
@@ -363,7 +364,10 @@ class BaseImporter(object):
                       # An address states which street and settlement it is on,
                       # which 0.6% of roads do for themselves.
                       'addr:housenumber', 'addr:street', 'addr:city', 'addr:place',
-                      'addr:postcode']
+                      'addr:postcode',
+                      # The item to ask for a population OSM does not have:
+                      # see utils.wikidata.
+                      'wikidata']
     location_models_mergable = [CountrySubarea, Place, PlaceSubarea, Street]
     location_models_not_mergable = []
     location_models = location_models_mergable + location_models_not_mergable
@@ -1512,7 +1516,8 @@ class BaseImporter(object):
                     'names': language_names(tags),
                     'border': border,
                     'admin_level': self._admin_level(tags),
-                    'population': tags.get('population')
+                    'population': tags.get('population'),
+                    'wikidata': item_id(tags.get('wikidata')),
                 }
                 countrysubarea_defaults.update(self._seat_defaults(members))
                 center_node_id = self._get_center_node_id_from_members(members)
@@ -1560,6 +1565,7 @@ class BaseImporter(object):
             if border:
                 population = tags.get('population', None)
                 names = language_names(tags)
+                wikidata = item_id(tags.get('wikidata'))
                 center_node_id = self._get_center_node_id_from_members(members)
                 center_node_coords = None
                 is_this_place = False
@@ -1574,6 +1580,7 @@ class BaseImporter(object):
                         if center_node_population:
                             population = center_node_population
                         names = self._names_with_the_nodes(tags, names, center_node_tags)
+                        wikidata = wikidata or item_id(center_node_tags.get('wikidata'))
                     elif not population and border.contains(Point(center_node_coords)):
                         # A municipality has at least the people of the town
                         # it sits in. Greece's dimoi are named in the
@@ -1587,7 +1594,8 @@ class BaseImporter(object):
                     'names': names,
                     'border': border,
                     'admin_level': self._admin_level(tags),
-                    'population': population
+                    'population': population,
+                    'wikidata': wikidata,
                 }
                 place_defaults.update(self._seat_defaults(members))
                 if center_node_id is not None:
@@ -1619,7 +1627,8 @@ class BaseImporter(object):
                     'name': tags.get('name'),
                     'names': language_names(tags),
                     'border': border,
-                    'population': tags.get('population')
+                    'population': tags.get('population'),
+                    'wikidata': item_id(tags.get('wikidata')),
                 })
             else:
                 if multiline:
@@ -1634,9 +1643,10 @@ class BaseImporter(object):
                 return
             self._upsert(Place, 'node_osm_id', osm_id, {
                 'name': tags.get('name'),
-                    'names': language_names(tags),
+                'names': language_names(tags),
                 'center': Point(coords),
-                'population': tags.get('population')
+                'population': tags.get('population'),
+                'wikidata': item_id(tags.get('wikidata')),
             })
 
     def _import_placesubarea_from_node(self, osm_id, tags, coords):
@@ -1647,7 +1657,8 @@ class BaseImporter(object):
                 'name': tags.get('name'),
                 'names': language_names(tags),
                 'center': Point(coords),
-                'population': tags.get('population')
+                'population': tags.get('population'),
+                'wikidata': item_id(tags.get('wikidata')),
             })
 
     def _import_placesubarea_from_relation(self, osm_id, tags, members):
@@ -1661,7 +1672,8 @@ class BaseImporter(object):
                     'names': language_names(tags),
                     'border': border,
                     'admin_level': self._admin_level(tags),
-                    'population': tags.get('population')
+                    'population': tags.get('population'),
+                    'wikidata': item_id(tags.get('wikidata')),
                 }
                 placesubarea_defaults.update(self._seat_defaults(members))
                 center_node_id = self._get_center_node_id_from_members(members)

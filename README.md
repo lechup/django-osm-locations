@@ -204,7 +204,8 @@ Krakuszowice. Two multiplicative factors fix that:
 - **type** — a place outranks a subdivision of one, and outranks the county
   sharing its name (Poland has both a city and a county called Gdańsk).
   Override with `LOCATIONS_TYPE_BOOSTS`.
-- **size** — population where OSM provides it, area otherwise, both damped by a
+- **size** — population where OSM provides it, or Wikidata where OSM does not
+  (see [Population](#population)), area otherwise, both damped by a
   logarithm so size nudges the order rather than dictating it. A street has
   neither, so it ranks by the population of the place it is in
   (`place_population` in the index), and so does a district, people of its own
@@ -553,7 +554,8 @@ nowa-wies-krakow           place, qualified by the nearest larger place
 
 The largest of a set keeps the bare slug, so `douglas` stays `douglas` and only
 its namesakes are qualified. "Largest" means population where OSM provides it
-(it rarely does — 6 of 90 places on the Isle of Man) and area otherwise. Rows
+(it rarely does — 6 of 90 places on the Isle of Man) or its Wikidata item does,
+and area otherwise. Rows
 flagged as merged always rank last: they are duplicates the import already
 resolved, and they are not in the search index, so they never take a readable
 slug from a live row.
@@ -710,6 +712,31 @@ else: 62.6% of them are building outlines, whose node references come to 43.9
 million for Poland, and holding those is enough to get a desktop session
 killed. The pass re-reads the extract once the country border is known, so
 each address is filtered as it arrives and nothing is kept.
+
+## Population
+
+Where neither the border nor its point has a population, the place takes its
+Wikidata item's. OSM's own figure is never replaced. A third of Belgium's
+municipalities have no population in OSM, and so do 234 of Britain's 564 towns
+of 20,000 and 174 of Germany's 671. Sized by area alone, Tielt (20,500 people)
+came after Tielt-Winge (11,568) when "Tielt" was typed.
+
+The item comes from the `wikidata` tag: the border's own, or its point's when
+the point is the same place. `locations_recalculate_all` asks Wikidata for the
+items of the places and districts that have no population, in its first steps,
+before any slug is given, because a slug goes to the larger of the namesakes.
+
+The figure taken is the item's preferred one, or its latest. Divisions keep
+what OSM gives them. An item named by several rows counts only for the one
+bordered place among them: the municipality, when its village carries the same
+item. Otherwise a hamlet tagged with its commune's item would take the whole
+commune's people. `population_source` says `wikidata` where a figure came from
+there.
+
+The answers are kept for a month in `wikidata-population.json` under
+`LOCATIONS_CACHE_DIR`. With no answer at all, offline or with the service down,
+the step leaves population as OSM has it. `LOCATIONS_WIKIDATA_POPULATION =
+False` turns the step off.
 
 ## Localized names
 
@@ -1067,6 +1094,7 @@ of the index.
 | `LOCATIONS_OPENSEARCH_INDEX_PREFIX` | `locations` | Prefix for every index and alias |
 | `LOCATIONS_OPENSEARCH_CLIENT_KWARGS` | `{}` | Extra client args: auth, TLS, timeouts |
 | `LOCATIONS_LAND_POLYGONS_TABLE` | none | Table the coastline lives in; needed to clip borders |
+| `LOCATIONS_WIKIDATA_POPULATION` | `True` | Ask Wikidata for the population OSM does not give; see [Population](#population) |
 
 ### Memory during import
 
@@ -1371,3 +1399,6 @@ under ODbL, and carries
 
 Coastlines come from [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de),
 which is ODbL for the same reason.
+
+Population that OSM does not give comes from [Wikidata](https://www.wikidata.org),
+which is CC0 and asks for no attribution.

@@ -54,7 +54,7 @@ class TestImport:
         (model, key, osm_id, defaults), = importer.written
         assert (model, key, osm_id) == (PlaceSubarea, 'node_osm_id', 248915416)
         assert defaults == {'name': 'Dorstfeld', 'names': {'pl': 'Dorstfeld (pl)'},
-                            'center': Point(7.41, 51.50), 'population': '15295'}
+                            'center': Point(7.41, 51.50), 'population': '15295', 'wikidata': ''}
 
     def test_outside_the_country_it_is_left(self, importer):
         importer._within_country = lambda geometry: False
