@@ -659,3 +659,49 @@ class TestThePostTownItsHousesName:
 
     def test_misspelt_as_well(self, client):
         assert self.streets(client, 'Lehigh Avenue Bufalo')[:1] == [('Lehigh Avenue', 'Lackawanna')]
+
+
+class TestAPlaceTypedWholeWinsATie:
+    """
+    Divisions rank above places so that a region's name reaches the region.
+    Where the whole name of both was typed, the place is what is searched for:
+    "Santa Fe" was Santa Fe County, which two of its translations call Santa
+    Fe, before the city of 90,000.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django_osm_locations.models import CountrySubarea
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        CountrySubarea.objects.create(name='Santa Fe County', border=MultiPolygon(square(1, 1, 3)),
+                                      area=4942.0, population=154823,
+                                      names={'hak': 'Santa Fe', 'cdo': 'Santa Fe'})
+        Place.objects.create(name='Santa Fe', border=MultiPolygon(square(2, 2)), area=134.5,
+                             population=90551)
+        CountrySubarea.objects.create(name='Kent', border=MultiPolygon(square(5, 1, 3)), area=3736.0,
+                                      population=1576000)
+        Place.objects.create(name='Kent', border=MultiPolygon(square(6, 2, 0.1)), area=0.5, population=200)
+        CountrySubarea.objects.create(name='Northern Ireland', border=MultiPolygon(square(1, 5, 3)),
+                                      area=14130.0, population=1903000)
+        Place.objects.create(name='Belfast', border=MultiPolygon(square(2, 6)), area=115.0,
+                             population=345000, countrysubarea=[['Northern Ireland', 'northern-ireland']])
+        for name in ('country-subareas', 'places'):
+            reindex(name, prefix, opensearch)
+
+    def first(self, client, q):
+        found = client.get('/api/search/', {'q': q}).json()['results']
+        return (found[0]['type'], found[0]['name']) if found else None
+
+    def test_the_city_before_the_county_named_so_in_translation(self, client):
+        assert self.first(client, 'Santa Fe') == ('places', 'Santa Fe')
+
+    def test_the_county_still_when_its_name_is_typed(self, client):
+        assert self.first(client, 'Santa Fe County') == ('country-subareas', 'Santa Fe County')
+
+    def test_a_region_before_a_hamlet_of_its_name(self, client):
+        assert self.first(client, 'Kent') == ('country-subareas', 'Kent')
+
+    def test_a_region_before_a_town_in_it(self, client):
+        assert self.first(client, 'Ireland') == ('country-subareas', 'Northern Ireland')

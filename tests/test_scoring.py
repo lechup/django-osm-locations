@@ -11,8 +11,10 @@ from django_osm_locations.api.queries import (
     DEFAULT_TYPE_BOOSTS,
     EXACT_NAME_WEIGHT,
     EXACT_RUNS_MOST,
+    DIVISION_NAMED_WEIGHT,
     apply_scoring,
     build_body,
+    division_named_functions,
     exact_name_functions,
     type_boosts,
 )
@@ -108,7 +110,7 @@ class TestAWholeNameAmongTheWordsTyped:
         """Added to the text score, no amount put the district Butel before Opština Butel."""
         functions = apply_scoring({'match_all': {}}, 'Skopje, Butel')['function_score']['functions']
         weights = [f['weight'] for f in functions if 'match' in str(f.get('filter'))]
-        assert weights == [EXACT_NAME_WEIGHT]
+        assert weights == [EXACT_NAME_WEIGHT, DIVISION_NAMED_WEIGHT]
         assert EXACT_NAME_WEIGHT > 1
 
     def test_nothing_without_a_query(self):
@@ -213,3 +215,31 @@ class TestSizeFallback:
 
     def test_sizes_still_multiply_with_the_type_boost(self):
         assert apply_scoring({'match_all': {}})['function_score']['score_mode'] == 'multiply'
+
+
+class TestADivisionTypedWhole:
+    """
+    "Santa Fe" was Santa Fe County, which two of its translations call Santa
+    Fe, before the city: divisions rank above places. A tie on the whole
+    name is the place's.
+    """
+
+    def test_the_divisions_whose_name_or_translation_is_the_query(self):
+        (function,) = division_named_functions('Santa  Fe')
+        query = function['filter']['bool']
+        assert query['filter'] == [{'term': {'type': 'country-subareas'}}]
+        assert {'match': {'name.exact': 'Santa Fe'}} in query['should']
+        assert {'match': {'names_all.exact': 'Santa Fe'}} in query['should']
+        assert query['minimum_should_match'] == 1
+
+    def test_below_a_place_and_above_a_district(self):
+        boosts = DEFAULT_TYPE_BOOSTS
+        assert boosts['place-subareas'] < boosts['country-subareas'] * DIVISION_NAMED_WEIGHT < boosts['places']
+
+    def test_nothing_without_a_query(self):
+        assert division_named_functions(None) == []
+        assert division_named_functions('  ') == []
+
+    def test_it_is_scored_with(self):
+        functions = apply_scoring({'match_all': {}}, 'Santa Fe')['function_score']['functions']
+        assert division_named_functions('Santa Fe')[0] in functions

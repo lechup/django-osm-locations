@@ -639,10 +639,8 @@ DEFAULT_TYPE_BOOSTS = {
     # Ireland before Belfast, and "yorkshire" the county before any town in
     # it.
     #
-    # The cost is the case this used to be ordered for. Poland has a city of
-    # Gdańsk and a county of Gdańsk, and someone typing "gdansk" usually means
-    # the city; under these weights the county comes first. Override with
-    # LOCATIONS_TYPE_BOOSTS to put it back.
+    # A division whose whole name was typed loses that edge over places: see
+    # DIVISION_NAMED_WEIGHT. Override with LOCATIONS_TYPE_BOOSTS.
     'country-subareas': 5.0,
     'places': 4.0,
     'place-subareas': 2.0,
@@ -700,6 +698,18 @@ NUMBER_NOT_THE_STREETS_WEIGHT = 0.5
 # on nine packs at 1, 2 and 3, the district check went 89.4, 90.6, 91.6% and
 # districts found first 87.7, 90.1, 93.0%; streets and addresses held.
 EXACT_NAME_WEIGHT = 3.0
+
+# What a division is worth when the whole query is its name or one of its
+# translations. Divisions rank above places so that a region's name reaches
+# the region -- "ireland", "yorkshire" -- where a town matches by its ancestry
+# or in part. Where the whole name of both was typed, the place is what is
+# searched for more often (the user, 2026-12-09): "Santa Fe" was Santa Fe
+# County, which two of its translations call Santa Fe, before the city, and
+# "Gdańsk" the county before the city. Halved, a division is 2.5 to a place's
+# 4, still above a district's 2: a place raised instead went above the
+# district of its name too, and "Nowa Huta" was a village, not Kraków's. A
+# region's size still tells against a hamlet's: "Kent" is the county.
+DIVISION_NAMED_WEIGHT = 0.5
 
 
 # What an address is worth when it has the postcode typed. A help and not a
@@ -832,6 +842,21 @@ def exact_name_functions(q):
     }]
 
 
+def division_named_functions(q):
+    """A scoring function for the divisions whose whole name, or a translation of it, is ``q``."""
+    whole = ' '.join((q or '').split())
+    if not whole:
+        return []
+    return [{
+        'filter': {'bool': {
+            'filter': [{'term': {'type': 'country-subareas'}}],
+            'should': [{'match': {'name.exact': whole}}, {'match': {'names_all.exact': whole}}],
+            'minimum_should_match': 1,
+        }},
+        'weight': DIVISION_NAMED_WEIGHT,
+    }]
+
+
 def apply_scoring(query, q=None, prefer=None):
     """
     Scale each hit's score by what kind of location it is, and by its size.
@@ -905,6 +930,7 @@ def apply_scoring(query, q=None, prefer=None):
         }
     })
     functions.extend(exact_name_functions(q))
+    functions.extend(division_named_functions(q))
     functions.extend(house_number_functions(q))
     functions.extend(number_not_the_streets_functions(q))
     postcodes = read_query(q).postcodes if q else []
