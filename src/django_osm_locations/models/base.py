@@ -277,6 +277,14 @@ class LocationBorderBase(LocationBase):
 
 
 class LocationOSMBorderBase(LocationBorderBase, LocationOSMBase):
+    #: The Wikidata item OSM ties it to, ``Q651811``: the border's own, or its
+    #: point's when the point is the same place. Kept for what OSM leaves out
+    #: -- see utils.wikidata.
+    wikidata = models.CharField(max_length=32, blank=True, default='')
+    #: Where ``population`` came from when not from OSM: ``wikidata``, or
+    #: empty for OSM's own figure (or none at all).
+    population_source = models.CharField(max_length=16, blank=True, default='')
+
     class Meta:
         abstract = True
 

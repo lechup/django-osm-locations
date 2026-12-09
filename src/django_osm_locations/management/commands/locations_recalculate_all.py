@@ -10,6 +10,7 @@ from .locations_recalculate_slugs import Command as RecalculateSlugs
 from .locations_recalculate_denormalized_fields import Command as RecalculateDenormalizedFields
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
 from ...utils.recalc_scope import RecalcScope
+from ...utils import wikidata
 
 
 class Command(BaseCommand):
@@ -165,6 +166,13 @@ class Command(BaseCommand):
         with self.timed('areas and lengths') as run:
             if run:
                 call_command('locations_recalculate_areas_and_lengths')
+
+        # Before any slug: of namesakes the larger keeps the bare slug, and
+        # larger is said by population, which OSM leaves out for a third of
+        # Belgium's municipalities.
+        with self.timed('population from Wikidata') as run:
+            if run:
+                wikidata.fill_population(report=self.stdout.write)
 
         with self.timed('cleaning denorm fields') as run:
             if run:

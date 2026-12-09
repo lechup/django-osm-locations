@@ -52,3 +52,5 @@ LOCATIONS_OPENSEARCH_HOSTS = [
 LOCATIONS_OPENSEARCH_INDEX_PREFIX = os.environ.get(
     'LOCATIONS_TEST_INDEX_PREFIX', 'test-locations'
 )
+# no test asks Wikidata: the ones about it answer for it (test_wikidata_population)
+LOCATIONS_WIKIDATA_POPULATION = False
