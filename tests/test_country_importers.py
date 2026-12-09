@@ -602,7 +602,6 @@ class TestCitiesAtDivisionLevels:
         (CzechiaImporter, admin('4', name='Praha', place='city')),
         (RomaniaImporter, admin('4', name='București', place='city')),
         (UkraineImporter, admin('4', name='Київ', place='city')),
-        (AzerbaijanImporter, admin('6', name='Bakı', place='city')),
         (AustriaImporter, admin('4', name='Wien', **{'ref:at:gkz': '90001'})),
         (AustriaImporter, admin('6', name='Graz', **{'ref:at:gkz': '60101'})),
         (UkraineImporter, admin('4', name='Севастополь', disputed_by='RU',
@@ -618,6 +617,8 @@ class TestCitiesAtDivisionLevels:
         (UkraineImporter, admin('4', name='Київська область')),
         (AustriaImporter, admin('4', name='Niederösterreich', **{'ref:at:gkz': '3'})),
         (AustriaImporter, admin('6', name='Bezirk Voitsberg', **{'ref:at:gkz': '616'})),
+        # its boundary is the centre alone, and Baku's rayons lie beside it
+        (AzerbaijanImporter, admin('6', name='Bakı', place='city')),
     ])
     def test_a_region_stays_a_division(self, importer, tags):
         assert importer._is_relation_countrysubarea(1, tags, [])

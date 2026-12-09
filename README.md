@@ -959,6 +959,9 @@ A city mapped as a region is a place, not a division, wherever a country names
 the level in `city_division_levels`: Praha, București and Kyiv at 4 by their
 `place=city`, Wien at 4 and Austria's Statutarstädte at 6 by a Gemeinde's
 five-digit `ref:at:gkz`. Without it a capital's streets were in no place.
+Not Bakı: its boundary is the centre alone, most of Baku's rayons lie beside
+it, and as a place it took every house of the centre out of its rayon. It is
+a division beside them, and the streets take both.
 
 A place takes its regions by its centre, and a region smaller than the place
 is not one of them. Praha's centre lies in obvod Praha 1, a ninetieth of its
