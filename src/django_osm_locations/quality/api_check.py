@@ -22,7 +22,7 @@ from django.test import RequestFactory
 from django.urls import resolve
 
 from ..search.client import get_client, get_index_prefix
-from .samples import Samples
+from .samples import Samples, addressed_to
 
 SEED = 20261031
 CITIES, PER_CITY = 10, 5
@@ -308,9 +308,10 @@ def run(iso, out_path, samples_path=None, strict_city=True):
             # a city's street is often several ways, each its own document: any of
             # them, by name and inside the city, is the street asked for
             the_street = lambda h, s=s: (h['type'] == 'streets' and h['name'] == s['name']
-                                         and (any(e['level'] == 'place' and e['slug'] == slug
-                                                  for e in h.get('ancestry') or [])
-                                              if STRICT_CITY else slug in h['ancestry_slugs']))
+                                         and (addressed_to(h, c)
+                                              or (any(e['level'] == 'place' and e['slug'] == slug
+                                                      for e in h.get('ancestry') or [])
+                                                  if STRICT_CITY else slug in h['ancestry_slugs'])))
             search_rank('streets', 'street city', '{} {}'.format(s['name'], c), the_street)
             search_rank('streets', 'no diacritics', plain('{} {}'.format(s['name'], c)), the_street)
             status, data, ms = call('/api/streets/{}/'.format(s['slug']))
@@ -366,9 +367,10 @@ def run(iso, out_path, samples_path=None, strict_city=True):
         for s in sample('streets', within + [{'regexp': {'name.keyword': '.*[0-9].*'}}], 3,
                         ['name', 'slug'], salt):
             the_street = lambda h, s=s: (h['type'] == 'streets' and h['name'] == s['name']
-                                         and (any(e['level'] == 'place' and e['slug'] == slug
-                                                  for e in h.get('ancestry') or [])
-                                              if STRICT_CITY else slug in h['ancestry_slugs']))
+                                         and (addressed_to(h, c)
+                                              or (any(e['level'] == 'place' and e['slug'] == slug
+                                                      for e in h.get('ancestry') or [])
+                                                  if STRICT_CITY else slug in h['ancestry_slugs'])))
             hits, data, ms = results(q='{} {}'.format(s['name'], c))
             found = find(hits, the_street)
             # the street, or the district called the same above it ("Osiedle 1 Maja")

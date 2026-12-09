@@ -17,7 +17,7 @@ from django.test import RequestFactory
 
 from ..api.views import SearchView
 from ..search.client import get_client, get_index_prefix
-from .samples import Samples
+from .samples import Samples, addressed_to
 
 SEED = 20261018
 CITIES, PER_CITY, PAGE = 10, 3, 20
@@ -95,19 +95,21 @@ def run(iso, out_path, samples_path=None, strict_city=True):
             'random_score': {'seed': SEED, 'field': '_seq_no'}, 'boost_mode': 'replace'}}}
         return samples(index, lambda: [h['_source'] for h in search(index, body)])
 
-    def rank(q, expected_type, expected_slug=None, expected_name=None, city=None):
+    def rank(q, expected_type, expected_slug=None, expected_name=None, city=None, city_name=None):
         request = factory.get('/api/search/', {'q': q, 'page_size': PAGE})
         response = view(request)
         results = response.data.get('results', []) if response.status_code == 200 else []
         for i, hit in enumerate(results, 1):
             if hit.get('type') != expected_type:
                 continue
-            # the same slug can be another town's: "szeroka-24" is in many
-            if city and city not in (hit.get('ancestry_slugs') or []):
-                continue
-            if city and STRICT_CITY and not any(e['level'] == 'place' and e['slug'] == city
-                                                for e in hit.get('ancestry') or []):
-                continue
+            # the same slug can be another town's: "szeroka-24" is in many; one
+            # addressed to the city by its post town is the one asked for
+            if city and not addressed_to(hit, city_name):
+                if city not in (hit.get('ancestry_slugs') or []):
+                    continue
+                if STRICT_CITY and not any(e['level'] == 'place' and e['slug'] == city
+                                           for e in hit.get('ancestry') or []):
+                    continue
             if expected_slug and hit.get('slug') == expected_slug:
                 return i, results[0]
             if expected_name and hit.get('name') == expected_name:
@@ -129,7 +131,7 @@ def run(iso, out_path, samples_path=None, strict_city=True):
                 continue
             # a city's street is often several ways, each its own document: any of
             # them, by name and inside the city, is the street asked for
-            found, top = rank(q, expected_type, expected_slug=slug, city=city_slug,
+            found, top = rank(q, expected_type, expected_slug=slug, city=city_slug, city_name=city,
                               expected_name=label if by_name else None)
             record(kind, city, q, label, found, top)
 
