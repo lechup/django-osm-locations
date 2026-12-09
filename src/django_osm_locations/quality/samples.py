@@ -18,6 +18,18 @@ path, each run draws its own.
 import json
 import os
 
+from ..utils.same_place import fold
+
+
+def addressed_to(hit, city):
+    """
+    Whether a hit names ``city`` as its post town (``postal_names``, #42) though
+    it is not in it. A sample drawn from a pack built before #29 was a street of
+    the post town; built since, it is in its own place, Berkeley Township, and
+    found first by "Blyth Court Toms River", which is what was asked.
+    """
+    return bool(city) and fold(city) in {fold(name) for name in hit.get('postal_names') or []}
+
 GONE = 'gone:'
 OSM_IDS = ('node_id', 'way_id', 'relation_id')
 

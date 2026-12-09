@@ -83,3 +83,33 @@ class TestDrawnThenAskedAgain:
         samples = Samples(FakeIndex(OLD))
         assert samples('streets', lambda: ['drawn']) == ['drawn']
         samples.save()
+
+
+class TestAddressedToTheCity:
+    """
+    "Blyth Court Toms River": since #29 the court is in Berkeley Township, and
+    since #42 found first by its post town. The checks count it as the street
+    asked for; the old pack's sample had it in Toms River.
+    """
+
+    def test_a_street_its_houses_address_to_the_city(self):
+        from django_osm_locations.quality.samples import addressed_to
+
+        assert addressed_to({'postal_names': ['Toms River']}, 'Toms River')
+
+    def test_compared_as_typed(self):
+        from django_osm_locations.quality.samples import addressed_to
+
+        assert addressed_to({'postal_names': ['Bialystok']}, 'Białystok')
+
+    def test_not_another_town(self):
+        from django_osm_locations.quality.samples import addressed_to
+
+        assert not addressed_to({'postal_names': ['Lakewood']}, 'Toms River')
+
+    def test_nothing_named_or_no_city(self):
+        from django_osm_locations.quality.samples import addressed_to
+
+        assert not addressed_to({}, 'Toms River')
+        assert not addressed_to({'postal_names': None}, 'Toms River')
+        assert not addressed_to({'postal_names': ['Toms River']}, None)
