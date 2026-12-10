@@ -715,6 +715,14 @@ each address is filtered as it arrives and nothing is kept.
 
 ## Population
 
+A town mapped twice, as a border and as a point of the same name inside it, is
+one place: the import keeps the border and merges the point into it. Where only
+the point has a population or a Wikidata item, the border takes them in the
+first steps of `locations_recalculate_all`. It takes the largest figure its
+merged points give, and their item when they name only one. Mullingar's border
+has no population and its point has 22,667. Without this, the town ranked
+among its namesakes by area alone.
+
 Where neither the border nor its point has a population, the place takes its
 Wikidata item's. OSM's own figure is never replaced. A third of Belgium's
 municipalities have no population in OSM, and so do 234 of Britain's 564 towns

@@ -10,7 +10,7 @@ from .locations_recalculate_slugs import Command as RecalculateSlugs
 from .locations_recalculate_denormalized_fields import Command as RecalculateDenormalizedFields
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
 from ...utils.recalc_scope import RecalcScope
-from ...utils import wikidata
+from ...utils import merged_points, wikidata
 
 
 class Command(BaseCommand):
@@ -169,7 +169,13 @@ class Command(BaseCommand):
 
         # Before any slug: of namesakes the larger keeps the bare slug, and
         # larger is said by population, which OSM leaves out for a third of
-        # Belgium's municipalities.
+        # Belgium's municipalities -- and which the import drops when it is
+        # the town's point that gives it and its border that is kept.
+        with self.timed('population from merged points') as run:
+            if run:
+                merged_points.fill_from_merged_points(report=self.stdout.write)
+
+        # After them: a border may have just taken its point's item.
         with self.timed('population from Wikidata') as run:
             if run:
                 wikidata.fill_population(report=self.stdout.write)
