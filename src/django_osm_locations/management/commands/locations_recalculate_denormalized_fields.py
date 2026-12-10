@@ -3,6 +3,7 @@ from datetime import datetime
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction, connection
+from django.db.models import F
 from django.utils.text import slugify
 from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
@@ -205,7 +206,7 @@ class Command(BaseCommand):
         Aggregating first rewrites each row once per level instead of once per
         matching ancestor. The order is what the slug pass depends on: it reads
         the first pair, and the ancestors were iterated largest-first, so the
-        aggregate is ordered by area descending to keep that.
+        aggregate is ordered as ``ancestor_order`` orders them.
 
         ``array_agg`` of a two-element array builds the same N x 2 shape the
         column already holds, so ``array_cat`` appends it as further rows.
@@ -216,7 +217,7 @@ class Command(BaseCommand):
             FROM (
                 SELECT d2.id,
                        array_agg(ARRAY[anc.name, anc.slug]::varchar[]
-                                 ORDER BY anc.area DESC NULLS LAST, anc.id) AS pairs
+                                 ORDER BY anc.area DESC NULLS LAST{level}, anc.id) AS pairs
                 FROM "locations_{model_name}" d2
                 JOIN "{ancestor_table}" anc
                   ON anc.border IS NOT NULL
@@ -236,6 +237,10 @@ class Command(BaseCommand):
                            '\n                 AND anc.id <> d2.id'
                            '\n                 AND coalesce(d2.area, 0) < coalesce(anc.area, 0)'),
             'region': cls.sql_for_no_smaller_region(model_name, ancestor_table, 'd2.area', 'anc.area'),
+            # of one size, the higher level first, as ancestor_order has it;
+            # a country has no level
+            'level': ('' if ancestor_table == 'locations_country'
+                      else ', anc.admin_level ASC NULLS LAST'),
         })
 
     @classmethod
@@ -283,6 +288,26 @@ class Command(BaseCommand):
             with connection.cursor() as cursor:
                 cursor.execute(sql)
 
+    @staticmethod
+    def ancestor_order(model_class):
+        """
+        The order ancestors are pushed down in: the largest first, since the
+        slug pass qualifies by the first pair; of one size, the higher level,
+        then the id.
+
+        Two divisions can share one border. Ireland maps six counties twice,
+        the county at level 6 and its council's area at 7, and Limerick and
+        Galway cities at 7 and 8. By area alone they came in whatever order
+        Postgres returned them, so two recalculations of one import gave 414
+        townlands their slugs the other way round: the two Carrowreaghs of
+        County Roscommon traded carrowreagh-county-roscommon and
+        carrowreagh-county-roscommon-eire-ireland.
+        """
+        order = [F('area').desc(nulls_last=True)]
+        if any(field.name == 'admin_level' for field in model_class._meta.get_fields()):
+            order.append(F('admin_level').asc(nulls_last=True))
+        return order + ['id']
+
     @classmethod
     def update_denorm_fields_for_model_class(cls, model_class_to_update, one_pass=False,
                                              report=None):
@@ -306,7 +331,7 @@ class Command(BaseCommand):
         if hasattr(model_class_to_update.objects, 'not_merged'):
             ancestors = ancestors.filter(is_merged=False)
         ancestors = RecalcScope.filter(ancestors)
-        objects = ancestors.only('name', 'slug').iterator()
+        objects = ancestors.only('name', 'slug').order_by(*cls.ancestor_order(model_class_to_update)).iterator()
         objects_count = ancestors.count()
         if report:
             report('{} - pushing down from {} ancestors, one statement each'.format(
