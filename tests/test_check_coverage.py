@@ -140,6 +140,9 @@ class TestOutside:
     def test_bosnia_names_brcko_district(self):
         assert get_importer('bosnia-herzegovina').coverage_outside == (2528143,)
 
+    def test_georgia_names_tbilisi(self):
+        assert get_importer('georgia').coverage_outside == (1996871,)
+
 
 OSM_LAKE = """<?xml version='1.0' encoding='UTF-8'?>
 <osm version="0.6">
@@ -205,4 +208,18 @@ class TestTiers:
         assert get_importer('azerbaijan').coverage_tiers() == {
             'regions': (('countrysubarea', (4, 6, 7, 8)),),
             'municipalities': (('countrysubarea', (6, 7, 8)),),
+        }
+
+    def test_georgia_s_regions_at_3_and_4_its_municipalities_at_6(self):
+        """South Ossetia is under no region at 4; the towns at 8 covered 4.39% of ge-2026-12-10."""
+        assert get_importer('georgia').coverage_tiers() == {
+            'regions': (('countrysubarea', (3, 4)),),
+            'municipalities': (('countrysubarea', (6,)),),
+        }
+
+    def test_armenia_s_municipalities_are_its_communities(self):
+        """The settlements at 6 to 8 covered 6.70% of am-2026-12-10."""
+        assert get_importer('armenia').coverage_tiers() == {
+            'regions': (('countrysubarea', (4,)),),
+            'municipalities': (('countrysubarea', (5,)),),
         }

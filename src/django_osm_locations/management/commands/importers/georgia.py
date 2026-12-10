@@ -19,6 +19,14 @@ class GeorgiaImporter(AdminLevelImporter):
     country_name = 'საქართველო'
     country_slug = 'sakartvelo'
     iso2, iso3, un = 'GE', 'GEO', 268
+    # Abkhazia and South Ossetia at 3, the rest at 4: South Ossetia is under
+    # no region at 4, and level 3 alone covered 18.09% of ge-2026-12-10
+    coverage_regions = (('countrysubarea', (3, 4)),)
+    # the municipalities, as divisions; the towns at 8 covered 4.39%
+    coverage_municipalities = (('countrysubarea', (6,)),)
+    # Tbilisi, a region at 4 and a municipality of its own: no municipality
+    # is mapped under it, and its 504.7 km2 held the municipalities at 99.27%
+    coverage_outside = (1996871,)
 
     countrysubarea_levels = ('3', '4', '6')
     place_levels = ('8',)
