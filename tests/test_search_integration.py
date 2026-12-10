@@ -705,3 +705,58 @@ class TestAPlaceTypedWholeWinsATie:
 
     def test_a_region_before_a_town_in_it(self, client):
         assert self.first(client, 'Ireland') == ('country-subareas', 'Northern Ireland')
+
+
+class TestTheWordForAStreet:
+    """
+    Zadar has an Ulica Stjepana Radića and Sukošan next to it a Stjepana
+    Radića. "ulica" was skipped from the query, so Sukošan's was the whole
+    name typed, and Zadar's, named with the word, was not.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        county = [['Zadarska županija', 'zadarska-zupanija']]
+        for town, people, street, at in [('Zadar', 67309, 'Ulica Stjepana Radića', 1),
+                                         ('Sukošan', 2808, 'Stjepana Radića', 3)]:
+            place = Place.objects.create(name=town, border=MultiPolygon(square(at, at)), area=4.0,
+                                         population=people, countrysubarea=county)
+            Street.objects.create(
+                name=street,
+                lines=MultiLineString(LineString((at + 0.1, at + 0.1), (at + 0.2, at + 0.2))),
+                place=[[town, place.slug]], countrysubarea=county,
+            )
+        for name in ('places', 'streets'):
+            reindex(name, prefix, opensearch)
+
+    def found(self, client, q, **headers):
+        response = client.get('/api/search/', {'q': q, 'type': 'streets', **headers.pop('params', {})},
+                              **headers)
+        return [hit['path'][-2] for hit in response.json()['results']]
+
+    def test_the_street_of_the_town_typed(self, client):
+        assert self.found(client, 'Ulica Stjepana Radića, Zadar')[0] == 'Zadar'
+
+    def test_asked_in_croatian(self, client):
+        found = self.found(client, 'Ulica Stjepana Radića, Zadar', HTTP_ACCEPT_LANGUAGE='hr-HR,hr;q=0.9')
+        assert found == ['Zadar', 'Sukošan']
+
+    def test_asked_in_a_language_without_the_word(self, client):
+        """Not skipped, the word is required, and only Zadar's has it."""
+        found = self.found(client, 'Ulica Stjepana Radića, Zadar', HTTP_ACCEPT_LANGUAGE='en-GB,en;q=0.9')
+        assert found == ['Zadar']
+
+    def test_lang_before_the_header(self, client):
+        found = self.found(client, 'Ulica Stjepana Radića, Zadar', params={'lang': 'en'},
+                           HTTP_ACCEPT_LANGUAGE='hr')
+        assert found == ['Zadar']
+
+    def test_written_short_it_is_skipped_in_any_language(self, client):
+        found = self.found(client, 'ul. Stjepana Radića', HTTP_ACCEPT_LANGUAGE='en')
+        assert sorted(found) == ['Sukošan', 'Zadar']
+
+    def test_the_answer_varies_by_the_header(self, client):
+        response = client.get('/api/search/', {'q': 'Stjepana Radića'})
+        assert 'Accept-Language' in response['Vary']

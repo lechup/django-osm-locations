@@ -5,6 +5,7 @@ PostGIS remains the source of truth, but nothing here queries it: the index
 carries the geometry as well as the searchable fields, so a request is one
 OpenSearch round trip.
 """
+from django.utils.cache import patch_vary_headers
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -17,6 +18,7 @@ from .queries import (
     QueryError, build_body, exclude_types, found_as_typed, fuzzy_words, parse_fields, parse_types,
     parse_within, read_query, without_addresses_too_early,
 )
+from .street_words import asked_languages
 
 
 def add_path(hit):
@@ -137,19 +139,31 @@ class SearchView(APIView):
     * ``geometry=true`` -- include the full geometry in each result
     * ``lang`` -- return names in this language where OSM has one, e.g.
       ``lang=pl`` for Niemcy rather than Deutschland. Ancestry is translated
-      too, and anything untranslated keeps the name OSM stored.
+      too, and anything untranslated keeps the name OSM stored. The language
+      also chooses the word for a street that ``q`` may carry and a name may
+      not -- "ulica" in Polish and Croatian -- which is skipped; without
+      ``lang`` the languages of the Accept-Language header choose it, and
+      without either the words of every language are skipped. "ul." is
+      skipped in any language. See ``street_words.SKIPPED_BY_LANGUAGE``.
     * ``page``, ``page_size``
     """
 
     location_types = None
 
     def get(self, request):
+        response = self.answer(request)
+        # the street words skipped depend on the languages of the request
+        patch_vary_headers(response, ['Accept-Language'])
+        return response
+
+    def answer(self, request):
         params = request.query_params
+        languages = asked_languages(params.get('lang'), request.META.get('HTTP_ACCEPT_LANGUAGE'))
         try:
             names = exclude_types(self.location_types or parse_types(params.get('type')),
                                   params.get('exclude_type'))
             names = without_addresses_too_early(names, params.get('q'))
-            body, page, page_size = build_body(params, names)
+            body, page, page_size = build_body(params, names, languages=languages)
         except QueryError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -174,10 +188,10 @@ class SearchView(APIView):
             **search_kwargs
         )
         relaxed = False
-        if params.get('q') and not total_of(result) and read_query(params['q']).relaxed:
+        if params.get('q') and not total_of(result) and read_query(params['q'], languages).relaxed:
             # nothing has Osiedle, Aleja or Plac with the rest: without it
             relaxed = True
-            body, page, page_size = build_body(params, names, relaxed=True)
+            body, page, page_size = build_body(params, names, relaxed=True, languages=languages)
             result = client.search(
                 index=','.join(aliases),
                 body=body,
@@ -185,11 +199,11 @@ class SearchView(APIView):
                 **search_kwargs
             )
         result = self.with_typos(client, result, params, names, aliases, page, page_size,
-                                 search_kwargs, relaxed)
+                                 search_kwargs, relaxed, languages)
         if params.get('q') and not result.get('hits', {}).get('hits') and page == 1:
             # nothing has every word: a typo, or a word the data does not
             # know -- answer with what has any of them, as before
-            body, page, page_size = build_body(params, names, strict=False)
+            body, page, page_size = build_body(params, names, strict=False, languages=languages)
             result = client.search(
                 index=','.join(aliases),
                 body=body,
@@ -217,7 +231,7 @@ class SearchView(APIView):
 
     @staticmethod
     def with_typos(client, result, params, names, aliases, page, page_size, search_kwargs,
-                   relaxed=False):
+                   relaxed=False, languages=None):
         """
         ``result``, or the answer of the typo stage where that has more.
 
@@ -226,19 +240,19 @@ class SearchView(APIView):
         no typo, and is not searched twice.
         """
         q = params.get('q')
-        if not q or total_of(result) > FEW_HITS or names == ['addresses'] or not fuzzy_words(q):
+        if not q or total_of(result) > FEW_HITS or names == ['addresses'] or not fuzzy_words(q, languages):
             return result
         first = result
         if page > 1 and total_of(result):
             # the same decision on every page: by the first hit of the first
             body, _, _ = build_body(dict(params.items(), page=1, page_size=1), names,
-                                    relaxed=relaxed)
+                                    relaxed=relaxed, languages=languages)
             first = client.search(index=','.join(aliases), body=body,
                                   ignore_unavailable=True, **search_kwargs)
         top = first.get('hits', {}).get('hits') or []
-        if top and found_as_typed(q, top[0].get('_source') or {}):
+        if top and found_as_typed(q, top[0].get('_source') or {}, languages):
             return result
-        body, _, _ = build_body(params, names, fuzzy=True, relaxed=True)
+        body, _, _ = build_body(params, names, fuzzy=True, relaxed=True, languages=languages)
         found = client.search(index=','.join(aliases), body=body,
                               ignore_unavailable=True, **search_kwargs)
         return found if total_of(found) > total_of(result) else result

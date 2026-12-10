@@ -10,7 +10,7 @@ from django.conf import settings
 
 from ..search.indexes import INDEXES
 from ..utils.twins import TWIN_OF
-from .street_words import fold, read_street_words
+from .street_words import fold, read_street_words, skipped_street_words
 
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 20
@@ -273,7 +273,8 @@ HOUSE_NUMBER_LEADING_DIGITS = re.compile(r'\d+')
 # answered with the city.
 #
 # "ul." is never part of a name: OSM has Floriańska, not ul. Floriańska.
-STREET_WORD = re.compile(r'(?<!\w)(?:ul\.|ulica(?!\w)|ul(?=\s))\s*', re.IGNORECASE)
+# "ulica" is, in Croatia, so which words are skipped depends on the languages
+# a query is asked in: see street_words.SKIPPED_BY_LANGUAGE.
 # The words of a street's kind that are abbreviated -- al., os., pl., and
 # Str., Rd, Ave, bd, v.le in other languages -- are read by
 # street_words.read_street_words: written out for scoring, and not required
@@ -332,8 +333,13 @@ def five_digit_postcodes(text):
     return five if len(five) < len(numbers) else five[-1:]
 
 
-def read_query(q):
-    """Split ``q`` into what has to be found, what ranks, and what is not a word of any name."""
+def read_query(q, languages=None):
+    """
+    Split ``q`` into what has to be found, what ranks, and what is not a word of any name.
+
+    ``languages``, as ``street_words.asked_languages`` gives them, choose the
+    street words skipped; None skips those of every language.
+    """
     text = q or ''
     postcodes = POSTCODE.findall(text)
     text = POSTCODE.sub(' ', text)
@@ -341,7 +347,7 @@ def read_query(q):
         postcodes.append(match.group())
         text = text[:match.start()] + ' ' + text[match.end():]
     text = FLAT.sub(r'\1', text)
-    text = STREET_WORD.sub(' ', text)
+    text = skipped_street_words(languages).sub(' ', text)
     kept, relaxed, variants, typed = read_street_words(text)
     variants = [_squash(variant) for variant in variants]
     scored = variants[0]
@@ -441,9 +447,9 @@ FUZZY_PREFIX_LENGTH = 1
 FUZZY_BOOST = 0.5
 
 
-def fuzzy_words(q):
+def fuzzy_words(q, languages=None):
     """The words of ``q`` the typo stage looks for: all but the house numbers."""
-    reading = read_query(q)
+    reading = read_query(q, languages)
     return [word for word in _words(reading.relaxed or reading.required)
             if not HOUSE_NUMBER.fullmatch(word)]
 
@@ -467,7 +473,7 @@ def fuzzy_clause(word):
     ]}}
 
 
-def found_as_typed(q, source):
+def found_as_typed(q, source, languages=None):
     """
     Whether ``source``, a hit, has the words of ``q`` whole, so none is a typo.
 
@@ -475,7 +481,7 @@ def found_as_typed(q, source):
     single word may not: "Szczecn" is the start of Szczecno, and that is how
     a misspelt Szczecin found a village.
     """
-    words = [fold(word) for word in fuzzy_words(q)]
+    words = [fold(word) for word in fuzzy_words(q, languages)]
     if not words:
         return True
     texts = [source.get('name')] + [entry.get('name') for entry in source.get('ancestry') or []]
@@ -505,7 +511,7 @@ def strict_clause(reading):
 
 
 def build_query(q=None, within=None, bbox=None, near=None, radius=None,
-                admin_level=None, strict=True, fuzzy=False, relaxed=False):
+                admin_level=None, strict=True, fuzzy=False, relaxed=False, languages=None):
     """
     Assemble the bool query.
 
@@ -536,9 +542,12 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
     street Hambrüggeweg. Not for addresses: a misspelt street is found as a
     street, and its houses would be a hundred more of the same. See
     ``SearchView``.
+
+    ``languages``: those the query is asked in, which choose the street words
+    it skips (see ``read_query``).
     """
     must, should, filters = [], [], []
-    reading = read_query(q) if q else None
+    reading = read_query(q, languages) if q else None
     if reading and relaxed and reading.relaxed:
         # Osiedle, Aleja and Plac, however typed, are no longer required:
         # nothing had them, and the name is as often written without
@@ -581,10 +590,10 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
             }
         })
 
-    if q and fuzzy and fuzzy_words(q):
+    if q and fuzzy and fuzzy_words(q, languages):
         as_typed = {'bool': {'must': must, 'should': should}}
         misspelt = {'bool': {
-            'must': [fuzzy_clause(word) for word in fuzzy_words(q)],
+            'must': [fuzzy_clause(word) for word in fuzzy_words(q, languages)],
             'must_not': [{'term': {'type': 'addresses'}}],
             'boost': FUZZY_BOOST,
         }}
@@ -813,7 +822,7 @@ def number_not_the_streets_functions(q):
     }]
 
 
-def exact_name_functions(q):
+def exact_name_functions(q, languages=None):
     """
     A scoring function for the locations whose whole name was typed, among other words.
 
@@ -824,12 +833,23 @@ def exact_name_functions(q):
     Sendling. Each run of words typed is tried as a whole name -- but the
     whole query, which name.exact weighs already: typed whole, "Vila" is as
     likely the start of Vila Nova de Gaia as the village called Vila.
+
+    A street word the query skips is tried both ways, since a name may carry
+    it: "Ulica Stjepana Radića 16, Zadar" is tried as Stjepana Radića 16, a
+    house in Sukošan, and as Ulica Stjepana Radića 16, the one in Zadar. Only
+    the whole query read without the word is left to name.exact, which is
+    matched against that.
     """
-    runs = {}
-    for variant in (read_query(q).variants if q else ()):
+    if not q:
+        return []
+    runs, whole = {}, set()
+    skipped = read_query(q, languages).variants
+    for variant in skipped:
+        whole.update({' '.join(_words(variant)), ' '.join(variant.split())})
+    as_typed = read_query(q, ()).variants
+    for variant in skipped + tuple(v for v in as_typed if v not in skipped):
         # "Berliner Str. Potsdam" is tried as Berliner Straße, and "Pariser
         # Pl." as Pariser plac, Platz and Place
-        whole = {' '.join(_words(variant)), ' '.join(variant.split())}
         runs.update((run, None) for run in word_runs(variant) if run not in whole)
     if not runs:
         return []
@@ -857,7 +877,7 @@ def division_named_functions(q):
     }]
 
 
-def apply_scoring(query, q=None, prefer=None):
+def apply_scoring(query, q=None, prefer=None, languages=None):
     """
     Scale each hit's score by what kind of location it is, and by its size.
 
@@ -929,7 +949,7 @@ def apply_scoring(query, q=None, prefer=None):
             'missing': 0,
         }
     })
-    functions.extend(exact_name_functions(q))
+    functions.extend(exact_name_functions(q, languages))
     functions.extend(division_named_functions(q))
     functions.extend(house_number_functions(q))
     functions.extend(number_not_the_streets_functions(q))
@@ -1014,13 +1034,15 @@ def search_timeout():
     return getattr(settings, 'LOCATIONS_SEARCH_TIMEOUT', DEFAULT_SEARCH_TIMEOUT)
 
 
-def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False):
+def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, languages=None):
     """
     Turn a request's query parameters into a full search body.
 
     ``types`` is the resolved list the view is searching, passed in rather
     than re-parsed from ``?type=`` because a view pinned to one type -- the
-    ``/api/addresses/`` endpoint -- carries no such parameter.
+    ``/api/addresses/`` endpoint -- carries no such parameter. ``languages``
+    are those the query is asked in, from the request: see
+    ``street_words.asked_languages``.
     """
     q = params.get('q') or None
     page, page_size = parse_page(params.get('page'), params.get('page_size'))
@@ -1036,6 +1058,7 @@ def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False):
         strict=strict,
         fuzzy=fuzzy,
         relaxed=relaxed,
+        languages=languages,
     )
     if q and (types is None or 'place-subareas' in types):
         # a place drawn as a point inside the district of its name is that
@@ -1044,7 +1067,7 @@ def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False):
     if q:
         # only meaningful when something is being scored; without a query the
         # results are sorted by size anyway
-        query = apply_scoring(query, q, params.get('prefer'))
+        query = apply_scoring(query, q, params.get('prefer'), languages)
     else:
         # read all the same, so that a mistake in it is reported
         prefer_function(params.get('prefer'))
