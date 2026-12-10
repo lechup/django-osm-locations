@@ -1,4 +1,4 @@
-__version__ = '0.4.13'
+__version__ = '0.4.14'
 
 #: The oldest version of this package that can load a pack this one makes.
 #: Every pack carries it, and the loader refuses a pack that asks for a newer
