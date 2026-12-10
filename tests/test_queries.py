@@ -86,6 +86,69 @@ class TestWhatIsTyped:
     def test_only_as_a_word_of_its_own(self, q):
         assert read_query(q).required == q
 
+
+class TestTheWordForAStreetByLanguage:
+    """
+    "ulica" is skipped in the languages that write it before a name; Croatian
+    names may carry it, so a whole name is tried with it and without.
+    """
+
+    @pytest.mark.parametrize('languages,required', [
+        (None, 'Stjepana Radića 16, Zadar'),
+        (('hr',), 'Stjepana Radića 16, Zadar'),
+        (('pl',), 'Stjepana Radića 16, Zadar'),
+        (('en', 'sl'), 'Stjepana Radića 16, Zadar'),
+        (('en',), 'Ulica Stjepana Radića 16, Zadar'),
+        ((), 'Ulica Stjepana Radića 16, Zadar'),
+    ])
+    def test_skipped_in_the_languages_that_write_it(self, languages, required):
+        assert read_query('Ulica Stjepana Radića 16, Zadar', languages).required == required
+
+    @pytest.mark.parametrize('q', ['ul. Floriańska 14', 'ul.Floriańska 14', 'ul Floriańska 14'])
+    def test_written_short_in_any_language(self, q):
+        assert read_query(q, ('en',)).required == 'Floriańska 14'
+
+    def test_a_whole_name_is_tried_with_it_and_without(self):
+        from django_osm_locations.api.queries import exact_name_functions
+
+        tried = {list(clause['match'].values())[0] for clause in
+                 exact_name_functions('Ulica Stjepana Radića 16, Zadar')[0]['filter']['bool']['should']}
+        # Zadar's house is named with it, Sukošan's without
+        assert {'Ulica Stjepana Radića 16', 'Stjepana Radića 16'} <= tried
+
+    def test_the_whole_query_without_it_is_left_to_the_name(self):
+        """name.exact is matched against the query read, which has lost the word."""
+        from django_osm_locations.api.queries import exact_name_functions
+
+        tried = {list(clause['match'].values())[0] for clause in
+                 exact_name_functions('Ulica Stjepana Radića 16')[0]['filter']['bool']['should']}
+        assert 'Ulica Stjepana Radića 16' in tried
+        assert 'Stjepana Radića 16' not in tried
+
+    def test_not_skipped_it_is_tried_as_typed(self):
+        from django_osm_locations.api.queries import exact_name_functions
+
+        tried = {list(clause['match'].values())[0] for clause in
+                 exact_name_functions('Ulica Stjepana Radića 16, Zadar', ('en',))[0]['filter']['bool']['should']}
+        assert 'Ulica Stjepana Radića 16' in tried
+
+    @pytest.mark.parametrize('lang,header,languages', [
+        ('hr', 'en-GB,en;q=0.9', ('hr',)),
+        ('pt-BR', None, ('pt',)),
+        ('zh_Hant', None, ('zh',)),
+        (None, 'hr-HR,hr;q=0.9,en-US;q=0.8,en;q=0.7', ('hr', 'en')),
+        ('', 'pl', ('pl',)),
+        (None, 'de;q=0, sl ; q=0.5, *;q=0.1', ('sl',)),
+        (None, 'en;q=abc,hr', ('hr',)),
+        (None, '*', None),
+        (None, '', None),
+        (None, None, None),
+    ])
+    def test_the_languages_asked_in(self, lang, header, languages):
+        from django_osm_locations.api.street_words import asked_languages
+
+        assert asked_languages(lang, header) == languages
+
     @pytest.mark.parametrize('q,relaxed,scored', [
         ('al. 3 Maja 5', '3 Maja 5', 'aleja 3 Maja 5'),
         ('Al. Jerozolimskie 65', 'Jerozolimskie 65', 'aleja Jerozolimskie 65'),
