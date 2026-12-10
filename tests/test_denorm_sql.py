@@ -231,3 +231,57 @@ class TestAMergedDuplicateIsNoAncestor:
         Denorm.update_denorm_fields_for_model_class(PlaceSubarea)
         street.refresh_from_db()
         assert street.placesubarea == [['Stare Miasto', 'stare-miasto']]
+
+
+@pytest.mark.django_db
+class TestTwoDivisionsOfOneBorder:
+    """
+    Ireland maps County Roscommon twice, the county at level 6 and its
+    council's area at 7, with one border. By area alone they were pushed down
+    either way round, and the slug pass, which qualifies by the first, gave
+    414 townlands their slugs the other way round from one recalculation of an
+    import to the next.
+    """
+
+    COUNTY = ['County Roscommon', 'county-roscommon']
+    COUNCIL = ['County Roscommon', 'county-roscommon-eire-ireland']
+
+    @pytest.fixture(params=['the council written first', 'the county written first'])
+    def townland(self, request):
+        from django.contrib.gis.geos import Point
+
+        # both ways round, so that neither the order they were written in nor
+        # their ids decide it; save() gives both the area of their one border
+        divisions = [(self.COUNCIL, 7), (self.COUNTY, 6)]
+        if request.param == 'the county written first':
+            divisions.reverse()
+        for (name, slug), level in divisions:
+            CountrySubarea.objects.create(
+                name=name, slug=slug, admin_level=level, border=square(0, 0, 10, 10),
+                center=Point(5, 5), countrysubarea=[])
+        return PlaceSubarea.objects.create(name='Carrowreagh', slug='carrowreagh', center=Point(2, 2),
+                                           countrysubarea=[])
+
+    def test_the_higher_level_comes_first(self, townland):
+        Denorm.update_denorm_fields_for_model_class(CountrySubarea)
+        townland.refresh_from_db()
+        assert townland.countrysubarea == [self.COUNTY, self.COUNCIL]
+
+    def test_in_one_pass_too(self, townland):
+        Denorm.update_denorm_fields_for_model_class(CountrySubarea, one_pass=True)
+        townland.refresh_from_db()
+        assert townland.countrysubarea == [self.COUNTY, self.COUNCIL]
+
+    def test_the_larger_still_comes_first_whatever_its_level(self, townland):
+        from django.db.models import F
+
+        CountrySubarea.objects.filter(admin_level=7).update(area=F('area') + 1)
+        Denorm.update_denorm_fields_for_model_class(CountrySubarea)
+        townland.refresh_from_db()
+        assert townland.countrysubarea == [self.COUNCIL, self.COUNTY]
+
+    def test_a_country_has_no_level_to_order_by(self):
+        assert 'admin_level' not in Denorm.get_sql_for_update_denorm_fields_in_one_pass(
+            'place', 'country', 'locations_country')
+        assert 'anc.admin_level' in Denorm.get_sql_for_update_denorm_fields_in_one_pass(
+            'place', 'countrysubarea', 'locations_countrysubarea')
