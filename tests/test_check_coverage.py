@@ -237,3 +237,17 @@ class TestTiers:
             'regions': (('countrysubarea', (6, 7)),),
             'municipalities': (('place', (8,)),),
         }
+
+    def test_lithuania_s_municipalities_are_the_savivaldybes(self):
+        """The settlements at 8 covered 22.11% of lt-2026-12-11."""
+        assert get_importer('lithuania').coverage_tiers() == {
+            'regions': (('countrysubarea', (4,)),),
+            'municipalities': (('countrysubarea', (5,)),),
+        }
+
+    def test_latvia_s_municipalities_are_the_novadi_and_state_cities(self):
+        """The towns at 7 covered 0.98% of lv-2026-12-11."""
+        assert get_importer('latvia').coverage_tiers() == {
+            'regions': (('countrysubarea', (5,)),),
+            'municipalities': (('countrysubarea', (5,)),),
+        }
