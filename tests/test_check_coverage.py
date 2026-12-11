@@ -252,6 +252,16 @@ class TestTiers:
             'municipalities': (('place', (8,)),),
         }
 
+    def test_the_district_of_columbia_is_its_own_municipality(self):
+        """It has no counties: by them, us-dc-2026-12-11 covered 0.00%."""
+        assert get_importer('us-district-of-columbia').coverage_tiers() == {
+            'regions': (('countrysubarea', (4,)),),
+            'municipalities': (('countrysubarea', (4,)),),
+        }
+
+    def test_a_state_s_municipalities_are_its_counties(self):
+        assert get_importer('us-wyoming').coverage_tiers()['municipalities'] == (('countrysubarea', (6,)),)
+
     def test_montenegro_s_municipalities_are_the_opstine(self):
         """The settlements at 8 are 1,273 km2 of 13,812 in me-2026-10-19."""
         assert get_importer('montenegro').coverage_tiers() == {
