@@ -22,3 +22,7 @@ class LithuaniaImporter(AdminLevelImporter):
     countrysubarea_levels = ('4', '5', '6')
     place_levels = ('8',)
     placesubarea_levels = ('10',)
+    # the savivaldybės, the municipalities themselves; the settlements at 8
+    # leave the land between them to the seniūnijos, and covered 22.11% of
+    # lt-2026-12-11
+    coverage_municipalities = (('countrysubarea', (5,)),)
