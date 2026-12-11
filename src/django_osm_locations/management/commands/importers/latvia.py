@@ -26,3 +26,6 @@ class LatviaImporter(AdminLevelImporter):
     countrysubarea_levels = ('5', '8')
     place_levels = ('7',)
     placesubarea_levels = ('9', '10')
+    # the novadi and the state cities, the municipalities themselves; the
+    # towns at 7 covered 0.98% of lv-2026-12-11
+    coverage_municipalities = (('countrysubarea', (5,)),)
