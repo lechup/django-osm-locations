@@ -119,17 +119,25 @@ class UnitedStatesImporter(AdminLevelImporter):
         return super()._is_relation_place(osm_id, tags, members)
 
 
+#: What a state measures otherwise than by its counties. The District of
+#: Columbia has none: it is one municipality, Washington, the District itself
+#: at 4. By counties, us-dc-2026-12-11 had 0.00% of its land in one.
+STATE_TIERS = {
+    'DC': {'coverage_municipalities': (('countrysubarea', (4,)),)},
+}
+
+
 def _state(extract, code):
     return type(
         'UnitedStates{}Importer'.format(code),
         (UnitedStatesImporter,),
-        {
+        dict({
             '__module__': __name__,
             '__doc__': 'The United States: {} ({}).'.format(extract.replace('-', ' ').title(), code),
             'geofabrik_name': extract,
             'name': 'us-{}'.format(extract),
             'state_code': code,
-        },
+        }, **STATE_TIERS.get(code, {})),
     )
 
 
