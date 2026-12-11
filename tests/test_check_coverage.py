@@ -223,3 +223,17 @@ class TestTiers:
             'regions': (('countrysubarea', (4,)),),
             'municipalities': (('countrysubarea', (5,)),),
         }
+
+    def test_belarus_s_regions_take_minsk_and_its_municipalities_the_cities(self):
+        """The settlements at 10 covered 4.14% of by-2026-12-11; Minsk and the ten cities are places."""
+        assert get_importer('belarus').coverage_tiers() == {
+            'regions': (('countrysubarea', (4,)), ('place', (4,))),
+            'municipalities': (('countrysubarea', (8,)), ('place', (4, 6))),
+        }
+
+    def test_north_macedonia_s_regions_are_the_opstini_and_skopje(self):
+        """Level 6 alone, the City of Skopje, covered 2.30% of mk-2026-12-11."""
+        assert get_importer('macedonia').coverage_tiers() == {
+            'regions': (('countrysubarea', (6, 7)),),
+            'municipalities': (('place', (8,)),),
+        }
