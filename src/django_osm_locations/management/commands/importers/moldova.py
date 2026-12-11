@@ -25,3 +25,6 @@ class MoldovaImporter(AdminLevelImporter):
     countrysubarea_levels = ('3', '4', '5')
     place_levels = ('8',)
     placesubarea_levels = ('7', '9')
+    # the 37 at 4, whose areas add up to the country's in md-2026-12-11; the
+    # lowest level alone, 3, is Transnistria, and covered 10.60% of it
+    coverage_regions = (('countrysubarea', (4,)),)

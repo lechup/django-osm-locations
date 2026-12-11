@@ -20,3 +20,6 @@ class MontenegroImporter(AdminLevelImporter):
     countrysubarea_levels = ('6',)
     place_levels = ('8',)
     placesubarea_levels = ('9',)
+    # the opštine, the municipalities themselves; the settlements at 8 are
+    # 1,273 km2 of the country's 13,812 in me-2026-10-19
+    coverage_municipalities = (('countrysubarea', (6,)),)

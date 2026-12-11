@@ -245,6 +245,20 @@ class TestTiers:
             'municipalities': (('countrysubarea', (5,)),),
         }
 
+    def test_moldova_s_regions_are_at_4(self):
+        """Level 3 alone, Transnistria, covered 10.60% of md-2026-12-11."""
+        assert get_importer('moldova').coverage_tiers() == {
+            'regions': (('countrysubarea', (4,)),),
+            'municipalities': (('place', (8,)),),
+        }
+
+    def test_montenegro_s_municipalities_are_the_opstine(self):
+        """The settlements at 8 are 1,273 km2 of 13,812 in me-2026-10-19."""
+        assert get_importer('montenegro').coverage_tiers() == {
+            'regions': (('countrysubarea', (6,)),),
+            'municipalities': (('countrysubarea', (6,)),),
+        }
+
     def test_latvia_s_municipalities_are_the_novadi_and_state_cities(self):
         """The towns at 7 covered 0.98% of lv-2026-12-11."""
         assert get_importer('latvia').coverage_tiers() == {
