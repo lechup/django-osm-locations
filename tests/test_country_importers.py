@@ -606,6 +606,9 @@ class TestCitiesAtDivisionLevels:
         (AustriaImporter, admin('6', name='Graz', **{'ref:at:gkz': '60101'})),
         (UkraineImporter, admin('4', name='Севастополь', disputed_by='RU',
                                 official_status='uk:місто зі спеціальним статусом')),
+        (BelarusImporter, admin('4', name='Мінск', place='city')),
+        (BelarusImporter, admin('6', name='Магілёў', place='city')),
+        (BelarusImporter, admin('6', name='Жодзіна', place='town')),
     ])
     def test_a_city_at_a_division_level_is_a_place(self, importer, tags):
         assert importer._is_relation_place(1, tags, [])
@@ -619,6 +622,10 @@ class TestCitiesAtDivisionLevels:
         (AustriaImporter, admin('6', name='Bezirk Voitsberg', **{'ref:at:gkz': '616'})),
         # its boundary is the centre alone, and Baku's rayons lie beside it
         (AzerbaijanImporter, admin('6', name='Bakı', place='city')),
+        (BelarusImporter, admin('4', name='Магілёўская вобласць')),
+        (BelarusImporter, admin('6', name='Магілёўскі раён')),
+        # a town's council at 8 is territory, as a sel'savet is
+        (BelarusImporter, admin('8', name='Орша', place='town')),
     ])
     def test_a_region_stays_a_division(self, importer, tags):
         assert importer._is_relation_countrysubarea(1, tags, [])
@@ -640,8 +647,8 @@ class TestCitiesAtDivisionLevels:
         assert 'official_status' in UkraineImporter.whitelist_tags
         assert 'place' in CzechiaImporter.whitelist_tags
 
-    @pytest.mark.parametrize('importer', [AustriaImporter, CzechiaImporter, RomaniaImporter,
-                                          UkraineImporter])
+    @pytest.mark.parametrize('importer', [AustriaImporter, BelarusImporter, CzechiaImporter,
+                                          RomaniaImporter, UkraineImporter])
     def test_the_city_counts_as_a_region_and_a_municipality(self, importer):
         tiers = importer.coverage_tiers()
         assert ('place', (4,)) in tiers['regions']

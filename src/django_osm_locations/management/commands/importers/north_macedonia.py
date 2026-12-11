@@ -21,3 +21,7 @@ class NorthMacedoniaImporter(AdminLevelImporter):
     countrysubarea_levels = ('6', '7')
     place_levels = ('8',)
     placesubarea_levels = ('9',)
+
+    #: The regions are the opštini and the City of Skopje beside them: the
+    #: lowest level alone, 6, is Skopje, 2.30% of mk-2026-12-11.
+    coverage_regions = (('countrysubarea', (6, 7)),)

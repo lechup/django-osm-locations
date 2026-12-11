@@ -985,7 +985,10 @@ region, and Poland merges a city with the county of the same name.
 A city mapped as a region is a place, not a division, wherever a country names
 the level in `city_division_levels`: Praha, București and Kyiv at 4 by their
 `place=city`, Wien at 4 and Austria's Statutarstädte at 6 by a Gemeinde's
-five-digit `ref:at:gkz`. Without it a capital's streets were in no place.
+five-digit `ref:at:gkz`, Minsk at 4 and Belarus' ten cities under a voblasc'
+at 6 by their `place=city` or `place=town`. Without it a capital's streets
+were in no place, or, where a place takes the nearest place node, in a village
+at the city's edge.
 Not Bakı: its boundary is the centre alone, most of Baku's rayons lie beside
 it, and as a place it took every house of the centre out of its rayon. It is
 a division beside them, and the streets take both.
