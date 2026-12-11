@@ -87,6 +87,34 @@ class TestWhatIsTyped:
         assert read_query(q).required == q
 
 
+class TestApostrophes:
+    """
+    An apostrophe between letters is inside the word, as the index's
+    tokenizer keeps it. Split, "Coeur d'Alene" was required as "Coeur d
+    'Alene": the city's d'alene had no alene, and only the addresses whose
+    addr:city reads "Coeur d' Alene" had every word.
+    """
+
+    @pytest.mark.parametrize('q', ["Coeur d'Alene", "coeur d'alene", 'O’Fallon', "Lee's Summit",
+                                   "Sant'Angelo dei Lombardi", 'Знам’янка', "Via dell'Arcadia 7, Roma"])
+    def test_required_as_typed(self, q):
+        assert read_query(q).required == q
+
+    def test_one_word_to_misspell(self):
+        from django_osm_locations.api.queries import fuzzy_words
+
+        assert fuzzy_words("Coeur d'Alene") == ['Coeur', "d'Alene"]
+        assert fuzzy_words('O’Fallon') == ['O’Fallon']
+
+    def test_required_in_the_query(self):
+        strict = build_query(q="Coeur d'Alene")['bool']['must'][0]['multi_match']
+        assert strict['query'] == "Coeur d'Alene"
+
+    @pytest.mark.parametrize('q', ["L'Aquila", "d'Alene"])
+    def test_at_the_start_too(self, q):
+        assert read_query(q).required == q
+
+
 class TestTheWordForAStreetByLanguage:
     """
     "ulica" is skipped in the languages that write it before a name; Croatian
@@ -356,6 +384,13 @@ class TestTypos:
         ('Szczecn', 'Szczecno', ['Polska'], False),
         ('Hambrug', 'Hambrüggeweg', ['Deutschland', 'Metelen'], False),
         ('Marszałk Warszawa', 'Marszałkowska', ['Polska', 'Warszawa'], False),
+        # an apostrophe inside the last word: d'alene is d and the start of alene
+        ("Coeur d'Alene", "Coeur d'Alene", ['United States', 'Idaho'], True),
+        ("Coeur d'Al", "Coeur d'Alene", ['United States', 'Idaho'], True),
+        ("Sherman Avenue Coeur d'Alene", 'Sherman Avenue', ['Idaho', "Coeur d'Alene"], True),
+        ("Coeur d'Alenr", "Coeur d'Alene", ['United States', 'Idaho'], False),
+        ("Coeur x'Alene", "Coeur d'Alene", ['United States', 'Idaho'], False),
+        ('O’Fallon', "O'Fallon", ['United States', 'Missouri'], True),
     ])
     def test_found_as_typed(self, q, name, ancestry, found):
         from django_osm_locations.api.queries import found_as_typed

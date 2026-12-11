@@ -492,7 +492,13 @@ def found_as_typed(q, source, languages=None):
     whole, last = (words[:-1], words[-1]) if len(words) > 1 else (words, None)
     if any(word not in have for part in whole for word in re.findall(r'\w+', part)):
         return False
-    return last is None or any(word.startswith(last) for word in have)
+    if last is None:
+        return True
+    # read as ``have`` is, in pieces: d'alene is d and the start of alene
+    pieces = re.findall(r'\w+', last)
+    if any(piece not in have for piece in pieces[:-1]):
+        return False
+    return not pieces or any(word.startswith(pieces[-1]) for word in have)
 
 
 def strict_clause(reading):
