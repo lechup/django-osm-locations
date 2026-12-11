@@ -5,7 +5,8 @@ Ask the loaded pack the API's questions and a person's searches.
     locations_check_pack <iso> new --dir <check dir>
 
 Writes ``api-<which>.jsonl`` and ``search-<which>.jsonl`` into the directory,
-appending as the checks always have, and draws its sample into
+appending as the checks always have, and ``documents-<which>.json``, each
+index's documents (see quality.documents). It draws its sample into
 ``samples-api.json`` and ``samples-search.json`` there -- or, when they are
 there already, asks the same of this pack. The pack checked first draws; the
 old pack is checked first, so the new one is asked what the old one was. See
@@ -15,7 +16,7 @@ import os
 
 from django.core.management.base import BaseCommand
 
-from ...quality import api_check, search_check
+from ...quality import api_check, documents, search_check
 
 
 class Command(BaseCommand):
@@ -36,6 +37,7 @@ class Command(BaseCommand):
         here, which = options['dir'], options['which']
         os.makedirs(here, exist_ok=True)
         strict = not options['loose_city']
+        self.stdout.write('documents: {}'.format(documents.write(here, which)))
         for name, check in (('api', api_check), ('search', search_check)):
             if options['only'] and options['only'] != name:
                 continue

@@ -93,8 +93,12 @@ RECALCULATE_LOG = """\
 
 
 def write_check_dir(path, *, counts_old=None, counts_new=None, api_old=None, api_new=None,
-                    search_old=None, search_new=None, geonames=None, cov='default', logs=True):
-    """Write a check directory into ``path``; every part can be replaced, or left out with False."""
+                    search_old=None, search_new=None, geonames=None, cov='default', logs=True,
+                    documents_old=None, documents_new=None):
+    """
+    Write a check directory into ``path``; every part can be replaced, or left out with False.
+    The documents the checks counted are written only where given, as before 0.4.17 none were.
+    """
     counts_old = COUNTS if counts_old is None else counts_old
     counts_new = dict(COUNTS, **{'place-subareas': 3953, 'places': 60686}) if counts_new is None else counts_new
     parts = {
@@ -102,6 +106,8 @@ def write_check_dir(path, *, counts_old=None, counts_new=None, api_old=None, api
         'load-new.txt': counts_new is not False and load_table(counts_new),
         'api-old.jsonl': api_old, 'api-new.jsonl': api_new,
         'search-old.jsonl': search_old, 'search-new.jsonl': search_new,
+        'documents-old.json': documents_old is not None and json.dumps(documents_old or {}),
+        'documents-new.json': documents_new is not None and json.dumps(documents_new or {}),
     }
     for name in ('api-old.jsonl', 'api-new.jsonl'):
         if parts[name] is None:
