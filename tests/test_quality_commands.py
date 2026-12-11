@@ -52,6 +52,13 @@ class TestComparePacks:
 
 
 class TestCheckPack:
+    @pytest.fixture(autouse=True)
+    def counted(self, monkeypatch):
+        """The documents of a loaded pack, as OpenSearch would count them."""
+        from django_osm_locations.quality import documents
+
+        monkeypatch.setattr(documents, 'count', lambda **k: {'addresses': 13079, 'streets': 4683})
+
     def test_both_checks_into_the_directory_with_their_samples(self, tmp_path, monkeypatch):
         from django_osm_locations.quality import api_check, search_check
 
@@ -75,6 +82,14 @@ class TestCheckPack:
         call_command('locations_check_pack', 'ba', 'new', '--dir', str(tmp_path), '--only', 'search',
                      '--no-samples', '--loose-city')
         assert calls == [('search', {'samples_path': None, 'strict_city': False})]
+
+    def test_and_the_documents_of_the_pack(self, tmp_path, monkeypatch):
+        """Whichever check runs: the queue runs them one at a time, the pack loaded for both."""
+        from django_osm_locations.quality import api_check
+
+        monkeypatch.setattr(api_check, 'run', lambda *a, **k: None)
+        call_command('locations_check_pack', 'ba', 'new', '--dir', str(tmp_path), '--only', 'api')
+        assert json.loads((tmp_path / 'documents-new.json').read_text()) == {'addresses': 13079, 'streets': 4683}
 
 
 class FakeClient:

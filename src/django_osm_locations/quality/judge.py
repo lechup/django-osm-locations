@@ -7,8 +7,10 @@ questions where they can be (see samples), and the comparisons are of rates,
 with a margin, except in the areas whose questions do not depend on the
 sample, where any new failure among the questions both were asked holds.
 
-The check directory holds what the checks wrote: ``load-old.txt`` and
-``load-new.txt`` (the indexes and their counts after each restore),
+The check directory holds what the checks wrote: ``documents-old.json`` and
+``documents-new.json`` (each index's documents, see documents), else
+``load-old.txt`` and ``load-new.txt`` (the indexes and their counts after
+each restore),
 ``geonames.json``, ``api-old.jsonl`` and ``api-new.jsonl``,
 ``search-old.jsonl`` and ``search-new.jsonl``, and ``coverage-<iso>.json``.
 These rules are those of judge.py beside the run, as they stood with 0.4.8.
@@ -17,6 +19,7 @@ import collections
 import json
 import re
 
+from . import documents as documents_check
 from . import geonames as geo_check
 
 #: areas whose questions do not depend on the sample: any new failure is real,
@@ -60,6 +63,19 @@ def counts(path, iso, prefix='locations'):
     return out
 
 
+def documents(here, iso):
+    """
+    (old, new): index -> documents, as the checks counted them while each pack
+    was loaded. Where either pack's count is missing, both come from the
+    restores' tables, so that like is compared with like; those count every
+    nested ancestry entry as a document too.
+    """
+    d_old, d_new = documents_check.read(here, 'old'), documents_check.read(here, 'new')
+    if d_old is not None and d_new is not None:
+        return d_old, d_new
+    return counts(here + '/load-old.txt', iso), counts(here + '/load-new.txt', iso)
+
+
 def fails(rows):
     return collections.Counter(r['area'] for r in rows if r['ok'] is False)
 
@@ -93,7 +109,7 @@ def judge(iso, old, new, here):
     hold, notes = [], []
 
     # --- the restore, and nothing lost wholesale
-    c_old, c_new = counts(here + '/load-old.txt', iso), counts(here + '/load-new.txt', iso)
+    c_old, c_new = documents(here, iso)
     if not c_new:
         hold.append('the new pack did not restore')
     for index in sorted(set(c_old) | set(c_new)):

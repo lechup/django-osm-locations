@@ -6,7 +6,7 @@ it replaced -- and beside any before it -- without the run's logs.
 Schema 1::
 
     schema, pack, iso, data_as_of, built_with, commit
-    counts          index -> documents, after the restore
+    counts          index -> documents, as the checks counted them (else the restore table)
     geonames        towns, found_pct, missing, swallowed, found_as, missing_largest
     api             asked, judged, fails, fails_by_area
     search          asked, first_pct, top20_pct, by_kind
@@ -23,6 +23,7 @@ import json
 import re
 from datetime import datetime
 
+from . import documents
 from . import geonames as geo_check
 from . import judge as rules
 
@@ -134,9 +135,13 @@ def phase_timings(path):
 
 def side(iso, pack, here, which, geonames=None):
     """What was measured of one pack: ``which`` is old or new, as the checks name their files."""
-    path = '{}/load-{}.txt'.format(here, which)
+    # the documents as the checks counted them, where both packs' are there
+    # (see judge.documents); else this pack's restore table, as before
+    both = documents.read(here, 'old'), documents.read(here, 'new')
     try:
-        counts = dict(sorted(rules.counts(path, iso).items()))
+        counts = both[which == 'new'] if None not in both else rules.counts(
+            '{}/load-{}.txt'.format(here, which), iso)
+        counts = dict(sorted(counts.items()))
     except FileNotFoundError:
         counts = None
     return {

@@ -44,6 +44,16 @@ class TestTheNumbers:
         assert found['compared_with']['counts']['places'] == 49144
         assert list(found['counts']) == sorted(found['counts'])
 
+    def test_counts_are_the_documents_the_checks_counted(self, tmp_path):
+        found = quality(tmp_path, documents_old={'addresses': 13003}, documents_new={'addresses': 13079})
+        assert found['counts'] == {'addresses': 13079}
+        assert found['compared_with']['counts'] == {'addresses': 13003}
+
+    def test_else_each_pack_s_restore_table(self, tmp_path):
+        found = quality(tmp_path, documents_new={'addresses': 13079})
+        assert found['counts']['places'] == 60686
+        assert found['compared_with']['counts']['places'] == 49144
+
     def test_geonames(self, tmp_path):
         geo = quality(tmp_path)['geonames']
         assert (geo['towns'], geo['found_pct'], geo['missing'], geo['swallowed']) == (100, 97.0, 3, 1)

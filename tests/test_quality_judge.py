@@ -60,6 +60,43 @@ class TestTheRestore:
         assert counts(str(tmp_path / 'load-old.txt'), ISO) == COUNTS
 
 
+#: mk-2026-12-11 against mk-2026-10-19: the restores' tables, which count each
+#: nested ancestry entry, and the documents themselves
+MK_TABLE_OLD = dict(COUNTS, addresses=78368, streets=21199)
+MK_TABLE_NEW = dict(COUNTS, addresses=71455, streets=20155)
+MK_OLD = dict(COUNTS, addresses=13003, streets=4659)
+MK_NEW = dict(COUNTS, addresses=13079, streets=4683)
+
+
+class TestTheDocumentsCounted:
+    """The checks count each index's documents while the pack is loaded; the restores' tables do not."""
+
+    def test_a_shorter_path_is_no_document_lost(self, tmp_path):
+        found = verdict(tmp_path, counts_old=MK_TABLE_OLD, counts_new=MK_TABLE_NEW,
+                        documents_old=MK_OLD, documents_new=MK_NEW)
+        assert found['publish'], found['hold']
+        assert 'addresses 13003 -> 13079' in found['notes']
+
+    def test_as_the_tables_alone_held_it(self, tmp_path):
+        found = verdict(tmp_path, counts_old=MK_TABLE_OLD, counts_new=MK_TABLE_NEW)
+        assert 'addresses down 8.8% (78368 -> 71455)' in found['hold']
+
+    def test_documents_lost_hold_where_the_tables_agree(self, tmp_path):
+        found = verdict(tmp_path, documents_old=MK_OLD, documents_new=dict(MK_NEW, addresses=12000))
+        assert 'addresses down 7.7% (13003 -> 12000)' in found['hold']
+
+    def test_one_pack_not_counted_and_both_come_from_the_tables(self, tmp_path):
+        found = verdict(tmp_path, counts_old=MK_TABLE_OLD, counts_new=MK_TABLE_NEW, documents_new=MK_NEW)
+        assert 'addresses 78368 -> 71455' in found['notes']
+
+    def test_nothing_counted_in_the_new_pack(self, tmp_path):
+        assert 'the new pack did not restore' in verdict(tmp_path, documents_old=MK_OLD, documents_new={})['hold']
+
+    def test_both_counted_and_the_tables_not_needed(self, tmp_path):
+        found = verdict(tmp_path, counts_old=False, counts_new=False, documents_old=MK_OLD, documents_new=MK_NEW)
+        assert found['publish'], found['hold']
+
+
 class TestGeoNames:
     def test_half_a_point_down_is_allowed(self, tmp_path):
         geo = {OLD: geonames_result(missing=3), NEW: geonames_result(missing=3)}
