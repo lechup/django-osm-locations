@@ -352,6 +352,63 @@ class TestWordsANameLeavesOut:
         assert self.names(client, q) == ['Zgody']
 
 
+class TestApostrophes:
+    """
+    Coeur d'Alene, 49,000 people, was not among the first twenty for its own
+    name in us-id-2026-12-11. The query was required as "Coeur d 'Alene", the
+    city's d'alene had no alene, and only houses outside it whose addr:city
+    reads "Coeur d' Alene" -- Camp Lutherhaven in Lyndale Landing -- had every
+    word. The fallback to any word, which found the city before, runs only
+    when nothing has them all.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Address
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        Place.objects.create(name="Coeur d'Alene", border=MultiPolygon(square(1, 1)), area=1.0,
+                             population=49122)
+        Place.objects.create(name='Lyndale Landing', border=MultiPolygon(square(4, 1, 0.1)),
+                             area=0.01)
+        Place.objects.create(name="O'Fallon", border=MultiPolygon(square(6, 1)), area=1.0,
+                             population=91000)
+        lyndale = [['Lyndale Landing', 'lyndale-landing']]
+        lutherhaven = Street.objects.create(
+            name='West Lutherhaven Road', lines=MultiLineString(LineString((4.01, 1.01), (4.05, 1.05))),
+            place=lyndale, postal_names=["Coeur d' Alene"])
+        Street.objects.create(
+            name='O Fallon Avenue', lines=MultiLineString(LineString((6.1, 1.1), (6.2, 1.2))),
+            place=[["O'Fallon", 'ofallon']])
+        for number in range(3200, 3260, 2):
+            Address.objects.create(
+                name='West Lutherhaven Road {}'.format(number), house_number=str(number),
+                street_name=lutherhaven.name, settlement_name="Coeur d' Alene",
+                center=Point(4.02, 1.02), place=lyndale,
+                street=[[lutherhaven.name, lutherhaven.slug]])
+        for name in ('places', 'streets', 'addresses'):
+            reindex(name, prefix, opensearch)
+
+    def first(self, client, q):
+        hit = client.get('/api/search/', {'q': q}).json()['results'][0]
+        return hit['type'], hit['name']
+
+    @pytest.mark.parametrize('q', ["Coeur d'Alene", "coeur d'alene", 'Coeur d’Alene'])
+    def test_the_city_comes_first(self, client, q):
+        assert self.first(client, q) == ('places', "Coeur d'Alene")
+
+    @pytest.mark.parametrize('q', ["O'Fallon", 'O’Fallon'])
+    def test_and_not_a_street_named_without_it(self, client, q):
+        assert self.first(client, q) == ('places', "O'Fallon")
+
+    def test_the_houses_are_still_found_by_their_town_as_they_write_it(self, client):
+        results = client.get('/api/search/', {'q': "West Lutherhaven Road 3258, Coeur d' Alene"}).json()
+        assert results['results'][0]['name'] == 'West Lutherhaven Road 3258'
+
+
 class TestPreferAndFields:
     """Two streets of one name, and where the person asking is."""
 

@@ -146,8 +146,13 @@ def skipped_street_words(languages=None):
 
 # v.le, p.zza: the dot is inside, so they are read before the words are
 DOTTED_INSIDE = re.compile(r'(?<!\w)(v\.le|p\.zza|p\.le|c\.so|l\.go)(?!\w)\.?', re.IGNORECASE)
-# a word of letters and the dot after it, if there is one
-WORD = re.compile(r'(?<!\w)([^\W\d_]+)(?!\w)(\.?)')
+# a word of letters and the dot after it, if there is one. An apostrophe
+# between letters is inside the word, as the index's tokenizer keeps it:
+# split, "Coeur d'Alene" was required as "Coeur d 'Alene", the city's
+# d'alene had no alene, and the addresses whose addr:city reads "Coeur d'
+# Alene" were all the search found -- the 49,000 people of the city not
+# among them, in us-id-2026-12-11.
+WORD = re.compile(r"(?<!\w)([^\W\d_]+(?:['’ʼ][^\W\d_]+)*)(?!\w)(\.?)")
 # Hauptstr., Hauptstr: Straße written short at the end of the word it is
 # glued to. Nothing else in German ends in -str.
 GLUED_STR = re.compile(r'(?<!\w)([^\W\d_]{3,})str(?!\w)\.?', re.IGNORECASE)
