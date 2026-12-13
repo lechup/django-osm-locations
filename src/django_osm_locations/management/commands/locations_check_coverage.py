@@ -40,6 +40,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
 from .importers import get_importer
+from .importers.base import _location_index
 
 #: Pieces of at most this many vertices; PostGIS's own example value.
 SUBDIVIDE_VERTICES = 256
@@ -289,21 +290,39 @@ class Command(BaseCommand):
 
     @staticmethod
     def water_polygons(extract):
-        """Every water area of an extract, as shapely geometries."""
+        """
+        Every water area of an extract, as shapely geometries.
+
+        The pass over Germany's extract grew past 13GB in five minutes and
+        froze the machine, in de-2026-12-13; Great Britain's had reached
+        10GB, Spain's 7GB. Two things held the memory:
+
+        * the nodes' locations, every node of the extract in memory, which
+          is pyosmium's default. They come from the import's own index
+          instead, on disk where the settings put it there;
+        * every closed way's area -- each building's -- kept until the end of
+          the file. pyosmium hands over the areas it has assembled only after
+          an object of the pass itself comes through, and with areas alone
+          let through, none ever did. A water way is let through too, and
+          the buildings' areas are dropped as they come.
+        """
         import osmium
         from shapely import wkb as shapely_wkb
 
         factory = osmium.geom.WKBFactory()
-        processor = (osmium.FileProcessor(extract)
-                     .with_areas(osmium.filter.TagFilter(*WATER_TAGS))
-                     .with_filter(osmium.filter.EntityFilter(osmium.osm.AREA)))
-        for area in processor:
-            if not any(area.tags.get(k) == v for k, v in WATER_TAGS):
-                continue
-            try:
-                yield shapely_wkb.loads(factory.create_multipolygon(area), hex=True)
-            except (RuntimeError, ValueError):
-                continue        # an unclosed ring, or a relation missing members
+        with _location_index() as storage:
+            processor = (osmium.FileProcessor(extract)
+                         .with_locations(storage)
+                         .with_areas(osmium.filter.TagFilter(*WATER_TAGS))
+                         .with_filter(osmium.filter.EntityFilter(osmium.osm.WAY | osmium.osm.AREA))
+                         .with_filter(osmium.filter.TagFilter(*WATER_TAGS)))
+            for area in processor:
+                if not isinstance(area, osmium.osm.Area):
+                    continue        # a water way, let through to empty the buffer
+                try:
+                    yield shapely_wkb.loads(factory.create_multipolygon(area), hex=True)
+                except (RuntimeError, ValueError):
+                    continue        # an unclosed ring, or a relation missing members
 
     @staticmethod
     def summary(report):
