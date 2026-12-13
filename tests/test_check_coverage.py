@@ -8,6 +8,7 @@ import pytest
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.test import override_settings
 
 from django_osm_locations.management.commands.importers import get_importer
 from django_osm_locations.management.commands.locations_check_coverage import Command
@@ -158,6 +159,39 @@ OSM_LAKE = """<?xml version='1.0' encoding='UTF-8'?>
 """
 
 
+#: A lake drawn as a multipolygon, its way untagged; a building, closed and
+#: tagged; and a canal's line, water by its tag and no area.
+OSM_LAKE_AND_BUILDINGS = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6">
+  <node id="1" lat="4.9" lon="4.9"/>
+  <node id="2" lat="4.9" lon="6.1"/>
+  <node id="3" lat="6.1" lon="6.1"/>
+  <node id="4" lat="6.1" lon="4.9"/>
+  <node id="5" lat="7.0" lon="7.0"/>
+  <node id="6" lat="7.0" lon="7.1"/>
+  <node id="7" lat="7.1" lon="7.1"/>
+  <node id="8" lat="8.0" lon="8.0"/>
+  <node id="9" lat="8.0" lon="8.1"/>
+  <way id="10">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+  </way>
+  <way id="11">
+    <nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="5"/>
+    <tag k="building" v="yes"/>
+  </way>
+  <way id="12">
+    <nd ref="8"/><nd ref="9"/>
+    <tag k="natural" v="water"/>
+  </way>
+  <relation id="20">
+    <member type="way" ref="10" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="natural" v="water"/>
+  </relation>
+</osm>
+"""
+
+
 class TestWater:
     """A lake in no gmina is not missing land."""
 
@@ -181,6 +215,34 @@ class TestWater:
         extract.write_text(OSM_LAKE)
         [lake] = list(Command.water_polygons(str(extract)))
         assert lake.bounds == pytest.approx((4.9, 4.9, 6.1, 6.1))
+
+    def test_only_the_water_s_areas(self, tmp_path):
+        """
+        Not the building's, nor the line tagged as water: a water way comes
+        through the pass so that the areas are handed over as they come.
+        """
+        extract = tmp_path / 'lakes.osm'
+        extract.write_text(OSM_LAKE_AND_BUILDINGS)
+        [lake] = list(Command.water_polygons(str(extract)))
+        assert lake.bounds == pytest.approx((4.9, 4.9, 6.1, 6.1))
+
+    def test_the_nodes_are_looked_up_where_the_import_looks_them_up(self, tmp_path):
+        """
+        On disk, as the import's are: in memory, Germany's nodes took 13GB
+        and the machine with them.
+        """
+        extract = tmp_path / 'lake.osm'
+        extract.write_text(OSM_LAKE)
+        cache = tmp_path / 'cache'
+        with override_settings(LOCATIONS_LOCATION_STORAGE='sparse_file_array',
+                               LOCATIONS_CACHE_DIR=str(cache)):
+            polygons = Command.water_polygons(str(extract))
+            lake = next(polygons)
+            [index] = list(cache.iterdir())
+            assert index.name.startswith('osm-node-locations-')
+            assert list(polygons) == []
+        assert lake.bounds == pytest.approx((4.9, 4.9, 6.1, 6.1))
+        assert list(cache.iterdir()) == []
 
 
 class TestTiers:
