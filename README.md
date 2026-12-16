@@ -511,6 +511,7 @@ python manage.py locations_reindex --dry-run          # report only
 python manage.py locations_reindex places streets     # selected types
 python manage.py locations_reindex --no-promote       # build, inspect, swap later
 python manage.py locations_reindex --tolerance 10     # allow a small shortfall
+python manage.py locations_reindex --country poland --former-slugs dist/slugs/pl-2026-12-12.jsonl.gz
 python manage.py locations_index_cleanup --list       # every index, its size and status
 python manage.py locations_index_cleanup              # what would be removed
 python manage.py locations_index_cleanup --delete     # remove it
@@ -892,6 +893,31 @@ It reads the indexes, so it works with nothing but published packs, and keeps
 each answer — found or not — for `LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` seconds,
 a day by default.
 
+A slug from an earlier pack is followed the same way, whatever its shape. A
+namesake is qualified by where it is — a place by the nearest larger place —
+and that moves when the places around it do: between two builds of Poland a
+fortnight apart 15,715 of 105,194 places changed slug, `boza-wola-bramki` to
+`boza-wola` among them. A build given the slugs of the pack it replaces keeps
+on every document, in `former_slugs`, each slug an earlier pack gave the same
+OSM object — an address, the same object and house number — and carries the
+ones before forward, so a link is followed however many packs ago it was made:
+
+```bash
+python manage.py locations_dump_slugs dist/slugs/pl-2026-12-12.jsonl.gz   # the pack loaded now
+python manage.py locations_reindex --country poland --former-slugs dist/slugs/pl-2026-12-12.jsonl.gz
+```
+
+```python
+resolve_old_slug("boza-wola-bramki")            # "boza-wola"
+```
+
+A slug another location has now stays with it, and is not followed; two
+locations that had one slug — a split — are followed only when one of them is
+under the subdomain's place. `scripts/country-db.sh` gives each build the
+latest dump of its country in `dist/slugs` and writes the new one there.
+`locations_dump_pack`'s files hold the places' and divisions' slugs too, and
+can be given as well.
+
 A merged row is not in the index; the one it went into carries its OSM id in
 `osm.merged_node_ids`, `merged_way_ids` and `merged_relation_ids`. Indexes
 built before that have none, and `locations_repair_merged_ids <country>
@@ -1067,6 +1093,7 @@ everything in the file is imported, which is the behaviour this replaced.
 | `locations_import_snapshot` | Restore a published snapshot and alias it |
 | `locations_check_pack <iso> <old\|new> --dir <dir>` | Ask the loaded pack the API's questions and a person's searches |
 | `locations_dump_pack <out.jsonl.gz>` | Write the loaded pack's places and divisions, small |
+| `locations_dump_slugs <out.jsonl.gz>` | Write the loaded pack's slugs, for the next build's `--former-slugs` |
 | `locations_check_geonames <cities500.txt> <dir> <out.json>` | Look for every GeoNames town in each pack dumped |
 | `locations_compare_packs <iso> <old> <new> <dir>` | Judge a new pack against the old one, and write quality.json |
 | `locations_repair_ancestry` | Repair the ancestry of indexes built before it was fixed |

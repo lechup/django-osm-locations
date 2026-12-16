@@ -12,6 +12,11 @@ number: OSM numbers nodes, ways and relations separately. It is compared
 loosely, since the names were transliterated differently then -- German
 umlauts as "ue".
 
+And for a slug an earlier pack gave, which a later one qualified otherwise
+-- ``boza-wola-bramki`` is ``boza-wola`` now: every location carries those in
+``former_slugs`` (see search.former_slugs), and one that does is followed
+first, whatever its shape.
+
 Read from the indexes, like the API, so it works with nothing but packs.
 """
 import hashlib
@@ -30,6 +35,11 @@ from .indexes import INDEXES
 #: taken for an old one.
 OLD_SLUG = re.compile(r'^(?P<name>.+)-(?P<number>\d+)$')
 
+#: What a path segment has to look like to be asked about at all: what
+#: Django's slugify leaves of anyascii's transliteration, and a qualifier's
+#: hyphen.
+SLUG_SHAPED = re.compile(r'^[a-z0-9_-]+$')
+
 #: Where the number can be, in the order the old COALESCE took them, and the
 #: location's own ids before those of what was merged into it.
 ID_FIELDS = ('relation_id', 'way_id', 'node_id',
@@ -45,7 +55,8 @@ LONG_MAX = 2 ** 63 - 1
 
 def resolve_old_slug(slug, types=None, within=None, client=None):
     """
-    The slug ``slug`` is now, or None when it is current or cannot be told.
+    The slug ``slug`` is now, or None when it is current or cannot be told:
+    a slug an earlier pack gave, or one ending in an OSM id.
 
     ``types`` limits the location types. ``within`` is an ancestor's slug --
     a place subdomain's: an old slug whose number is nowhere in the data any
@@ -65,9 +76,6 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
 
 
 def _resolve(slug, types, within, client):
-    match = OLD_SLUG.match(slug)
-    if not match:
-        return None
     prefix = get_index_prefix()
     index = ','.join(INDEXES[name].alias(prefix) for name in (types or INDEXES))
     filters = [{'term': {'ancestry_slugs': within}}] if within else []
@@ -79,8 +87,15 @@ def _resolve(slug, types, within, client):
                                'filter': filters if scoped else []}},
         })['hits']['hits']
 
-    # a slug of today's anywhere is not an old one, whatever its shape
+    # a slug of today's anywhere is not an old one, whatever its shape: when
+    # an earlier pack's slug is another location's now, that one keeps it
     if search([{'term': {'slug': slug}}], scoped=False):
+        return None
+    chosen = _former(search, slug, within)
+    if chosen:
+        return chosen
+    match = OLD_SLUG.match(slug)
+    if not match:
         return None
     name, number = match.group('name'), int(match.group('number'))
     if number <= LONG_MAX:
@@ -96,6 +111,24 @@ def _resolve(slug, types, within, client):
         named = [h for h in hits if _alike(h['_source'].get('name'), name) >= SAME_NAME_ALONE]
         if len(named) == 1:
             return named[0]['_source']['slug']
+    return None
+
+
+def _former(search, slug, within):
+    """
+    The slug of the one location an earlier pack called ``slug``, or None.
+
+    Two can have had it, a split or a merge apart: then the one under the
+    subdomain's place, if only one is.
+    """
+    current = {hit['_source']['slug'] for hit in search([{'term': {'former_slugs': slug}}],
+                                                         scoped=False)}
+    if len(current) == 1:
+        return current.pop()
+    if len(current) > 1 and within:
+        current = {hit['_source']['slug'] for hit in search([{'term': {'former_slugs': slug}}])}
+        if len(current) == 1:
+            return current.pop()
     return None
 
 

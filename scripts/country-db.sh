@@ -23,6 +23,11 @@
 #
 # Steps run under scripts/guarded-import.sh; THRESHOLD, SUSTAIN and INTERVAL
 # pass through to it.
+#
+# The build is given the slugs of the country's last pack, the latest dump in
+# dist/slugs, so its locations keep what they were called and links to them
+# are followed (search.former_slugs); FORMER_SLUGS names other files, or none
+# when empty. The new pack's slugs are dumped there for the build after it.
 set -euo pipefail
 
 COUNTRY=${1:-}
@@ -139,8 +144,13 @@ for _ in $(seq 1 60); do
     sleep 5
 done
 
-step "reindex $COUNTRY"
-guarded "reindex-$ISO" locations_reindex --country "$COUNTRY"
+SLUGS=dist/slugs
+mkdir -p "$SLUGS"
+FORMER_SLUGS=${FORMER_SLUGS-$(ls "$SLUGS/$ISO"-20*.jsonl.gz 2>/dev/null | sort | tail -1)}
+former=()
+for file in $FORMER_SLUGS; do former+=(--former-slugs "$file"); done
+step "reindex $COUNTRY${FORMER_SLUGS:+, former slugs from $FORMER_SLUGS}"
+guarded "reindex-$ISO" locations_reindex --country "$COUNTRY" "${former[@]}"
 
 DATE=$(date +%F)
 SNAPSHOT=$ISO-$DATE
@@ -150,6 +160,8 @@ for old in $(curl -s "$OPENSEARCH/_snapshot/locations-$ISO/_all" | "$PYTHON" -c 
         "import sys, json; [print(s['snapshot']) for s in json.load(sys.stdin).get('snapshots', [])]" 2>/dev/null); do
     curl -s -XDELETE "$OPENSEARCH/_snapshot/locations-$ISO/$old" >/dev/null
 done
+step "slugs of $SNAPSHOT"
+"$PYTHON" -m django locations_dump_slugs "$SLUGS/$SNAPSHOT.jsonl.gz"
 step "snapshot $SNAPSHOT"
 "$PYTHON" -m django locations_export_snapshot "$ISO" --name "$SNAPSHOT"
 step "pack $SNAPSHOT"
