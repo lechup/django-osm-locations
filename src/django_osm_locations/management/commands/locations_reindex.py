@@ -56,6 +56,16 @@ class Command(BaseCommand):
             default=500,
             help='Documents per bulk request. Default 500.',
         )
+        parser.add_argument(
+            '--former-slugs',
+            action='append',
+            default=[],
+            metavar='FILE',
+            help='The slugs of the pack this build replaces, as '
+                 'locations_dump_slugs wrote them: each location keeps those '
+                 'it had, and earlier packs gave it, in former_slugs, which '
+                 'old links are followed by. Can be given more than once.',
+        )
 
     @staticmethod
     def _resolve_country(name):
@@ -107,6 +117,13 @@ class Command(BaseCommand):
                 from ...search.indexes import INDEXES
 
                 selected = [name for name in INDEXES if name != 'countries']
+        former = None
+        if options.get('former_slugs') and not options['dry_run']:
+            from ...search.former_slugs import FormerSlugs
+
+            former = FormerSlugs(options['former_slugs'])
+            self.stdout.write('former slugs: {} read from {}'.format(
+                former.load(), ', '.join(options['former_slugs'])))
         try:
             targets = reindexers(
                 selected,
@@ -115,6 +132,7 @@ class Command(BaseCommand):
                 token=token,
                 batch_size=options['batch_size'],
                 show_progress=self._show_progress(options),
+                former_slugs=former,
             )
         except ValueError as exc:
             raise CommandError(str(exc))

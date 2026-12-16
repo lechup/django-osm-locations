@@ -58,7 +58,7 @@ class Reindexer:
     """
 
     def __init__(self, index, client=None, prefix=None, suffix=None, batch_size=500,
-                 show_progress=None, country=None, token=None):
+                 show_progress=None, country=None, token=None, former_slugs=None):
         self.index = index
         self.client = client or get_client()
         self.prefix = prefix or get_index_prefix()
@@ -73,6 +73,9 @@ class Reindexer:
         #: replaces that state and leaves the other 52 under the alias.
         self.token = token
         self.batch_size = batch_size
+        #: The slugs of the packs before, a search.former_slugs.FormerSlugs
+        #: already loaded, or None for a build that has none.
+        self.former_slugs = former_slugs
         self.indexed = 0
         #: ``(id, name, reason)`` of the documents indexed without the
         #: geometry OpenSearch refused.
@@ -174,13 +177,29 @@ class Reindexer:
             merged = self.index.merged_osm_ids([obj.id for obj in batch])
             twins = self.index.twin_fields([obj.id for obj in batch])
             populations = self.index.place_populations(batch, populations)
+            former = self._former(batch, merged)
             for obj in batch:
                 yield {
                     '_index': self.index_name,
                     '_id': obj.id,
                     '_source': self.index.document(obj, merged.get(obj.id), twins.get(obj.id),
-                                                   populations, self.country_iso2),
+                                                   populations, self.country_iso2,
+                                                   former.get(obj.id)),
                 }
+
+    def _former(self, batch, merged):
+        """``{id: [slug, ...]}``: what the packs before called the rows of ``batch``."""
+        if self.former_slugs is None:
+            return {}
+        documents = []
+        for obj in batch:
+            osm = dict({
+                'node_id': getattr(obj, 'node_osm_id', None),
+                'way_id': getattr(obj, 'way_osm_id', None),
+                'relation_id': getattr(obj, 'relation_osm_id', None),
+            }, **(merged.get(obj.id) or {}))
+            documents.append((obj.id, osm, getattr(obj, 'house_number', None), obj.slug))
+        return self.former_slugs.for_batch(self.index.name, documents)
 
     def populate(self, total=None):
         """

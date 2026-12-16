@@ -128,11 +128,14 @@ class OldSlugRedirectMiddleware:
     so the 404 a place subdomain raises reaches it, and that middleware then
     also asks it about an old place slug before cutting the id off.
 
+    And from a slug an earlier pack gave, which a later one qualified
+    otherwise: ``boza-wola-bramki`` to ``boza-wola`` (search.former_slugs).
+
     Only a 404 is looked at, so a request that finds its page costs nothing.
-    Every segment of the path shaped like ``<slug>-<number>`` that is no
-    slug of today's is resolved -- whatever the project's URLs are -- under
-    the place of the subdomain, if there is one; the request is redirected
-    when any of them resolved. See search.old_slugs.resolve_old_slug.
+    Every segment of the path that could be a slug and is no slug of today's
+    is resolved -- whatever the project's URLs are -- under the place of the
+    subdomain, if there is one; the request is redirected when any of them
+    resolved. See search.old_slugs.resolve_old_slug.
     """
 
     def __init__(self, get_response):
@@ -142,13 +145,13 @@ class OldSlugRedirectMiddleware:
         response = self.get_response(request)
         if response.status_code != 404:
             return response
-        from .search.old_slugs import OLD_SLUG, resolve_old_slug
+        from .search.old_slugs import SLUG_SHAPED, resolve_old_slug
 
         within = getattr(request, 'subdomain', None) or None
         segments = request.path.split('/')
         changed = False
         for i, segment in enumerate(segments):
-            if OLD_SLUG.match(segment):
+            if SLUG_SHAPED.match(segment):
                 new = resolve_old_slug(segment, within=within)
                 if new:
                     segments[i], changed = new, True

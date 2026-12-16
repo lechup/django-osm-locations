@@ -104,6 +104,8 @@ BASE_PROPERTIES = {
         },
     },
     'slug': {'type': 'keyword'},
+    # what earlier packs called the same location: see search.former_slugs
+    'former_slugs': {'type': 'keyword'},
     'center': {'type': 'geo_point'},
     # Translations, for display. `enabled: false` stores and returns them
     # without indexing: a country carries 200-270 of them, and neither 270
@@ -464,14 +466,15 @@ class LocationIndex:
         """
         return twins_of(self.model.__name__.lower(), ids)
 
-    def document(self, obj, merged=None, twin=None, populations=None, country=None):
+    def document(self, obj, merged=None, twin=None, populations=None, country=None, former=None):
         """
         Build the OpenSearch document for one model instance.
 
         ``merged``: what ``merged_osm_ids`` found for it; ``twin``: what
         ``twin_fields`` did; ``populations``: what ``place_populations`` did;
         ``country``: the ISO 3166-1 alpha-2 of the country being built, which
-        says how its names read in Latin letters.
+        says how its names read in Latin letters; ``former``: the slugs earlier
+        packs gave it (search.former_slugs).
         """
         entries, slugs, names = self._ancestry(obj)
         doc = {
@@ -481,6 +484,7 @@ class LocationIndex:
             'names': obj.names or None,
             'names_all': names_all(obj.names),
             'slug': obj.slug,
+            'former_slugs': former or None,
             'center': (
                 {'lon': obj.center[0], 'lat': obj.center[1]} if obj.center else None
             ),
