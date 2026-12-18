@@ -229,8 +229,10 @@ KNOWN = {
     },
 
     'lu': {
-        'places': [('Luxembourg', 'Luxembourg'), ('Lëtzebuerg', 'Luxembourg'),
-                   ('Luxemburg', 'Luxembourg'), ('Esch-sur-Alzette', 'Esch-sur-Alzette'),
+        # Lëtzebuerg is the country's name in Luxembourgish, and the city's; Luxemburg both
+        # in German, once the country carries its names: the country comes first
+        'places': [('Luxembourg', 'Luxembourg'), ('Lëtzebuerg', 'Lëtzebuerg'),
+                   ('Luxemburg', 'Lëtzebuerg'), ('Esch-sur-Alzette', 'Esch-sur-Alzette'),
                    ('Esch-Uelzecht', 'Esch-sur-Alzette'), ('Differdange', 'Differdange'),
                    ('Déifferdeng', 'Differdange'), ('Dudelange', 'Dudelange'),
                    ('Ettelbruck', 'Ettelbruck'), ('Diekirch', 'Diekirch'),
@@ -279,7 +281,8 @@ KNOWN = {
     },
 
     'sm': {
-        'places': [('San Marino', 'Città di San Marino'), ('Città di San Marino', 'Città di San Marino'),
+        # San Marino is the country; its city is Città di San Marino
+        'places': [('San Marino', 'San Marino'), ('Città di San Marino', 'Città di San Marino'),
                    ('Serravalle', 'Serravalle'), ('Dogana', 'Dogana'), ('Borgo Maggiore', 'Borgo Maggiore'),
                    ('Domagnano', 'Domagnano'), ('Fiorentino', 'Fiorentino'), ('Acquaviva', 'Acquaviva'),
                    ('Faetano', 'Faetano'), ('Montegiardino', 'Montegiardino'), ('Chiesanuova', 'Chiesanuova')],
