@@ -239,6 +239,12 @@ class TestTheWordForAStreetByLanguage:
         ('Damrak 1, 1012 LG Amsterdam', ['1012 LG'], 'Damrak 1, Amsterdam', ['1']),
         ('Damrak 1, 1012lg Amsterdam', ['1012lg'], 'Damrak 1, Amsterdam', ['1']),
         ('Drottninggatan 5, 111 51 Stockholm', ['111 51'], 'Drottninggatan 5, Stockholm', ['5']),
+        # without a comma only with its letters, right after the house
+        ('Rue Pierre Thinnes 20 L-2614 Luxembourg', ['L-2614'], 'Rue Pierre Thinnes 20 Luxembourg', ['20']),
+        # the country's letters go with it
+        ('Damrak 1, NL-1012 LG Amsterdam', ['1012 LG'], 'Damrak 1, Amsterdam', ['1']),
+        ('Floriańska 14, PL-31-019 Kraków', ['31-019'], 'Floriańska 14, Kraków', ['14']),
+        ('Im Garsill 3, FL-9494 Schaan', ['FL-9494'], 'Im Garsill 3, Schaan', ['3']),
     ])
     def test_other_countries_postcodes_are_not_words(self, q, postcodes, required, numbers):
         """Read as words, none was a word any name had, and nothing had every word."""
@@ -255,9 +261,28 @@ class TestTheWordForAStreetByLanguage:
         'A12 Main 5',                            # a road, and a word
         'Laugavegur 1, Reykjavík',
         'Blanchardstown Corporate Park 2 221 Blanchardstown',  # the street's number, then the house
+        'Via 25 Aprile, 123 Milano',             # a street named with a number, then the house
+        'Flat 3, 221 Baker Street, London',      # a flat, then the house
+        'Suite 200, 1234 Main Street',           # a suite, then the house of a street
+        'Carretera N-340, 245, Estepona',        # a road, then the house
     ])
     def test_nor_are_these_postcodes(self, q):
         assert read_query(q).postcodes == []
+
+    @pytest.mark.parametrize('q,postcodes,kept,numbers', [
+        # the house is 350, not a postcode because there is another number
+        ('Empire State Building, 350 Fifth Avenue, New York, NY 10118', ['10118'], 'Fifth Avenue', ['350']),
+        ('Hôtel du Louvre, 120 Rue de Rivoli, 75001 Paris', ['75001'], 'Rue de Rivoli', ['120']),
+        # an American house and its quarter of the town, not a Dutch postcode
+        ('1234 SW 8th St, Miami, FL 33135', ['33135'], 'SW 8th', ['1234', '8th']),
+        ('1234 NE Main St, Portland, OR 97232', ['97232'], 'NE Main', ['1234']),
+        # a road with its letters, not a postcode with its country's
+        ('Carretera A-7052, 29010 Málaga', ['29010'], 'A-7052', ['7052']),
+    ])
+    def test_the_house_where_another_number_is_the_postcode(self, q, postcodes, kept, numbers):
+        reading = read_query(q)
+        assert (reading.postcodes, reading.numbers) == (postcodes, numbers)
+        assert kept in reading.scored
 
     def test_a_postcode_scores_in_the_forms_an_address_carries_it(self):
         """Luxembourg's addresses have 2614 where L-2614 is typed; Britain's IM2 4AP for im24ap."""

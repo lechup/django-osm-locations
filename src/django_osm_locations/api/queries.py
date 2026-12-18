@@ -10,7 +10,7 @@ from django.conf import settings
 
 from ..search.indexes import INDEXES, PREFIX_LONGEST
 from ..utils.twins import TWIN_OF
-from .street_words import fold, read_street_words, skipped_street_words
+from .street_words import ABBREVIATIONS, WITHOUT_A_DOT, fold, read_street_words, skipped_street_words
 
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 20
@@ -292,28 +292,35 @@ FIVE_DIGITS = re.compile(r'(?<![\w/-])\d{5}(?![\w/-])')
 # Man and Ireland: "Rue Pierre Thinnes 20, 2614 Luxembourg" found nothing.
 #
 # With the country's letters before it: L-2614, CH-8001, D-22299, S-111 51.
-# Spain writes its roads so, A-7052, so only beside a house number.
+# Spain writes its roads so, A-7052 and N-340, so only where a postcode
+# stands: see _where_a_postcode_stands.
 LETTERED = re.compile(r'(?<![\w-])[A-Za-z]{1,2}-(?:\d{4,5}|\d{3}(?: \d{2})?)(?![\w/-])')
 # Britain's and the Isle of Man's, SW1A 1AA, IM2 4AP: no name is shaped so.
 BRITISH = re.compile(r'(?<!\w)[A-Za-z]{1,2}\d[A-Za-z\d]? ?\d[A-Za-z]{2}(?!\w)')
 # Ireland's Eircode, X91 F974: its last four with a digit, or in capitals, as
 # "A12 Main" is not.
 EIRCODE = re.compile(r'(?<!\w)[A-Za-z]\d[\dWw] ?(?:(?=[A-Za-z]*\d)[A-Za-z\d]{4}|[A-Z]{4})(?!\w)')
-# The Netherlands', 1012 LG, in capitals -- "1012 de" is a number and a word --
-# or written together, 1012lg.
-DUTCH = re.compile(r'(?<!\w)\d{4}(?: [A-Z]{2}|[A-Za-z]{2})(?!\w)')
+# The Netherlands', written together, 1012lg, anywhere; and 1012 LG, in
+# capitals -- "1012 de" is a number and a word -- where a postcode stands,
+# as "1234 SW 8th St" and "1234 NE Main St" are an American house and its
+# quarter of the town.
+DUTCH = re.compile(r'(?<!\w)\d{4}[A-Za-z]{2}(?!\w)')
+DUTCH_SPACED = re.compile(r'(?<!\w)\d{4} [A-Z]{2}(?!\w)')
 # Sweden's, 111 51, and four digits or three -- Austria, Switzerland,
 # Liechtenstein, Luxembourg, Belgium, Denmark, Norway, Iceland -- where an
-# address puts its postcode: after the house and a comma, before the town.
-# "Rue du 8 Mai 1945 12" has a year after a word, "1600 Pennsylvania Avenue"
-# a house first, and "Blanchardstown Corporate Park 2 221" a house after the
-# street's own number; none is one.
+# address puts its postcode.
 SWEDISH = re.compile(r'(?<!\w)\d{3} \d{2}(?!\w)')
 SHORT = re.compile(r'(?<![\w/-])\d{3,4}(?![\w/-])')
-#: What stands before a postcode of SWEDISH or SHORT.
-AFTER_THE_HOUSE = re.compile(r',\s*$')
-#: What stands after it: the town.
-BEFORE_THE_TOWN = re.compile(r'\s+[^\W\d_]')
+#: What follows a postcode: the town, in words, and nothing else.
+THE_TOWN = re.compile(r'\s+[^\W\d_][^\d,]*')
+#: Words that say what follows is a street, not a town: "Suite 200, 1234
+#: Main Street". The abbreviations read without a dot, and what each of them
+#: stands for.
+STREET_KINDS = frozenset(WITHOUT_A_DOT) | frozenset(
+    fold(word) for words in ABBREVIATIONS.values() for word in words) | {'street'}
+#: The country's letters before a postcode, PL-31-019, NL-1012 LG: they go
+#: with it.
+COUNTRY_LETTERS = re.compile(r'(?<![\w-])[A-Za-z]{1,2}-$')
 # The flat after the house, "14 m. 3", "14 m 3", "14 lok. 3": dropped, since
 # no address goes down to the flat.
 FLAT = re.compile(r'(?<!\w)(\d[\w/-]*)\s+(?:m|lok|lokal|mieszk)\.?\s*\d[\w/-]*(?!\w)', re.IGNORECASE)
@@ -362,12 +369,6 @@ def five_digit_postcodes(text):
     return five if len(five) < len(numbers) else five[-1:]
 
 
-def _beside_a_house(text, match):
-    """Whether ``text`` has a house number other than ``match``."""
-    return any(number.span() != match.span() and not (number.start() < match.end() and match.start() < number.end())
-               for number in HOUSE_NUMBER.finditer(text))
-
-
 def other_postcodes(text):
     """
     The postcodes of ``text`` in the forms of other countries than Poland, as
@@ -383,18 +384,44 @@ def other_postcodes(text):
             (BRITISH, lambda m: True),
             (EIRCODE, lambda m: True),
             (DUTCH, lambda m: True),
-            (LETTERED, lambda m: _beside_a_house(text, m)),
+            # before LETTERED, which would take NL-1012 of NL-1012 LG
+            (DUTCH_SPACED, lambda m: _where_a_postcode_stands(text, m)),
+            (LETTERED, lambda m: _where_a_postcode_stands(text, m, after_a_comma=False)),
             (SWEDISH, lambda m: _where_a_postcode_stands(text, m)),
             (SHORT, lambda m: _where_a_postcode_stands(text, m))):
         found.extend(m for m in pattern.finditer(text) if free(m) and wanted(m))
     return sorted(found, key=lambda m: m.start())
 
 
-def _where_a_postcode_stands(text, match):
-    """After a comma, before the town, and beside a house number."""
+def _where_a_postcode_stands(text, match, after_a_comma=True):
+    """
+    Where an address puts its postcode: in its last part, with the town after
+    it and nothing else, and the house at an end of the part before it --
+    "Víðimelur 51, 107 Reykjavíkurborg", "20 Rue Pierre Thinnes, L-2614
+    Luxembourg". With the country's letters it stands out without a comma
+    too, right after the house: "Rue Pierre Thinnes 20 L-2614 Luxembourg".
+
+    Not wherever there is another number: in "Empire State Building, 350
+    Fifth Avenue, New York, NY 10118" the house is 350, in "Via 25 Aprile,
+    123 Milano" 123, in "Flat 3, 221 Baker Street, London" 221.
+    """
+    after = text[match.end():]
+    if not THE_TOWN.fullmatch(after) or any(fold(word.strip('.')) in STREET_KINDS for word in after.split()):
+        return False
     before = text[:match.start()]
-    return (any(c.isalpha() for c in before) and AFTER_THE_HOUSE.search(before) is not None
-            and BEFORE_THE_TOWN.match(text, match.end()) is not None and _beside_a_house(text, match))
+    letters = COUNTRY_LETTERS.search(before)
+    head, comma, part = before[:letters.start() if letters else len(before)].rpartition(',')
+    if part.strip():
+        words = part.split()
+        return not after_a_comma and len(words) > 1 and HOUSE_NUMBER.fullmatch(words[-1]) is not None
+    previous = head.rpartition(',')[2].split()
+    return bool(comma and previous) and any(HOUSE_NUMBER.fullmatch(word) for word in (previous[0], previous[-1]))
+
+
+def _cut_postcode(text, start, end):
+    """``text`` without the postcode at ``start``-``end``, and the country's letters before it."""
+    letters = COUNTRY_LETTERS.search(text, 0, start)
+    return text[:letters.start() if letters else start] + ' ' + text[end:]
 
 
 def postcode_forms(postcodes):
@@ -430,10 +457,11 @@ def read_query(q, languages=None):
     """
     text = q or ''
     postcodes = POSTCODE.findall(text)
-    text = POSTCODE.sub(' ', text)
+    for match in reversed(list(POSTCODE.finditer(text))):
+        text = _cut_postcode(text, match.start(), match.end())
     for match in reversed(other_postcodes(text)):
         postcodes.append(match.group())
-        text = text[:match.start()] + ' ' + text[match.end():]
+        text = _cut_postcode(text, match.start(), match.end())
     for match in reversed(five_digit_postcodes(text)):
         postcodes.append(match.group())
         text = text[:match.start()] + ' ' + text[match.end():]
