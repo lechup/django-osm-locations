@@ -541,15 +541,26 @@ def strict_clauses(reading):
             'operator': 'and',
         }
     }] if rest else []
-    clauses.extend({
-        'multi_match': {
-            'query': number,
-            'fields': ['name.words', 'ancestry_names.words', 'ancestry_latin.words', 'names_all.words',
-                       'postal_names.words'],
-            'type': 'best_fields',
-        }
-    } for number in numbers)
+    clauses.extend(whole_number_clause(number) for number in numbers)
     return clauses
+
+
+#: Where a number is looked for whole: the words of the name fields.
+WHOLE_WORD_FIELDS = ['name.words', 'ancestry_names.words', 'ancestry_latin.words', 'names_all.words',
+                     'postal_names.words']
+
+
+def whole_number_clause(number):
+    """
+    ``number`` as a word of its own, or with a single letter after it: asked
+    for "Floriańska 14 Kraków", 14a is the house after 14, as it was before
+    the number was whole, while "1st" or "140" is another number.
+    """
+    whole = {'multi_match': {'query': number, 'fields': WHOLE_WORD_FIELDS, 'type': 'best_fields'}}
+    if not number.isdigit():
+        return whole
+    lettered = [{'regexp': {field: {'value': number + '[a-z]'}}} for field in WHOLE_WORD_FIELDS]
+    return {'bool': {'minimum_should_match': 1, 'should': [whole] + lettered}}
 
 
 def build_query(q=None, within=None, bbox=None, near=None, radius=None,
