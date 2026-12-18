@@ -11,12 +11,12 @@ Run by ``locations_check_pack``; it was ``search_check.py`` beside the run.
 """
 import json
 import random
-import unicodedata
 
 from django.test import RequestFactory
 
 from ..api.views import SearchView
 from ..search.client import get_client, get_index_prefix
+from .api_check import plain
 from .samples import Samples, addressed_to
 
 SEED = 20261018
@@ -44,16 +44,6 @@ GOLDEN = {
     'pt': [('Lisboa, Alfama', 'Alfama')],
     'ua': [('Київ, Поділ', 'Подільський район')],
 }
-
-
-def plain(text):
-    """Without diacritics, for Latin script only: what a keyboard without them types."""
-    stripped = ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
-    stripped = stripped.replace('ł', 'l').replace('Ł', 'L').replace('ø', 'o').replace('đ', 'd')
-    if stripped == text or not all(ord(c) < 0x250 for c in stripped):
-        return None
-    return stripped
-
 
 
 def run(iso, out_path, samples_path=None, strict_city=True):
