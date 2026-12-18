@@ -399,6 +399,7 @@ class BaseImporter(object):
         self.country_boundary_members = None
         self.country_boundary = None      # prepared, for membership tests
         self.country_border = None        # the geometry itself
+        self.country_boundary_tags = None # its tags: what the country is called in other languages
 
         # Writes are buffered: one update_or_create per object dominated import
         # time. Keyed by the OSM id field each import path looks up on, and
@@ -484,6 +485,7 @@ class BaseImporter(object):
         print("Importing Coords and Nodes ended: %s, took: %s!\n" % (end, end - start))
 
         self.do_update_country_border()
+        self.do_update_country_names()
 
         # After the border, because each address is filtered against it as it
         # arrives, and this pass keeps nothing to filter afterwards.
@@ -541,6 +543,28 @@ class BaseImporter(object):
             print("Border of %s taken from the extract.\n" % self.country)
             return
         self._rebuild_country_border(self.country)
+
+    def do_update_country_names(self):
+        """
+        What the country is called in other languages, from its admin_level=2 relation.
+
+        The Country row is made from what the importer declares -- a name and
+        a slug -- and the relation was read for its border alone, so no
+        country had a translation. Asked in English, every path began
+        "Ísland", in German "Lëtzebuerg", in Polish "Éire / Ireland", while
+        each region under the country was translated; and "Irlandia" did not
+        find Ireland. A translation the row has and the relation does not is
+        kept.
+        """
+        names = language_names(self.country_boundary_tags or {})
+        if not names:
+            return
+        merged = dict(self.country.names or {}, **names)
+        if merged == self.country.names:
+            return
+        self.country.names = merged
+        self.country.save(update_fields=['names'])
+        print("Names of %s taken from the extract: %d languages.\n" % (self.country, len(names)))
 
     @classmethod
     def update_country_border(cls, slug):
@@ -662,6 +686,7 @@ class BaseImporter(object):
             tags = self._tags_to_dict(relation)
             if self._is_country_boundary(tags):
                 self.country_boundary_members = members
+                self.country_boundary_tags = tags
                 for ref, kind, _role in members:
                     if kind == 'w':
                         self.needed_way_ids.add(ref)
