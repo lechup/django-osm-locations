@@ -45,16 +45,37 @@ class TestCountryNames:
 
     def test_grammar_is_not_a_language(self, country):
         update(importer_for(country, {'name:en': 'Iceland', 'name:genitive': 'Íslands',
-                                      'name:lij': 'Islanda'}))
+                                      'name:lij': 'Islanda', 'admin_level': '2'}))
         country.refresh_from_db()
         assert country.names == {'en': 'Iceland', 'lij': 'Islanda'}
 
     def test_a_translation_only_the_row_has_is_kept(self, country):
         country.names = {'en': 'Old Iceland', 'xx': 'Kept'}
         country.save(update_fields=['names'])
-        update(importer_for(country, {'name:en': 'Iceland'}))
+        update(importer_for(country, {'name:en': 'Iceland', 'admin_level': '2'}))
         country.refresh_from_db()
         assert country.names == {'en': 'Iceland', 'xx': 'Kept'}
+
+    def test_not_from_a_states_relation(self, country):
+        """A state of the United States is imported with its own relation as the border."""
+        update(importer_for(country, {'name': 'California', 'name:en': 'California', 'admin_level': '4',
+                                      'ISO3166-2': 'US-CA'}))
+        country.refresh_from_db()
+        assert not country.names
+
+    def test_no_other_languages_latin_letters_where_its_own_are_latin(self, country):
+        """Ísland in en-GB, with no translation, was given name:ja-Latn."""
+        update(importer_for(country, {'name': 'Ísland', 'name:en': 'Iceland', 'name:ja-Latn': 'Aisurando',
+                                      'name:sr-Latn': 'Island', 'admin_level': '2'}))
+        country.refresh_from_db()
+        assert country.names == {'en': 'Iceland'}
+
+    def test_but_kept_where_its_own_are_not(self):
+        georgia = Country.objects.create(iso2='XG', iso3='XGX', un=998, name='საქართველო', slug='xg')
+        update(importer_for(georgia, {'name': 'საქართველო', 'name:en': 'Georgia',
+                                      'name:ka-Latn': 'Sakartvelo', 'admin_level': '2'}))
+        georgia.refresh_from_db()
+        assert georgia.names == {'en': 'Georgia', 'ka-Latn': 'Sakartvelo'}
 
     @pytest.mark.parametrize('tags', [None, {}, {'name': 'Ísland', 'admin_level': '2'}])
     def test_no_relation_or_no_translation_leaves_the_row(self, country, tags):

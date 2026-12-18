@@ -18,6 +18,7 @@ from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street, \
     MergeMultiline, array_agg_ordered
 from ....conf import get_cache_dir
 from ....utils.progress import progress, show_progress_default  # noqa: F401
+from ....utils.romanize import romanize
 from ....utils.same_place import differently_written, same_place
 from ....utils.wikidata import item_id
 from ....utils.settlements import streets_of
@@ -555,8 +556,21 @@ class BaseImporter(object):
         each region under the country was translated; and "Irlandia" did not
         find Ireland. A translation the row has and the relation does not is
         kept.
+
+        Only from a country's relation: a state of the United States is
+        imported with its own as the border, and California is not what the
+        United States is called in English. And no other language's Latin
+        letters where the country writes its name in them: Iceland's relation
+        has name:ja-Latn and name:sr-Latn, and a language with no translation
+        of its own is given the name romanized (api.localize.latin_name) --
+        "Ísland" asked for in en-GB came out a Japanese transcription.
         """
-        names = language_names(self.country_boundary_tags or {})
+        tags = self.country_boundary_tags or {}
+        if tags.get('admin_level') != '2':
+            return
+        names = language_names(tags)
+        if not romanize(tags.get('name') or self.country.name):
+            names = {key: value for key, value in names.items() if not key.endswith('-Latn')}
         if not names:
             return
         merged = dict(self.country.names or {}, **names)
