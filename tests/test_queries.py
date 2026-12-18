@@ -224,6 +224,23 @@ class TestTheWordForAStreetByLanguage:
         reading = read_query(q)
         assert reading.postcodes == [] and reading.required == q
 
+    @pytest.mark.parametrize('q,required,numbers', [
+        ('Ålekistevej 95, 2. th., Københavns Kommune', 'Ålekistevej 95, Københavns Kommune', ['95']),
+        ('Ålekistevej 95 st. tv., København', 'Ålekistevej 95, København', ['95']),
+        ('Nørrebrogade 12, 3. sal, København', 'Nørrebrogade 12, København', ['12']),
+        ('Storgatan 5 lgh 1101, Stockholm', 'Storgatan 5, Stockholm', ['5']),
+        ('Mannerheimintie 5 A 12, Helsinki', 'Mannerheimintie 5, Helsinki', ['5']),
+        ('Mannerheimintie 5 B 2', 'Mannerheimintie 5', ['5']),
+    ])
+    def test_other_countries_flats_are_dropped(self, q, required, numbers):
+        """No address goes down to the flat, and no name has its words."""
+        reading = read_query(q)
+        assert (reading.required, reading.numbers) == (required, numbers)
+
+    @pytest.mark.parametrize('q', ['5th Avenue 12, New York', 'Kerkstraat 12 A, Utrecht', 'Østergade 2, Odense'])
+    def test_nor_is_anything_else_a_flat(self, q):
+        assert read_query(q).required == q
+
     @pytest.mark.parametrize('q,postcodes,required,numbers', [
         # four digits or three after the house, before the town
         ('Im Garsill 3, 9494 Schaan', ['9494'], 'Im Garsill 3, Schaan', ['3']),
