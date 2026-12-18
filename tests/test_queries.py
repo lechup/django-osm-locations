@@ -9,13 +9,16 @@ import re
 import pytest
 
 from django_osm_locations.api.queries import (
+    FOLDED_WEIGHT,
     WHOLE_WORD_FIELDS,
     QueryError,
     apply_scoring,
     build_body,
     build_query,
     build_sort,
+    exact_name_functions,
     exclude_types,
+    folded_forms,
     parse_bbox,
     parse_near,
     parse_page,
@@ -23,7 +26,6 @@ from django_osm_locations.api.queries import (
     parse_within,
     postcode_forms,
     read_query,
-    typed_as_one,
     within_the_prefixes,
     whole_number_clause,
     whole_numbers,
@@ -792,13 +794,22 @@ class TestQuery:
         assert whole_number_clause('12a') == {
             'multi_match': {'query': '12a', 'fields': WHOLE_WORD_FIELDS, 'type': 'best_fields'}}
 
-    @pytest.mark.parametrize('word,folded', [
-        ('Aeulestrasse', 'Aulestrasse'), ('Koebenhavn', 'Kobenhavn'), ('Aalekistevej', 'Alekistevej'),
-        ('Muenchen', 'Munchen'), ('Rue', None), ('Gajcego', None), ('Floriańska', None),
+    @pytest.mark.parametrize('word,forms', [
+        ('Aeulestrasse', ['Aulestrasse']), ('Koebenhavn', ['Kobenhavn']), ('Aalekistevej', ['Alekistevej']),
+        ('Muenchen', ['Munchen']), ('Rue', []), ('Gajcego', []), ('Floriańska', []),
+        # a pair spelt so beside one typed for a letter: Saarbrücken, Læsø (the index keeps æ as ae)
+        ('Saarbruecken', ['Sarbrucken', 'Saarbrucken', 'Sarbruecken']), ('Laesoe', ['Laso', 'Laeso', 'Lasoe']),
+        # too short folded: the start of every name so spelt
+        ('Haag', []), ('Aach', []), ('Goes', []),
+        # the ue of au, eu and qu is no ü
+        ('Bauer', []), ('Neue', []), ('Feuer', []), ('Quelle', []), ("Queen's", []),
+        # nor one that ends a word
+        ('Avenue', []), ('Montague', []),
+        ("dell'Aeroporto", ["dell'Aroporto"]),
     ])
-    def test_letters_typed_as_two_are_read_as_one(self, word, folded):
+    def test_letters_typed_as_two_are_read_as_one(self, word, forms):
         """The index folds ä to a and ø to o: Äulestrasse is aulestrasse there, and Aeulestrasse no word."""
-        assert typed_as_one(word) == folded
+        assert folded_forms(word) == forms
 
     def test_a_word_typed_as_two_is_found_either_way(self):
         must = build_query(q='Aeulestrasse 22, Vaduz')['bool']['must']
@@ -807,6 +818,8 @@ class TestQuery:
                   and all('multi_match' in s for s in c['bool']['should'])]
         assert [[c['multi_match']['query'] for c in e['should']] for e in either] == [['Aeulestrasse', 'Aulestrasse']]
         assert either[0]['minimum_should_match'] == 1
+        # one analyzer across the fields, as the rest of what is required
+        assert {c['multi_match']['type'] for c in either[0]['should']} == {'cross_fields'}
 
     def test_either_way_cut_to_the_indexed_starts(self):
         """Typed as two and longer than twenty letters, as Haeuptlingsruhestrasse."""
@@ -815,10 +828,31 @@ class TestQuery:
         assert [[c['multi_match']['query'] for c in e['should']] for e in either] == [
             ['Haeuptlingsruhestras', 'Hauptlingsruhestrass']]
 
-    def test_and_scores_either_way(self):
-        should = build_query(q='Aeulestrasse 22, Vaduz')['bool']['should']
-        assert 'Aulestrasse' in should[0]['multi_match']['query']
-        assert 'Aulestrasse' in should[1]['multi_match']['query']
+    @pytest.mark.parametrize('q,rest', [("Queen's Gate, London", "Queen's Gate, London"),
+                                        ("Via dell'Aeroporto, Roma", 'Via, Roma')])
+    def test_a_word_with_an_apostrophe_is_one(self, q, rest):
+        """As the index keeps it: split, "'s" was a word to find, and "aeroporto" the start of none."""
+        must = build_query(q=q)['bool']['must']
+        assert must[0]['multi_match']['query'] == rest
+
+    def test_words_all_typed_as_two_need_no_more(self):
+        """The hyphen alone between them is no word, and as one it found nothing."""
+        must = build_query(q='Koeln-Muelheim')['bool']['must']
+        assert all('multi_match' not in c for c in must)
+        assert len(must) == 2
+
+    def test_and_scores_the_better_form(self):
+        """Each form whole, the folded one below: "Coeur d'Alene" keeps the whole name's weight."""
+        should = build_query(q="Coeur d'Alene")['bool']['should']
+        typed, folded = should[0]['dis_max']['queries']
+        assert typed['multi_match']['query'] == "Coeur d'Alene" and 'boost' not in typed['multi_match']
+        assert folded['multi_match']['query'] == "Cour d'Alene"
+        assert folded['multi_match']['boost'] == FOLDED_WEIGHT
+        assert [q['multi_match']['query'] for q in should[1]['dis_max']['queries']] == ["Coeur d'Alene", "Cour d'Alene"]
+
+    def test_a_folded_whole_is_left_to_the_whole_name(self):
+        """"Aalen" typed: Alen is not tried as a whole name above Aalen."""
+        assert exact_name_functions('Aalen') == []
 
     def test_nothing_changes_without_one(self):
         must = build_query(q='Gajcego 14, Łódź')['bool']['must']
