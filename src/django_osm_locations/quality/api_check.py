@@ -22,7 +22,7 @@ import unicodedata
 from django.test import RequestFactory
 from django.urls import resolve
 
-from ..api.queries import DIVISION_NAMED_WEIGHT, type_boosts
+from ..api.street_words import fold
 from ..search.client import get_client, get_index_prefix
 from .known import HABITS, KNOWN
 from .samples import Samples, addressed_to
@@ -31,15 +31,29 @@ SEED = 20261031
 CITIES, PER_CITY = 10, 5
 
 
-def weighed(location):
+#: What each type is worth to the known questions when its whole name is
+#: typed: the API's weights as the user settled them (DEFAULT_TYPE_BOOSTS,
+#: and DIVISION_NAMED_WEIGHT of 2026-12-09), kept here rather than read from
+#: the API, which the questions are there to check -- weights changed there
+#: would otherwise change what the questions expect with them.
+NAMED_WEIGHTS = {'countries': 8.0, 'country-subareas': 5.0, 'places': 4.0, 'place-subareas': 2.0}
+DIVISION_NAMED = 0.5
+
+
+def weighed(location, typed=None):
     """
-    What the API makes of ``location`` when its whole name is typed, before
-    the text: its type's weight, a division's halved (DIVISION_NAMED_WEIGHT),
-    times log2p of its size -- its people, else its place's, else its area
+    What the API makes of ``location`` for ``typed``, before the text: its
+    type's weight, a division's halved where ``typed`` is its whole name or
+    a translation of it (api.queries.division_named_functions), times log2p
+    of its size -- its people, else its place's, else its area
     (api.queries.apply_scoring).
     """
     kind = location.get('type')
-    weight = type_boosts().get(kind, 1.0) * (DIVISION_NAMED_WEIGHT if kind == 'country-subareas' else 1.0)
+    weight = NAMED_WEIGHTS.get(kind, 1.0)
+    if kind == 'country-subareas' and typed:
+        names = [location.get('name')] + list(location.get('names_all') or [])
+        if fold(' '.join(typed.split())) in {fold(n) for n in names if n}:
+            weight *= DIVISION_NAMED
     people = location.get('population') or 0
     if kind == 'place-subareas' and location.get('place_population'):
         people = 0
@@ -219,9 +233,13 @@ def run(iso, out_path, samples_path=None, strict_city=True):
         hits, data, ms = results(q=q)
         found = find(hits, the_city(city))
         def called_as_typed(h):
-            """Its name as typed, or without its diacritics where none were typed: not Lodz for Łódź."""
+            """
+            A place in the city called as typed -- or without its diacritics
+            where none were typed: not Lodz for Łódź.
+            """
             name, typed = h['name'].lower(), q.lower()
-            return name == typed or (plain(q) is None and (plain(h['name']) or name).lower() == typed)
+            return (city['slug'] in (h.get('ancestry_slugs') or [])
+                    and (name == typed or (plain(q) is None and (plain(h['name']) or name).lower() == typed)))
 
         ok = found is not None and all(
             h['name'] == city['name'] or (h['type'] == 'places' and called_as_typed(h))
@@ -383,7 +401,7 @@ def run(iso, out_path, samples_path=None, strict_city=True):
 
     known = KNOWN.get(ISO)
     if known:
-        def named(name, within=None, size=200):
+        def named(name, within=None, typed=None, size=200):
             """
             What is called ``name`` in the data, inside ``within`` when that is
             given: of all so called, the one the API weighs most for its whole
@@ -400,12 +418,12 @@ def run(iso, out_path, samples_path=None, strict_city=True):
             found = []
             for index in ('countries', 'country-subareas', 'places', 'place-subareas'):
                 found += [h['_source'] for h in raw(index, {
-                    'size': size, '_source': ['slug', 'type', 'population', 'place_population', 'area',
-                                              'ancestry'],
+                    'size': size, '_source': ['slug', 'type', 'name', 'names_all', 'population',
+                                              'place_population', 'area', 'ancestry'],
                     'query': {'term': {'name.keyword': name}}})]
             if within:
                 found = [f for f in found if any(e.get('name') == within for e in f.get('ancestry') or [])]
-            return max(found, key=weighed, default=None)
+            return max(found, key=lambda f: weighed(f, typed or name), default=None)
 
         def city_slugs(name):
             """A city by its name in the data: the most populous place so called, and every division."""
@@ -445,7 +463,7 @@ def run(iso, out_path, samples_path=None, strict_city=True):
             record('known', 'admin_level={}'.format(level), label, ok, detail=detail, ms=ms)
 
         for typed, name, *within in known.get('places', []):
-            meant = named(name, *within)
+            meant = named(name, *within, typed=typed)
             if meant is None:
                 record('known', 'place', typed, False, detail='no {!r} in the data'.format(name))
                 continue

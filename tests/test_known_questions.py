@@ -118,26 +118,40 @@ class TestWithoutDiacritics:
 class TestWhatANameMeans:
     """
     The known questions expect, of all things so called, the one the API
-    weighs most for its whole name: not the most populous, nor a place first.
+    weighs most for the name typed: not the most populous, nor a place first.
     """
 
-    def most(self, *found):
-        return max(found, key=weighed)['slug']
+    def most(self, typed, *found):
+        return max(found, key=lambda f: weighed(f, typed))['slug']
 
     def test_the_city_before_its_council(self):
-        """Dublin City Council, a division, has the city's people."""
-        assert self.most({'slug': 'council', 'type': 'country-subareas', 'population': 592713},
-                         {'slug': 'city', 'type': 'places', 'population': 592713}) == 'city'
+        """Dublin City Council, a division, has the city's people; its whole name typed halves it."""
+        assert self.most('Dublin', {'slug': 'council', 'type': 'country-subareas', 'name': 'Dublin',
+                                    'population': 592713},
+                         {'slug': 'city', 'type': 'places', 'name': 'Dublin', 'population': 592713}) == 'city'
+
+    def test_but_not_where_the_division_was_called_otherwise(self):
+        """Den Bosch is not among the municipality's names: the API does not halve it."""
+        assert self.most('Den Bosch', {'slug': 'gemeente', 'type': 'country-subareas',
+                                       'name': "'s-Hertogenbosch", 'population': 160000},
+                         {'slug': 'city', 'type': 'places', 'name': "'s-Hertogenbosch",
+                          'population': 100000}) == 'gemeente'
+
+    def test_a_translation_typed_halves_it_too(self):
+        assert self.most('Baile Átha Cliath', {'slug': 'council', 'type': 'country-subareas', 'name': 'Dublin',
+                                               'names_all': ['Baile Átha Cliath'], 'population': 592713},
+                         {'slug': 'city', 'type': 'places', 'name': 'Dublin', 'population': 592713}) == 'city'
 
     def test_the_country_before_a_hamlet(self):
-        assert self.most({'slug': 'nl', 'type': 'countries', 'area': 41850.0},
+        assert self.most('Nederland', {'slug': 'nl', 'type': 'countries', 'area': 41850.0},
                          {'slug': 'hamlet', 'type': 'places', 'area': 0.2}) == 'nl'
 
     def test_the_region_before_a_hamlet(self):
         """A region's size still tells against a hamlet's: "Kent" is the county."""
-        assert self.most({'slug': 'tirol', 'type': 'country-subareas', 'population': 771304},
+        assert self.most('Tirol', {'slug': 'tirol', 'type': 'country-subareas', 'name': 'Tirol',
+                                   'population': 771304},
                          {'slug': 'hamlet', 'type': 'places', 'population': 40}) == 'tirol'
 
     def test_the_town_before_a_country_of_two_square_kilometres(self):
-        assert self.most({'slug': 'mc', 'type': 'countries', 'area': 2.0},
+        assert self.most('Monaco', {'slug': 'mc', 'type': 'countries', 'area': 2.0},
                          {'slug': 'monaco', 'type': 'places', 'population': 38350}) == 'monaco'
