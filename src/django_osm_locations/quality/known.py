@@ -229,9 +229,10 @@ KNOWN = {
     },
 
     'lu': {
-        # Lëtzebuerg is the country's name in Luxembourgish, and the city's: the country comes first
+        # Lëtzebuerg is the country's name in Luxembourgish, and the city's; Luxemburg both
+        # in German, once the country carries its names: the country comes first
         'places': [('Luxembourg', 'Luxembourg'), ('Lëtzebuerg', 'Lëtzebuerg'),
-                   ('Luxemburg', 'Luxembourg'), ('Esch-sur-Alzette', 'Esch-sur-Alzette'),
+                   ('Luxemburg', 'Lëtzebuerg'), ('Esch-sur-Alzette', 'Esch-sur-Alzette'),
                    ('Esch-Uelzecht', 'Esch-sur-Alzette'), ('Differdange', 'Differdange'),
                    ('Déifferdeng', 'Differdange'), ('Dudelange', 'Dudelange'),
                    ('Ettelbruck', 'Ettelbruck'), ('Diekirch', 'Diekirch'),
