@@ -11,6 +11,7 @@ import pytest
 from django_osm_locations.api.queries import (
     WHOLE_WORD_FIELDS,
     QueryError,
+    apply_scoring,
     build_body,
     build_query,
     build_sort,
@@ -20,6 +21,7 @@ from django_osm_locations.api.queries import (
     parse_page,
     parse_types,
     parse_within,
+    postcode_forms,
     read_query,
     within_the_prefixes,
     whole_number_clause,
@@ -221,6 +223,52 @@ class TestTheWordForAStreetByLanguage:
     def test_alone_five_digits_are_a_house_number(self, q):
         reading = read_query(q)
         assert reading.postcodes == [] and reading.required == q
+
+    @pytest.mark.parametrize('q,postcodes,required,numbers', [
+        # four digits or three after the house, before the town
+        ('Im Garsill 3, 9494 Schaan', ['9494'], 'Im Garsill 3, Schaan', ['3']),
+        ('Rue Pierre Thinnes 20, 2614 Luxembourg', ['2614'], 'Rue Pierre Thinnes 20, Luxembourg', ['20']),
+        ('Víðimelur 51, 107 Reykjavíkurborg', ['107'], 'Víðimelur 51, Reykjavíkurborg', ['51']),
+        ('Vesterbrogade 12, 1620 København V', ['1620'], 'Vesterbrogade 12, København V', ['12']),
+        # with the country's letters
+        ('20 Rue Pierre Thinnes, L-2614 Luxembourg', ['L-2614'], '20 Rue Pierre Thinnes, Luxembourg', ['20']),
+        # Britain's, the Isle of Man's, Ireland's, the Netherlands', Sweden's
+        ('5 Victoria Avenue, Douglas IM2 4AP', ['IM2 4AP'], '5 Victoria Avenue, Douglas', ['5']),
+        ('Downing Street, SW1A 2AA', ['SW1A 2AA'], 'Downing Street', []),
+        ('57 John Street, Waterford X91 F974', ['X91 F974'], '57 John Street, Waterford', ['57']),
+        ('Damrak 1, 1012 LG Amsterdam', ['1012 LG'], 'Damrak 1, Amsterdam', ['1']),
+        ('Damrak 1, 1012lg Amsterdam', ['1012lg'], 'Damrak 1, Amsterdam', ['1']),
+        ('Drottninggatan 5, 111 51 Stockholm', ['111 51'], 'Drottninggatan 5, Stockholm', ['5']),
+    ])
+    def test_other_countries_postcodes_are_not_words(self, q, postcodes, required, numbers):
+        """Read as words, none was a word any name had, and nothing had every word."""
+        reading = read_query(q)
+        assert (reading.postcodes, reading.required, reading.numbers) == (postcodes, required, numbers)
+
+    @pytest.mark.parametrize('q', [
+        '1600 Pennsylvania Avenue, Washington',   # the house first
+        'Rue du 8 Mai 1945 12, Paris',           # a year after a word
+        '3 Maja 123, Kraków',                    # a house after a word
+        'Storgatan 5 lgh 1101, Stockholm',       # a flat
+        'Springfield, 123 Main Street',          # the town, then the house
+        'A-7052 Málaga',                         # a road, beside no house
+        'A12 Main 5',                            # a road, and a word
+        'Laugavegur 1, Reykjavík',
+        'Blanchardstown Corporate Park 2 221 Blanchardstown',  # the street's number, then the house
+    ])
+    def test_nor_are_these_postcodes(self, q):
+        assert read_query(q).postcodes == []
+
+    def test_a_postcode_scores_in_the_forms_an_address_carries_it(self):
+        """Luxembourg's addresses have 2614 where L-2614 is typed; Britain's IM2 4AP for im24ap."""
+        forms = postcode_forms(['L-2614', 'im24ap', 'x91f974', '1012lg', '111 51'])
+        assert {'2614', 'L-2614', 'IM2 4AP', 'X91 F974', '1012 LG', '1012LG', '11151', '111 51'} <= set(forms)
+
+    def test_the_scoring_asks_for_every_form(self):
+        query = apply_scoring({'match_all': {}}, q='Rue Pierre Thinnes 20, L-2614 Luxembourg')
+        terms = [f['filter']['terms']['postcode'] for f in query['function_score']['functions']
+                 if 'terms' in f.get('filter', {}) and 'postcode' in f['filter']['terms']]
+        assert terms and {'2614', 'L-2614'} <= set(terms[0])
 
     @pytest.mark.parametrize('q', ['Floriańska 14 m. 3', 'Floriańska 14 m 3', 'Floriańska 14 M.3',
                                    'Floriańska 14 lok. 3', 'Floriańska 14 lokal 3'])
