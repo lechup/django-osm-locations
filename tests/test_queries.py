@@ -784,9 +784,20 @@ class TestLongWords:
         # twenty is still whole
         ('Abcdefghijklmnopqrst', 'Abcdefghijklmnopqrst'),
         ('Floriańska 14, Kraków', 'Floriańska 14, Kraków'),
+        # a Hangul syllable is one letter to the index, though fold takes it apart
+        ('서울특별시강남구', '서울특별시강남구'),
+        # each Chinese character is a word of its own to the tokenizer
+        ('北京市朝阳区建国门外大街1号国贸大厦写字楼', '北京市朝阳区建国门外大街1号国贸大厦写字楼'),
     ])
     def test_a_word_is_cut_to_the_longest_start_indexed(self, text, cut):
         assert within_the_prefixes(text) == cut
+
+    def test_in_one_pass(self):
+        """Anyone may type a word of thousands of letters."""
+        import time
+        start = time.perf_counter()
+        assert within_the_prefixes('a' * 100000) == 'a' * 20
+        assert time.perf_counter() - start < 1
 
     def test_the_strict_clause_asks_for_the_start(self):
         must = build_query(q='Lindarberg 82, Hafnarfjarðarkaupstaður')['bool']['must']

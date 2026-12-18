@@ -501,14 +501,25 @@ def found_as_typed(q, source, languages=None):
     return not pieces or any(word.startswith(pieces[-1]) for word in have)
 
 
-#: A word as the standard tokenizer cuts one, near enough.
-WORD = re.compile(r'[^\W_]+')
+#: A word as the standard tokenizer cuts one, near enough. Chinese and
+#: Japanese characters are each a word of their own there, and never cut.
+WORD = re.compile(r'[^\W_\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+')
+
+
+def _indexed_length(char):
+    """
+    How many letters ``char`` is to the index: ß two, as asciifolding makes
+    it, ð one, an accent alone none, and one a letter asciifolding leaves as
+    it is -- Hangul, which ``fold`` would take apart into its jamo, Cyrillic.
+    """
+    folded = fold(char)
+    return len(folded) if folded.isascii() else 1
 
 
 def within_the_prefixes(text):
     """
     ``text`` with every word cut to the longest start of a word the index
-    holds (PREFIX_LONGEST letters, as folded: ß is two).
+    holds (PREFIX_LONGEST letters, as the index counts them).
 
     The name fields are indexed as the starts of their words, up to twenty
     letters, and a query is not cut: "Hafnarfjarðarkaupstaður", typed whole,
@@ -516,11 +527,15 @@ def within_the_prefixes(text):
     Hafnarfjörður asked for by its municipality's name went unfound, and the
     fallback to any word answered with the street -- 21 of Iceland's checked
     addresses. Long compounds are as common in German, Dutch and Finnish.
+
+    One pass over each word: a query is typed by anyone, at any length.
     """
     def cut(match):
-        word = match.group()
-        while len(fold(word)) > PREFIX_LONGEST:
-            word = word[:-1]
+        word, letters = match.group(), 0
+        for at, char in enumerate(word):
+            letters += _indexed_length(char)
+            if letters > PREFIX_LONGEST:
+                return word[:at]
         return word
     return WORD.sub(cut, text)
 
