@@ -469,6 +469,44 @@ def _asked_once(client):
         transport.retry_on_timeout = retry
 
 
+def packed_under(indexes):
+    """
+    The prefix a pack's indexes were written under: ``locations`` for every
+    published pack, whose names are ``<prefix>-<type>-<token>-<stamp>``.
+
+    None when the names say nothing of it, or disagree.
+    """
+    found = set()
+    for index in indexes:
+        for name in sorted(INDEXES, key=len, reverse=True):
+            at = index.find('-{}-'.format(name))
+            if at > 0:
+                found.add(index[:at])
+                break
+        else:
+            return None
+    return found.pop() if len(found) == 1 else None
+
+
+def renamed(indexes, packed, prefix):
+    """
+    ``(names, rename)``: what the pack's indexes are called once restored
+    under ``prefix``, and what `restore` is given to call them that.
+
+    A site reads only the aliases of its own prefix, so a pack restored
+    under the names it was packed with joins the aliases of whichever site
+    has that prefix -- ``locations``, the default. Two sites sharing one
+    cluster, each with its own country, need the second pack restored under
+    the second site's prefix: ``locations-places-de-...`` as
+    ``locations-de-places-de-...``.
+    """
+    if packed == prefix:
+        return list(indexes), None
+    return (['{}{}'.format(prefix, index[len(packed):]) for index in indexes],
+            {'rename_pattern': '^{}-(.+)$'.format(re.escape(packed)),
+             'rename_replacement': '{}-$1'.format(prefix)})
+
+
 def point_aliases(indexes, client=None, prefix=None):
     """
     Put restored indexes under their aliases without evicting anything.

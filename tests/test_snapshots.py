@@ -1018,3 +1018,87 @@ class TestTheLoaderChecksTheVersion:
         client, out = self._load(monkeypatch, None)
         assert 'made before packs said what built them' in out
         assert client.snapshot.restored
+
+
+class TestASiteOfItsOwnPrefix:
+    """
+    A pack is written under ``locations``; a second site sharing the cluster
+    reads only the aliases of its own prefix, so the pack is restored under
+    that one, and every name after the restore is the name it came back as.
+    """
+
+    PACKED = ['locations-place-subareas-de-20261214000000', 'locations-places-de-20261214000000',
+              'locations-streets-de-20261214000000']
+    LOADED = ['locations-de-place-subareas-de-20261214000000',
+              'locations-de-places-de-20261214000000', 'locations-de-streets-de-20261214000000']
+    POLAND = {'locations-streets': ['locations-streets-pl-20261217000000'],
+              'locations-places': ['locations-places-pl-20261217000000']}
+
+    def test_the_prefix_a_pack_was_written_under(self):
+        assert snapshots.packed_under(self.PACKED) == 'locations'
+        assert snapshots.packed_under(self.LOADED) == 'locations-de'
+        assert snapshots.packed_under(['locations-countries-us-1', 'locations-country-subareas-us-1']) \
+            == 'locations'
+
+    def test_names_that_say_nothing_or_disagree_give_none(self):
+        assert snapshots.packed_under(['i']) is None
+        assert snapshots.packed_under(self.PACKED + self.LOADED) is None
+
+    def test_under_its_own_prefix_nothing_is_renamed(self):
+        assert snapshots.renamed(self.PACKED, 'locations', 'locations') == (self.PACKED, None)
+
+    def test_under_another_the_restore_is_told_the_new_names(self):
+        names, rename = snapshots.renamed(self.PACKED, 'locations', 'locations-de')
+        assert names == self.LOADED
+        assert rename == {'rename_pattern': '^locations-(.+)$',
+                          'rename_replacement': 'locations-de-$1'}
+
+    def _load(self, monkeypatch, client, prefix='locations-de'):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: prefix)
+        packed = self.PACKED
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': snapshot, 'state': 'SUCCESS', 'indices': packed,
+            'shards': {'successful': 3, 'total': 3}}]}
+        out = StringIO()
+        call_command('locations_import_snapshot', 'de-2026-12-14', stdout=out)
+        return out.getvalue()
+
+    def test_the_pack_joins_only_its_own_sites_aliases(self, monkeypatch):
+        client = FakeClient(aliases=self.POLAND)
+        out = self._load(monkeypatch, client)
+        _, body, _ = client.snapshot.restored[0]
+        assert body['rename_pattern'] == '^locations-(.+)$'
+        assert body['rename_replacement'] == 'locations-de-$1'
+        assert client.indices.alias_actions == [
+            {'add': {'index': index, 'alias': alias}} for index, alias in zip(
+                self.LOADED, ['locations-de-place-subareas', 'locations-de-places',
+                              'locations-de-streets'])]
+        assert client.indices.deleted == []
+        assert 'restored under locations-de-, not locations- as packed' in out
+
+    def test_the_default_prefix_restores_it_as_packed(self, monkeypatch):
+        client = FakeClient()
+        self._load(monkeypatch, client, prefix='locations')
+        _, body, _ = client.snapshot.restored[0]
+        assert 'rename_pattern' not in body
+        assert {a['add']['index'] for a in client.indices.alias_actions} == set(self.PACKED)
+
+    def test_already_loaded_is_asked_of_the_new_names(self, monkeypatch):
+        client = FakeClient(existing=self.LOADED)
+        out = self._load(monkeypatch, client)
+        assert 'de-2026-12-14: already loaded' in out
+        assert client.snapshot.restored == []
+
+    def test_a_clash_is_found_among_the_new_names(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient(existing=self.LOADED[:1] + self.PACKED)
+        with pytest.raises(CommandError, match='Partly loaded: locations-de-place-subareas'):
+            self._load(monkeypatch, client)
+        assert client.snapshot.restored == []

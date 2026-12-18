@@ -19,8 +19,10 @@ from ...search.snapshots import (
     DEFAULT_REPOSITORY_PATH,
     describe,
     forget_repository,
+    packed_under,
     point_aliases,
     register_repository,
+    renamed,
     repository_for,
     restore,
     retire_older,
@@ -173,6 +175,13 @@ class Command(BaseCommand):
         if not indexes:
             raise CommandError('Snapshot {} holds no indexes.'.format(name))
         self._check_version(name, snapshot.get('metadata') or {}, options)
+        # under this site's prefix, not the one it was packed under: another
+        # site sharing the cluster reads the aliases of that one (names that
+        # say nothing of a prefix are restored as they are)
+        packed = packed_under(indexes) or prefix
+        indexes, rename = renamed(indexes, packed, prefix)
+        if rename:
+            self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
         if all(client.indices.exists(index=i) for i in indexes):
             self.stdout.write('{}: already loaded'.format(name))
             return
@@ -182,7 +191,7 @@ class Command(BaseCommand):
                 'Partly loaded: {}. Delete those indexes first.'.format(', '.join(clashes)))
 
         self.stdout.write('restoring {} index(es) from {}'.format(len(indexes), name))
-        restore(name, client=client, repository=repository)
+        restore(name, client=client, repository=repository, rename_to=rename)
         # Nothing goes under an alias, and nothing older is retired, until
         # every primary is active: until then what is loaded keeps answering.
         try:
