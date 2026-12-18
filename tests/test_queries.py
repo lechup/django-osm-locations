@@ -234,6 +234,8 @@ class TestTheWordForAStreetByLanguage:
         ('20 Rue Pierre Thinnes, L-2614 Luxembourg', ['L-2614'], '20 Rue Pierre Thinnes, Luxembourg', ['20']),
         # Britain's, the Isle of Man's, Ireland's, the Netherlands', Sweden's
         ('5 Victoria Avenue, Douglas IM2 4AP', ['IM2 4AP'], '5 Victoria Avenue, Douglas', ['5']),
+        ('10 Downing Street, London SW1A 2ND', ['SW1A 2ND'], '10 Downing Street, London', ['10']),
+        ('Main Street, Ballymote F56 KCDE', ['F56 KCDE'], 'Main Street, Ballymote', []),
         ('Downing Street, SW1A 2AA', ['SW1A 2AA'], 'Downing Street', []),
         ('57 John Street, Waterford X91 F974', ['X91 F974'], '57 John Street, Waterford', ['57']),
         ('Damrak 1, 1012 LG Amsterdam', ['1012 LG'], 'Damrak 1, Amsterdam', ['1']),
@@ -265,6 +267,13 @@ class TestTheWordForAStreetByLanguage:
         'Flat 3, 221 Baker Street, London',      # a flat, then the house
         'Suite 200, 1234 Main Street',           # a suite, then the house of a street
         'Carretera N-340, 245, Estepona',        # a road, then the house
+        'Apt 4, 123 Main St',                    # a flat, then the house
+        'Suite 900, 1355 Market St',
+        'Suite 5, 1234 NE Main St',
+        'Flat 3, 221 Baker St',
+        'Unit A1 2nd Floor, 10 High Street',     # an ordinal, not a postcode's end
+        'W42nd St, New York',
+        '57 N11 MAIN ST, ARKLOW',                # a road and a street in capitals
     ])
     def test_nor_are_these_postcodes(self, q):
         assert read_query(q).postcodes == []

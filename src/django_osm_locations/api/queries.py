@@ -317,7 +317,15 @@ THE_TOWN = re.compile(r'\s+[^\W\d_][^\d,]*')
 #: Main Street". The abbreviations read without a dot, and what each of them
 #: stands for.
 STREET_KINDS = frozenset(WITHOUT_A_DOT) | frozenset(
-    fold(word) for words in ABBREVIATIONS.values() for word in words) | {'street'}
+    fold(word) for words in ABBREVIATIONS.values() for word in words) | {
+    'street', 'drive', 'dr', 'way', 'close', 'rue', 'calle', 'via'}
+#: Words that say a number is a flat, a suite or a floor, not the house:
+#: "Apt 4, 123 Main St" has its house in the part after them.
+UNIT_WORDS = frozenset({'apt', 'apartment', 'suite', 'ste', 'unit', 'flat', 'floor', 'fl', 'bldg', 'building',
+                        'tower', 'room', 'rm', 'lgh', 'whg', 'wohnung', 'app', 'appartement', 'piso'})
+#: An English ordinal, 2nd and 4th: not the end of a British postcode, typed
+#: so, as "A1 2nd" and "W42nd" are not one.
+ORDINAL_END = re.compile(r'\d(?:st|nd|rd|th)$', re.IGNORECASE)
 #: The country's letters before a postcode, PL-31-019, NL-1012 LG: they go
 #: with it.
 COUNTRY_LETTERS = re.compile(r'(?<![\w-])[A-Za-z]{1,2}-$')
@@ -381,8 +389,10 @@ def other_postcodes(text):
         return not any(match.start() < other.end() and other.start() < match.end() for other in found)
 
     for pattern, wanted in (
-            (BRITISH, lambda m: True),
-            (EIRCODE, lambda m: True),
+            # in capitals 2ND is a postcode's end; typed 2nd, an ordinal
+            (BRITISH, lambda m: not ORDINAL_END.search(m.group()) or m.group()[-2:].isupper()),
+            # its last four in letters alone only at the end: "N11 MAIN ST" is a road and a street
+            (EIRCODE, lambda m: any(c.isdigit() for c in m.group()[-4:]) or not text[m.end():].strip()),
             (DUTCH, lambda m: True),
             # before LETTERED, which would take NL-1012 of NL-1012 LG
             (DUTCH_SPACED, lambda m: _where_a_postcode_stands(text, m)),
@@ -415,7 +425,8 @@ def _where_a_postcode_stands(text, match, after_a_comma=True):
         words = part.split()
         return not after_a_comma and len(words) > 1 and HOUSE_NUMBER.fullmatch(words[-1]) is not None
     previous = head.rpartition(',')[2].split()
-    return bool(comma and previous) and any(HOUSE_NUMBER.fullmatch(word) for word in (previous[0], previous[-1]))
+    return (bool(comma and previous) and fold(previous[0].strip('.')) not in UNIT_WORDS
+            and any(HOUSE_NUMBER.fullmatch(word) for word in (previous[0], previous[-1])))
 
 
 def _cut_postcode(text, start, end):
