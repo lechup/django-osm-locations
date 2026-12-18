@@ -716,23 +716,77 @@ def whole_numbers(text):
     return [word.group() for word in numbers], _squash(rest)
 
 
+# Letters typed as two where a keyboard has no key for them: ae, oe and ue
+# for ä, ö and ü, oe and aa for ø and å. The index folds ä to a and ø to o,
+# so "Aeulestrasse" was a word no name had -- Äulestrasse is aulestrasse
+# there -- nor was "Aalekistevej". A word of four letters or more with such a
+# pair is found as typed or folded as the index folds the letter, either:
+# Goethestraße is spelt so. "Rue" is left alone.
+TYPED_AS_TWO = re.compile(r'([AaOoUu])[Ee]|([Aa])[Aa]')
+LETTERS = re.compile(r'[^\W\d_]+')
+TYPED_AS_TWO_SHORTEST = 4
+
+
+def typed_as_one(word):
+    """``word`` with its letters typed as two folded as the index folds the letter, or None."""
+    if len(word) < TYPED_AS_TWO_SHORTEST:
+        return None
+    folded = TYPED_AS_TWO.sub(lambda m: m.group(1) or m.group(2), word)
+    return folded if folded != word else None
+
+
+def typed_as_two(text):
+    """
+    ``[(word, folded)]`` for the words of ``text`` with letters typed as two,
+    and ``text`` without them.
+    """
+    found, rest = [], text or ''
+    for match in reversed(list(LETTERS.finditer(rest))):
+        folded = typed_as_one(match.group())
+        if folded:
+            found.insert(0, (match.group(), folded))
+            rest = rest[:match.start()] + ' ' + rest[match.end():]
+    return found, _squash(rest) if found else rest
+
+
+def folded_words(text):
+    """The words of ``text`` folded as ``typed_as_two`` folds them: what they score as besides."""
+    return tuple(folded for _, folded in typed_as_two(text)[0])
+
+
+#: The fields a required word is found in, as the start of a word.
+REQUIRED_FIELDS = ['name', 'ancestry_names', 'ancestry_latin', 'names_all', 'postal_names']
+
+
+def _fold_typed_as_two(text):
+    """``text`` with every word ``typed_as_one`` folds folded."""
+    return LETTERS.sub(lambda m: typed_as_one(m.group()) or m.group(), text or '')
+
+
 def strict_clauses(reading):
     """
     Every word required, each in whichever of the name fields holds it; a
-    number before other words whole (see ``whole_numbers``).
+    number before other words whole (see ``whole_numbers``), and a word with
+    letters typed as two as typed or folded (see ``TYPED_AS_TWO``).
     """
     numbers, rest = whole_numbers(reading.required)
+    spelt, rest = typed_as_two(rest)
+    # with nothing to require at all, as a blank query, the clause stands and finds nothing
     clauses = [{
         'multi_match': {
             'query': within_the_prefixes(rest),
             # one analyzer across them, so each word may be found in
             # whichever of them holds it; a street's postal town too, see
             # POSTAL_NAME_BOOST
-            'fields': ['name', 'ancestry_names', 'ancestry_latin', 'names_all', 'postal_names'],
+            'fields': REQUIRED_FIELDS,
             'type': 'cross_fields',
             'operator': 'and',
         }
-    }] if rest or not numbers else []
+    }] if rest or not (numbers or spelt) else []
+    clauses.extend({'bool': {'minimum_should_match': 1, 'should': [
+        {'multi_match': {'query': within_the_prefixes(form), 'fields': REQUIRED_FIELDS, 'type': 'best_fields'}}
+        for form in (word, folded)
+    ]}} for word, folded in spelt)
     clauses.extend(whole_number_clause(number) for number in numbers)
     return clauses
 
@@ -821,7 +875,8 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
             'multi_match': {
                 # relaxed, any word of what is required will do: a flat
                 # number would find every house numbered 3
-                'query': ' '.join((reading.scored,) + reading.also) if strict else reading.required,
+                'query': (' '.join((reading.scored,) + reading.also + folded_words(reading.scored)) if strict
+                          else reading.required),
                 # the name matters most, its unfolded form more than the
                 # n-grammed one, and ancestry lets "krakow florianska" work.
                 # names_all sits below both so a native-name match still wins:
@@ -837,7 +892,7 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
     if q and strict:
         should.append({
             'multi_match': {
-                'query': reading.required,
+                'query': ' '.join((reading.required,) + folded_words(reading.required)),
                 # each word typed that is found whole, in whichever field;
                 # see WORDS in the index definitions. A place's name above
                 # the rest of the ancestry, which also has the regions named
@@ -1107,7 +1162,10 @@ def exact_name_functions(q, languages=None):
     for variant in skipped:
         whole.update({' '.join(_words(variant)), ' '.join(variant.split())})
     as_typed = read_query(q, ()).variants
-    for variant in skipped + tuple(v for v in as_typed if v not in skipped):
+    tried = skipped + tuple(v for v in as_typed if v not in skipped)
+    # "Aeulestrasse 22" tried as Äulestrasse too: see TYPED_AS_TWO
+    tried += tuple(folded for folded in (_fold_typed_as_two(v) for v in tried) if folded not in tried)
+    for variant in tried:
         # "Berliner Str. Potsdam" is tried as Berliner Straße, and "Pariser
         # Pl." as Pariser plac, Platz and Place
         runs.update((run, None) for run in word_runs(variant) if run not in whole)

@@ -23,6 +23,7 @@ from django_osm_locations.api.queries import (
     parse_within,
     postcode_forms,
     read_query,
+    typed_as_one,
     within_the_prefixes,
     whole_number_clause,
     whole_numbers,
@@ -115,8 +116,10 @@ class TestApostrophes:
         assert fuzzy_words('O’Fallon') == ['O’Fallon']
 
     def test_required_in_the_query(self):
-        strict = build_query(q="Coeur d'Alene")['bool']['must'][0]['multi_match']
-        assert strict['query'] == "Coeur d'Alene"
+        must = build_query(q="Coeur d'Alene")['bool']['must']
+        assert must[0]['multi_match']['query'] == "d'Alene"
+        # Coeur as typed, or as Cour: see TYPED_AS_TWO
+        assert [c['multi_match']['query'] for c in must[1]['bool']['should']] == ['Coeur', 'Cour']
 
     @pytest.mark.parametrize('q', ["L'Aquila", "d'Alene"])
     def test_at_the_start_too(self, q):
@@ -788,6 +791,40 @@ class TestQuery:
     def test_a_number_typed_with_its_letter_is_that_house(self):
         assert whole_number_clause('12a') == {
             'multi_match': {'query': '12a', 'fields': WHOLE_WORD_FIELDS, 'type': 'best_fields'}}
+
+    @pytest.mark.parametrize('word,folded', [
+        ('Aeulestrasse', 'Aulestrasse'), ('Koebenhavn', 'Kobenhavn'), ('Aalekistevej', 'Alekistevej'),
+        ('Muenchen', 'Munchen'), ('Rue', None), ('Gajcego', None), ('Floriańska', None),
+    ])
+    def test_letters_typed_as_two_are_read_as_one(self, word, folded):
+        """The index folds ä to a and ø to o: Äulestrasse is aulestrasse there, and Aeulestrasse no word."""
+        assert typed_as_one(word) == folded
+
+    def test_a_word_typed_as_two_is_found_either_way(self):
+        must = build_query(q='Aeulestrasse 22, Vaduz')['bool']['must']
+        assert [c['multi_match']['query'] for c in must if 'multi_match' in c] == ['Vaduz']
+        either = [c['bool'] for c in must if 'bool' in c
+                  and all('multi_match' in s for s in c['bool']['should'])]
+        assert [[c['multi_match']['query'] for c in e['should']] for e in either] == [['Aeulestrasse', 'Aulestrasse']]
+        assert either[0]['minimum_should_match'] == 1
+
+    def test_either_way_cut_to_the_indexed_starts(self):
+        """Typed as two and longer than twenty letters, as Haeuptlingsruhestrasse."""
+        must = build_query(q='Haeuptlingsruhestrasse 3, Bern')['bool']['must']
+        either = [c['bool'] for c in must if 'bool' in c and all('multi_match' in s for s in c['bool']['should'])]
+        assert [[c['multi_match']['query'] for c in e['should']] for e in either] == [
+            ['Haeuptlingsruhestras', 'Hauptlingsruhestrass']]
+
+    def test_and_scores_either_way(self):
+        should = build_query(q='Aeulestrasse 22, Vaduz')['bool']['should']
+        assert 'Aulestrasse' in should[0]['multi_match']['query']
+        assert 'Aulestrasse' in should[1]['multi_match']['query']
+
+    def test_nothing_changes_without_one(self):
+        must = build_query(q='Gajcego 14, Łódź')['bool']['must']
+        assert must[0]['multi_match']['query'] == 'Gajcego, Łódź'
+        assert must[1] == whole_number_clause('14')
+        assert len(must) == 2
 
     def test_relaxed_any_word_of_what_is_required(self):
         """A flat number would find every house 3 in the country."""
