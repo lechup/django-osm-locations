@@ -15,6 +15,12 @@ from ..utils.same_place import fold
 from ..utils.shared_slugs import SHARED_SLUG
 from ..utils.twins import TWIN_OF, twins_of
 
+#: The longest start of a word that is indexed. A word typed whole and longer
+#: than this is the start of nothing: see queries.within_the_prefixes. Every
+#: pack keeps the value it was built with in its index settings, so a change
+#: here holds only for packs built after it.
+PREFIX_LONGEST = 20
+
 # Prefix matching without a wildcard query: index the name as edge n-grams at
 # write time so "krak" hits "krakow" through an ordinary term lookup. This is
 # what replaces the Postgres search_vector columns.
@@ -66,7 +72,7 @@ ANALYSIS = {
         'location_edge_ngram': {
             'type': 'edge_ngram',
             'min_gram': 1,
-            'max_gram': 20,
+            'max_gram': PREFIX_LONGEST,
         },
     },
 }

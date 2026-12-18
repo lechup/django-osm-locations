@@ -271,6 +271,45 @@ class TestEveryWordCounts:
         assert 'Kraków' in [h['name'] for h in results]
 
 
+class TestLongWords:
+    """
+    The starts of words are indexed up to twenty letters, and a word typed
+    whole and longer was found nowhere: Lindarberg 82 in Hafnarfjörður, asked
+    for with its municipality, Hafnarfjarðarkaupstaður.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Address
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        Place.objects.create(name='Hafnarfjarðarkaupstaður', border=MultiPolygon(square(1, 1)), area=1.0,
+                             population=30000)
+        town = [['Hafnarfjarðarkaupstaður', 'hafnarfjardarkaupstadur']]
+        street = Street.objects.create(
+            name='Lindarberg', lines=MultiLineString(LineString((1.1, 1.1), (1.2, 1.2))), place=town)
+        for number in (10, 18, 82):
+            Address.objects.create(
+                name='Lindarberg {}'.format(number), house_number=str(number), street_name=street.name,
+                center=Point(1.15, 1.15), place=town, street=[[street.name, street.slug]])
+        for name in ('places', 'streets', 'addresses'):
+            reindex(name, prefix, opensearch)
+
+    @pytest.mark.parametrize('q', ['Lindarberg 82, Hafnarfjarðarkaupstaður',
+                                   'Lindarberg 82 Hafnarfjardarkaupstadur',
+                                   'Hafnarfjarðarkaupstaður, Lindarberg 82'])
+    def test_the_house_is_found_by_its_towns_whole_name(self, client, q):
+        results = client.get('/api/search/', {'q': q}).json()['results']
+        assert results[0]['name'] == 'Lindarberg 82', [h['name'] for h in results]
+
+    def test_and_the_town(self, client):
+        results = client.get('/api/search/', {'q': 'Hafnarfjarðarkaupstaður'}).json()['results']
+        assert results[0]['name'] == 'Hafnarfjarðarkaupstaður'
+
+
 class TestTypos:
     """
     "Warszwa" found nothing, and "Szczecn" the village Szczecno: a misspelt

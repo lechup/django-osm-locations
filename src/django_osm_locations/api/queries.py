@@ -8,7 +8,7 @@ from collections import Counter, namedtuple
 
 from django.conf import settings
 
-from ..search.indexes import INDEXES
+from ..search.indexes import INDEXES, PREFIX_LONGEST
 from ..utils.twins import TWIN_OF
 from .street_words import fold, read_street_words, skipped_street_words
 
@@ -501,11 +501,35 @@ def found_as_typed(q, source, languages=None):
     return not pieces or any(word.startswith(pieces[-1]) for word in have)
 
 
+#: A word as the standard tokenizer cuts one, near enough.
+WORD = re.compile(r'[^\W_]+')
+
+
+def within_the_prefixes(text):
+    """
+    ``text`` with every word cut to the longest start of a word the index
+    holds (PREFIX_LONGEST letters, as folded: ß is two).
+
+    The name fields are indexed as the starts of their words, up to twenty
+    letters, and a query is not cut: "Hafnarfjarðarkaupstaður", typed whole,
+    was twenty-three letters no start of a word had. Every house of
+    Hafnarfjörður asked for by its municipality's name went unfound, and the
+    fallback to any word answered with the street -- 21 of Iceland's checked
+    addresses. Long compounds are as common in German, Dutch and Finnish.
+    """
+    def cut(match):
+        word = match.group()
+        while len(fold(word)) > PREFIX_LONGEST:
+            word = word[:-1]
+        return word
+    return WORD.sub(cut, text)
+
+
 def strict_clause(reading):
     """Every word required, each in whichever of the name fields holds it."""
     return {
         'multi_match': {
-            'query': reading.required,
+            'query': within_the_prefixes(reading.required),
             # one analyzer across them, so each word may be found in
             # whichever of them holds it; a street's postal town too, see
             # POSTAL_NAME_BOOST

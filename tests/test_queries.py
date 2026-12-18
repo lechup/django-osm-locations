@@ -18,6 +18,7 @@ from django_osm_locations.api.queries import (
     parse_types,
     parse_within,
     read_query,
+    within_the_prefixes,
     word_runs,
 )
 
@@ -766,3 +767,31 @@ class TestFieldsOfAHit:
         from django_osm_locations.api.views import only_fields
 
         assert only_fields({'name': 'x'}, ['name', 'postcode']) == {'name': 'x', 'postcode': None}
+
+
+class TestLongWords:
+    """
+    "Hafnarfjarðarkaupstaður", typed whole, is twenty-three letters, and the
+    index holds the starts of words up to twenty: nothing had it.
+    """
+
+    @pytest.mark.parametrize('text,cut', [
+        ('Hafnarfjarðarkaupstaður', 'Hafnarfjarðarkaupsta'),
+        ('Lindarberg 82, Hafnarfjarðarkaupstaður', 'Lindarberg 82, Hafnarfjarðarkaupsta'),
+        # ß is two letters folded, as the index folds it
+        ('Straßenbahnhaltestelle 3', 'Straßenbahnhalteste 3'),
+        ('Donaudampfschifffahrtsgesellschaft', 'Donaudampfschifffahr'),
+        # twenty is still whole
+        ('Abcdefghijklmnopqrst', 'Abcdefghijklmnopqrst'),
+        ('Floriańska 14, Kraków', 'Floriańska 14, Kraków'),
+    ])
+    def test_a_word_is_cut_to_the_longest_start_indexed(self, text, cut):
+        assert within_the_prefixes(text) == cut
+
+    def test_the_strict_clause_asks_for_the_start(self):
+        must = build_query(q='Lindarberg 82, Hafnarfjarðarkaupstaður')['bool']['must']
+        assert must[0]['multi_match']['query'] == 'Lindarberg 82, Hafnarfjarðarkaupsta'
+
+    def test_the_scoring_keeps_the_word_whole(self):
+        should = build_query(q='Lindarberg 82, Hafnarfjarðarkaupstaður')['bool']['should']
+        assert all('Hafnarfjarðarkaupstaður' in c['multi_match']['query'] for c in should[:2])
