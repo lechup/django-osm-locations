@@ -386,6 +386,15 @@ class TestLettersTypedAsTwo:
             Address.objects.create(
                 name='Østerbyvej {}'.format(number), house_number=str(number), street_name=street.name,
                 center=Point(3.15, 3.15), place=island, street=[[street.name, street.slug]])
+        # a name that "Laso", the Læsø folded too far, is the start of
+        Place.objects.create(name='Lasocin', border=MultiPolygon(square(4, 4)), area=1.0, population=900)
+        Place.objects.create(name='Aarhus', border=MultiPolygon(square(6, 6)), area=1.0, population=290000)
+        city = [['Aarhus', 'aarhus']]
+        street = Street.objects.create(
+            name='Åboulevarden', lines=MultiLineString(LineString((6.1, 6.1), (6.2, 6.2))), place=city)
+        Address.objects.create(
+            name='Åboulevarden 5', house_number='5', street_name=street.name,
+            center=Point(6.15, 6.15), place=city, street=[[street.name, street.slug]])
         Place.objects.create(name='Groenlo', border=MultiPolygon(square(5, 5)), area=1.0, population=10000)
         Place.objects.create(name='Groningen', border=MultiPolygon(square(7, 7)), area=1.0, population=230000)
         for name in ('places', 'streets', 'addresses'):
@@ -397,10 +406,33 @@ class TestLettersTypedAsTwo:
         # æ is ae in the index too: only the oe is ø
         ('Laesoe', 'Læsø'),
         ('Oesterbyvej 3, Laesoe', 'Østerbyvej 3'),
+        # the street's aa folded, the city's as spelt
+        ('Aaboulevarden 5, Aarhus', 'Åboulevarden 5'),
     ])
     def test_found_as_the_letter_they_stand_for(self, client, q, first):
         results = client.get('/api/search/', {'q': q}).json()['results']
         assert results and results[0]['name'] == first, [h['name'] for h in results]
+
+    def test_all_forms_asked_at_once(self, client, monkeypatch):
+        """One request for the forms, not one after another: an answer after the next keystroke is no use."""
+        from django_osm_locations.api import views
+
+        real = views.get_client()
+        asked = []
+
+        class Counting:
+            def __getattr__(self, name):
+                asked.append(name)
+                return getattr(real, name)
+
+        monkeypatch.setattr(views, 'get_client', Counting)
+        results = client.get('/api/search/', {'q': 'Oesterbyvej 3, Laesoe'}).json()['results']
+        assert results[0]['name'] == 'Østerbyvej 3'
+        assert asked.count('msearch') == 1
+
+    def test_on_the_next_page_the_same_form(self, client):
+        results = client.get('/api/search/', {'q': 'Aeulestrasse', 'page_size': 1, 'page': 2}).json()['results']
+        assert [h['name'] for h in results] == ['Äulestrasse 20']
 
     def test_not_where_the_words_are_found_as_typed(self, client):
         results = client.get('/api/search/', {'q': 'Groen'}).json()['results']

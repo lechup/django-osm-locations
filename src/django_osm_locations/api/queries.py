@@ -3,6 +3,7 @@ Translating request parameters into OpenSearch queries.
 
 Kept apart from the views so the query shape can be tested without a server.
 """
+import itertools
 import re
 from collections import Counter, namedtuple
 
@@ -745,22 +746,48 @@ def _folded(text, kept=None):
     return LETTERS.sub(word, text or '')
 
 
-def folded_forms(text):
+def _word_forms(word):
     """
-    ``text`` with its letters typed as two folded as the index folds the
-    letter: every pair, and every pair but those of one kind, as a word may
-    have a pair spelt so and one typed for a letter -- "Saarbruecken" is
-    Saarbrücken, "Laesoe" Læsø, whose æ the index keeps as ae. Each form
-    once, none the text as typed.
+    ``word`` with its letters typed as two folded: every pair, and every pair
+    but those of one kind, as a word may have a pair spelt so and one typed
+    for a letter -- "Saarbruecken" is Saarbrücken, "Laesoe" Læsø, whose æ the
+    index keeps as ae. The fewest folded first.
     """
-    kinds = sorted({pair.lastgroup for word in LETTERS.finditer(text or '')
-                    for pair in TYPED_AS_TWO.finditer(word.group())})
+    kinds = sorted({pair.lastgroup for pair in TYPED_AS_TWO.finditer(word)})
     forms = []
-    for kept in [None] + (kinds if len(kinds) > 1 else []):
-        form = _folded(text, kept)
-        if form != text and form not in forms:
+    for kept in (kinds if len(kinds) > 1 else []) + [None]:
+        form = _folded(word, kept)
+        if form != word and form not in forms:
             forms.append(form)
-    return forms
+    return sorted(forms, key=len, reverse=True)
+
+
+# The most forms of a query asked: each is a search, if all in one request.
+FOLDED_FORMS_MOST = 8
+
+
+def folded_forms(text, most=FOLDED_FORMS_MOST):
+    """
+    ``text`` with the letters typed as two of some of its words folded, each
+    word as typed or as one of its forms: in "Aaboulevarden 5, Aarhus" the
+    street's aa is an å, and the city's is spelt so. Those with the fewest
+    words folded first, at most ``most``; none the text as typed.
+    """
+    words = [(match, _word_forms(match.group())) for match in LETTERS.finditer(text or '')]
+    words = [(match, forms) for match, forms in words if forms]
+    found = []
+    for count in range(1, len(words) + 1):
+        for chosen in itertools.combinations(words, count):
+            for picks in itertools.product(*(forms for _, forms in chosen)):
+                form = text
+                # from the end, so the places of the words before stay
+                for (match, _), pick in sorted(zip(chosen, picks), key=lambda one: -one[0][0].start()):
+                    form = form[:match.start()] + pick + form[match.end():]
+                if form not in found:
+                    found.append(form)
+                if len(found) >= most:
+                    return found
+    return found
 
 
 def strict_clauses(reading):
