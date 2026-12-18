@@ -285,6 +285,35 @@ POSTCODE = re.compile(r'(?<!\w)\d{2}-\d{3}(?!\w)')
 # and a house number there as well, so five digits are a postcode only
 # beside another number: see five_digit_postcodes.
 FIVE_DIGITS = re.compile(r'(?<![\w/-])\d{5}(?![\w/-])')
+# The postcodes of other countries, as their addresses carry them. Read as
+# words, each was one that no name had: nothing had every word, and the
+# fallback to any word answered with the town. That was 200 of the known
+# questions about addresses in Liechtenstein, Luxembourg, Iceland, the Isle of
+# Man and Ireland: "Rue Pierre Thinnes 20, 2614 Luxembourg" found nothing.
+#
+# With the country's letters before it: L-2614, CH-8001, D-22299, S-111 51.
+# Spain writes its roads so, A-7052, so only beside a house number.
+LETTERED = re.compile(r'(?<![\w-])[A-Za-z]{1,2}-(?:\d{4,5}|\d{3}(?: \d{2})?)(?![\w/-])')
+# Britain's and the Isle of Man's, SW1A 1AA, IM2 4AP: no name is shaped so.
+BRITISH = re.compile(r'(?<!\w)[A-Za-z]{1,2}\d[A-Za-z\d]? ?\d[A-Za-z]{2}(?!\w)')
+# Ireland's Eircode, X91 F974: its last four with a digit, or in capitals, as
+# "A12 Main" is not.
+EIRCODE = re.compile(r'(?<!\w)[A-Za-z]\d[\dWw] ?(?:(?=[A-Za-z]*\d)[A-Za-z\d]{4}|[A-Z]{4})(?!\w)')
+# The Netherlands', 1012 LG, in capitals -- "1012 de" is a number and a word --
+# or written together, 1012lg.
+DUTCH = re.compile(r'(?<!\w)\d{4}(?: [A-Z]{2}|[A-Za-z]{2})(?!\w)')
+# Sweden's, 111 51, and four digits or three -- Austria, Switzerland,
+# Liechtenstein, Luxembourg, Belgium, Denmark, Norway, Iceland -- where an
+# address puts its postcode: after the house and a comma, before the town.
+# "Rue du 8 Mai 1945 12" has a year after a word, "1600 Pennsylvania Avenue"
+# a house first, and "Blanchardstown Corporate Park 2 221" a house after the
+# street's own number; none is one.
+SWEDISH = re.compile(r'(?<!\w)\d{3} \d{2}(?!\w)')
+SHORT = re.compile(r'(?<![\w/-])\d{3,4}(?![\w/-])')
+#: What stands before a postcode of SWEDISH or SHORT.
+AFTER_THE_HOUSE = re.compile(r',\s*$')
+#: What stands after it: the town.
+BEFORE_THE_TOWN = re.compile(r'\s+[^\W\d_]')
 # The flat after the house, "14 m. 3", "14 m 3", "14 lok. 3": dropped, since
 # no address goes down to the flat.
 FLAT = re.compile(r'(?<!\w)(\d[\w/-]*)\s+(?:m|lok|lokal|mieszk)\.?\s*\d[\w/-]*(?!\w)', re.IGNORECASE)
@@ -333,6 +362,65 @@ def five_digit_postcodes(text):
     return five if len(five) < len(numbers) else five[-1:]
 
 
+def _beside_a_house(text, match):
+    """Whether ``text`` has a house number other than ``match``."""
+    return any(number.span() != match.span() and not (number.start() < match.end() and match.start() < number.end())
+               for number in HOUSE_NUMBER.finditer(text))
+
+
+def other_postcodes(text):
+    """
+    The postcodes of ``text`` in the forms of other countries than Poland, as
+    matches, in the order they stand; see LETTERED, BRITISH, EIRCODE, DUTCH,
+    SWEDISH and SHORT.
+    """
+    found = []
+
+    def free(match):
+        return not any(match.start() < other.end() and other.start() < match.end() for other in found)
+
+    for pattern, wanted in (
+            (BRITISH, lambda m: True),
+            (EIRCODE, lambda m: True),
+            (DUTCH, lambda m: True),
+            (LETTERED, lambda m: _beside_a_house(text, m)),
+            (SWEDISH, lambda m: _where_a_postcode_stands(text, m)),
+            (SHORT, lambda m: _where_a_postcode_stands(text, m))):
+        found.extend(m for m in pattern.finditer(text) if free(m) and wanted(m))
+    return sorted(found, key=lambda m: m.start())
+
+
+def _where_a_postcode_stands(text, match):
+    """After a comma, before the town, and beside a house number."""
+    before = text[:match.start()]
+    return (any(c.isalpha() for c in before) and AFTER_THE_HOUSE.search(before) is not None
+            and BEFORE_THE_TOWN.match(text, match.end()) is not None and _beside_a_house(text, match))
+
+
+def postcode_forms(postcodes):
+    """
+    Each of ``postcodes`` as an address may carry it: in capitals, with its
+    space and without, and without the country's letters -- Luxembourg's
+    addresses have 2614 where L-2614 was typed.
+    """
+    forms = set()
+    for typed in postcodes:
+        for code in {typed, typed.upper()}:
+            bare = re.sub(r'^[A-Za-z]{1,2}-(?=\d)', '', code)
+            for form in (code, bare):
+                forms.update({form, form.replace(' ', '')})
+                squeezed = form.replace(' ', '')
+                if BRITISH.fullmatch(squeezed) or EIRCODE.fullmatch(squeezed):
+                    # the space before the last three of Britain's, the last four of Ireland's
+                    cut = 3 if BRITISH.fullmatch(squeezed) else 4
+                    forms.add('{} {}'.format(squeezed[:-cut], squeezed[-cut:]))
+                if re.fullmatch(r'\d{4}[A-Z]{2}', squeezed):
+                    forms.add('{} {}'.format(squeezed[:4], squeezed[4:]))
+                if re.fullmatch(r'\d{5}', squeezed):
+                    forms.add('{} {}'.format(squeezed[:3], squeezed[3:]))
+    return sorted(forms)
+
+
 def read_query(q, languages=None):
     """
     Split ``q`` into what has to be found, what ranks, and what is not a word of any name.
@@ -343,6 +431,9 @@ def read_query(q, languages=None):
     text = q or ''
     postcodes = POSTCODE.findall(text)
     text = POSTCODE.sub(' ', text)
+    for match in reversed(other_postcodes(text)):
+        postcodes.append(match.group())
+        text = text[:match.start()] + ' ' + text[match.end():]
     for match in reversed(five_digit_postcodes(text)):
         postcodes.append(match.group())
         text = text[:match.start()] + ' ' + text[match.end():]
@@ -1062,7 +1153,7 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
     functions.extend(number_not_the_streets_functions(q))
     postcodes = read_query(q).postcodes if q else []
     if postcodes:
-        functions.append({'filter': {'terms': {'postcode': postcodes}}, 'weight': POSTCODE_WEIGHT})
+        functions.append({'filter': {'terms': {'postcode': postcode_forms(postcodes)}}, 'weight': POSTCODE_WEIGHT})
     nearer = prefer_function(prefer)
     if nearer:
         functions.append(nearer)
