@@ -7,6 +7,8 @@ rebuild writes a brand new index, compares its document count against the
 database, and only then moves the alias across.
 """
 import itertools
+import queue
+import threading
 from datetime import datetime, timezone
 
 from django.conf import settings
@@ -46,6 +48,15 @@ def new_index_suffix():
     return datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
 
 
+#: Threads sending bulk requests beside the one building the documents.
+BULK_THREADS = 2
+
+#: The refresh while a new index is written, and after: none, then the default.
+#: Nothing searches an index before it is promoted, and every refresh makes a
+#: new segment for the merges to fold in again.
+WRITING, WRITTEN = '-1', None
+
+
 class Reindexer:
     """
     Rebuild one location type's index.
@@ -58,7 +69,8 @@ class Reindexer:
     """
 
     def __init__(self, index, client=None, prefix=None, suffix=None, batch_size=500,
-                 show_progress=None, country=None, token=None, former_slugs=None):
+                 show_progress=None, country=None, token=None, former_slugs=None,
+                 bulk_threads=BULK_THREADS):
         self.index = index
         self.client = client or get_client()
         self.prefix = prefix or get_index_prefix()
@@ -76,6 +88,9 @@ class Reindexer:
         #: The slugs of the packs before, a search.former_slugs.FormerSlugs
         #: already loaded, or None for a build that has none.
         self.former_slugs = former_slugs
+        #: Threads sending the bulk requests while this one builds the next
+        #: documents; 0 sends from this thread, between batches.
+        self.bulk_threads = bulk_threads
         self.indexed = 0
         #: ``(id, name, reason)`` of the documents indexed without the
         #: geometry OpenSearch refused.
@@ -156,9 +171,9 @@ class Reindexer:
         self.client.indices.create(index=self.index_name, body=self.index.body())
         return self.index_name
 
-    def _actions(self, total=None):
+    def _batches(self, total=None):
         """
-        Documents to index, with a progress bar.
+        Documents to index, a list of bulk actions at a time, with a progress bar.
 
         Indexing a country is hundreds of thousands of documents and several
         minutes; the bar goes to stderr so piping stdout still works.
@@ -178,14 +193,78 @@ class Reindexer:
             twins = self.index.twin_fields([obj.id for obj in batch])
             populations = self.index.place_populations(batch, populations)
             former = self._former(batch, merged)
-            for obj in batch:
-                yield {
-                    '_index': self.index_name,
-                    '_id': obj.id,
-                    '_source': self.index.document(obj, merged.get(obj.id), twins.get(obj.id),
-                                                   populations, self.country_iso2,
-                                                   former.get(obj.id)),
-                }
+            yield [{
+                '_index': self.index_name,
+                '_id': obj.id,
+                '_source': self.index.document(obj, merged.get(obj.id), twins.get(obj.id),
+                                               populations, self.country_iso2,
+                                               former.get(obj.id)),
+            } for obj in batch]
+
+    def _send(self, bulk, batches):
+        """
+        ``(indexed, errors)``: ``batches`` sent with the bulk helper.
+
+        The documents are built here and sent by ``bulk_threads`` threads of
+        their own, so each waits on the other no longer: building one batch
+        is queries and Python, indexing one is OpenSearch's analysis, and one
+        after the other each half of the reindex sat idle while the other
+        worked. Only the sending moves: a batch is read on this thread's
+        connection, which holds the transaction the cursor needs and the
+        former slugs' temporary table. A few batches wait at most, so
+        memory stays a few batches whatever the country.
+
+        A sender that fails stops the building and its error is raised here;
+        the other senders finish what they hold.
+        """
+        if not self.bulk_threads:
+            actions = (action for batch in batches for action in batch)
+            return bulk(self.client, actions, chunk_size=self.batch_size, raise_on_error=False)
+        waiting = queue.Queue(maxsize=2 * self.bulk_threads)
+        results, failures = [], []
+
+        def taken():
+            while True:
+                batch = waiting.get()
+                if batch is None:
+                    return
+                yield from batch
+
+        def sender():
+            actions = taken()
+            try:
+                results.append(bulk(self.client, actions, chunk_size=self.batch_size,
+                                    raise_on_error=False))
+            except BaseException as exc:  # raised again on the building thread
+                failures.append(exc)
+                for _ in actions:  # what still comes, until its end, so the builder never waits
+                    pass
+
+        threads = [threading.Thread(target=sender, name='bulk-{}'.format(n), daemon=True)
+                   for n in range(self.bulk_threads)]
+        for thread in threads:
+            thread.start()
+        try:
+            for batch in batches:
+                if failures:
+                    break
+                waiting.put(batch)
+        finally:
+            # a building cut short closes its cursor now, in the transaction
+            # it was opened in, not whenever it is collected
+            getattr(batches, 'close', lambda: None)()
+            for _ in threads:
+                waiting.put(None)
+            for thread in threads:
+                thread.join()
+        if failures:
+            raise failures[0]
+        return (sum(indexed for indexed, _ in results),
+                [error for _, errors in results for error in errors])
+
+    def _refresh(self, interval):
+        self.client.indices.put_settings(
+            index=self.index_name, body={'index': {'refresh_interval': interval}})
 
     def _former(self, batch, merged):
         """``{id: [slug, ...]}``: what the packs before called the rows of ``batch``."""
@@ -225,18 +304,21 @@ class Reindexer:
         Germany's reindex, three days into the country's build. Such a
         document goes in again without its geometry and is listed in
         ``without_geometry``; any other refusal still fails the run.
+
+        The index is not refreshed while it is written: nothing searches it
+        before it is promoted. Its refresh is the default again once the
+        writing ends, however it ends.
         """
         bulk = _load_bulk()
-        with transaction.atomic():
-            if connection.vendor == 'postgresql':
-                with connection.cursor() as cursor:
-                    cursor.execute('SET LOCAL cursor_tuple_fraction = 1.0')
-            success, errors = bulk(
-                self.client,
-                self._actions(total=total),
-                chunk_size=self.batch_size,
-                raise_on_error=False,
-            )
+        self._refresh(WRITING)
+        try:
+            with transaction.atomic():
+                if connection.vendor == 'postgresql':
+                    with connection.cursor() as cursor:
+                        cursor.execute('SET LOCAL cursor_tuple_fraction = 1.0')
+                success, errors = self._send(bulk, self._batches(total=total))
+        finally:
+            self._refresh(WRITTEN)
         refused = [error for error in errors if _geometry_refused(error)]
         others = [error for error in errors if not _geometry_refused(error)]
         if others:

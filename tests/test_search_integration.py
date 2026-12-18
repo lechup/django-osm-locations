@@ -80,6 +80,12 @@ class TestReindex:
         assert reindexer.database_count() == 2
         assert reindexer.indexed_count() == 2
 
+    def test_the_index_refreshes_again_once_written(self, populated, prefix, opensearch):
+        """Off while it is written, then OpenSearch's default: a promoted index takes updates."""
+        reindexer = reindex('places', prefix, opensearch)
+        settings = opensearch.indices.get_settings(index=reindexer.index_name)
+        assert 'refresh_interval' not in settings[reindexer.index_name]['settings']['index']
+
     def test_merged_rows_stay_in_the_database(self, populated, prefix, opensearch):
         reindex('places', prefix, opensearch)
         assert Place.objects.count() == 3, 'reindexing must not delete anything'

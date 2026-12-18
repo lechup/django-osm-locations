@@ -1,6 +1,6 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from ...search.indexer import new_index_suffix, reindexers
+from ...search.indexer import BULK_THREADS, new_index_suffix, reindexers
 
 
 class Command(BaseCommand):
@@ -55,6 +55,13 @@ class Command(BaseCommand):
             type=int,
             default=500,
             help='Documents per bulk request. Default 500.',
+        )
+        parser.add_argument(
+            '--bulk-threads',
+            type=int,
+            default=BULK_THREADS,
+            help='Threads sending the bulk requests while the next documents are built; '
+                 '0 sends between batches, as before 0.4.23. Default {}.'.format(BULK_THREADS),
         )
         parser.add_argument(
             '--former-slugs',
@@ -131,6 +138,7 @@ class Command(BaseCommand):
                 country=country,
                 token=token,
                 batch_size=options['batch_size'],
+                bulk_threads=options['bulk_threads'],
                 show_progress=self._show_progress(options),
                 former_slugs=former,
             )
