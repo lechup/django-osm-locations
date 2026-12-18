@@ -1048,12 +1048,13 @@ class TestTheFoldedFormChosen:
         result, params = SearchView.folded(client, None, {'q': 'Laesoe'}, ['places'], ['a'], 1, {})
         assert params['q'] == 'Laso' and result['hits']['hits'][0]['_source']['name'] == 'Laso'
 
-    def test_else_the_first_that_finds_anything(self):
+    def test_none_that_is_only_a_start(self):
+        """"Coeurr" is Coeur mistyped, and folded the start of Courrières: the typo stage reads it as typed."""
         from django_osm_locations.api.views import SearchView
 
         client = self.Client({'Laeso': self.answer(), 'Lasoe': self.answer('Lasoeweg'), 'Laso': self.answer('Lasocin')})
-        result, params = SearchView.folded(client, None, {'q': 'Laesoe'}, ['places'], ['a'], 1, {})
-        assert params['q'] == 'Lasoe'
+        assert SearchView.folded(client, 'as typed', {'q': 'Laesoe'}, ['places'], ['a'], 1, {}) == (
+            'as typed', {'q': 'Laesoe'})
 
     def test_nothing_found_folded_either(self):
         from django_osm_locations.api.views import SearchView

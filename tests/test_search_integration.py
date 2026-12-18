@@ -396,6 +396,9 @@ class TestLettersTypedAsTwo:
             name='Åboulevarden 5', house_number='5', street_name=street.name,
             center=Point(6.15, 6.15), place=city, street=[[street.name, street.slug]])
         Place.objects.create(name='Groenlo', border=MultiPolygon(square(5, 5)), area=1.0, population=10000)
+        # a word whose oe is its own, and a name its folded typo is the start of
+        Place.objects.create(name='Coeur', border=MultiPolygon(square(8, 8)), area=1.0, population=500)
+        Place.objects.create(name='Courrières', border=MultiPolygon(square(9, 9)), area=1.0, population=10000)
         Place.objects.create(name='Groningen', border=MultiPolygon(square(7, 7)), area=1.0, population=230000)
         for name in ('places', 'streets', 'addresses'):
             reindex(name, prefix, opensearch)
@@ -433,6 +436,11 @@ class TestLettersTypedAsTwo:
     def test_on_the_next_page_the_same_form(self, client):
         results = client.get('/api/search/', {'q': 'Aeulestrasse', 'page_size': 1, 'page': 2}).json()['results']
         assert [h['name'] for h in results] == ['Äulestrasse 20']
+
+    def test_a_typo_is_left_to_the_typo_stage(self, client):
+        """Folded, "Coeurr" is the start of Courrières, and as typed, Coeur mistyped."""
+        results = client.get('/api/search/', {'q': 'Coeurr'}).json()['results']
+        assert results and results[0]['name'] == 'Coeur', [h['name'] for h in results]
 
     def test_not_where_the_words_are_found_as_typed(self, client):
         results = client.get('/api/search/', {'q': 'Groen'}).json()['results']

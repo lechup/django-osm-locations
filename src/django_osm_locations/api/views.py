@@ -247,7 +247,8 @@ class SearchView(APIView):
         All the forms in one request. Of those that find anything, the first,
         the fewest folded, whose best hit has the words whole, as
         found_as_typed reads it: "Laso" is the start of Lasocin, and "Laeso"
-        is Læsø whole. Else the first that finds anything.
+        is Læsø whole. None other: "Coeurr" is Coeur mistyped, and folded the
+        start of Courrières -- the typo stage reads the query as typed.
         """
         forms = folded_forms(params.get('q'))
         if not forms:
@@ -262,12 +263,9 @@ class SearchView(APIView):
         chosen = None
         for one, answer in zip(asked, client.msearch(body=lines).get('responses') or []):
             hits = (answer.get('hits') or {}).get('hits') or []
-            if 'error' in answer or not hits:
-                continue
-            if found_as_typed(one['q'], hits[0].get('_source') or {}, languages):
+            if 'error' not in answer and hits and found_as_typed(one['q'], hits[0].get('_source') or {}, languages):
                 chosen = (one, answer)
                 break
-            chosen = chosen or (one, answer)
         if chosen is None:
             return result, params
         one, answer = chosen
