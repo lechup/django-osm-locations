@@ -37,6 +37,9 @@ class FakeIndices:
     def refresh(self, index):
         pass
 
+    def put_settings(self, index, body):
+        pass
+
 
 class FakeClient:
     """What populate talks to: bulk through the helper, then single documents."""
