@@ -23,8 +23,9 @@ from . import documents as documents_check
 from . import geonames as geo_check
 
 #: areas whose questions do not depend on the sample: any new failure is real,
-#: among the questions both packs were asked
-FIXED_AREAS = {'country', 'cities', 'errors', 'filters', 'listing', 'order', 'paging'}
+#: among the questions both packs were asked. ``known`` is the questions
+#: written out by hand (known.py), which a pack failing before may fail still.
+FIXED_AREAS = {'country', 'cities', 'errors', 'filters', 'known', 'listing', 'order', 'paging'}
 
 #: An index that lost more than this share of its documents holds.
 INDEX_KEPT = 0.97

@@ -6,9 +6,10 @@ Requests go through the real URLconf and views in-process. Every record says
 which area and check it belongs to, whether it passed (None when it only
 measures something), and enough detail to see why.
 
-Poland gets more: its administrative counts, its largest cities, names
-everyone knows, and the ways people there type an address -- "ul.", a
-postcode, a flat number, a street named after a date.
+Poland and seventeen rich countries get more (known.py): their
+administrative counts, names everyone knows, and the ways people there type an
+address -- "ul.", "Str.", a postcode, a flat number, a number before the
+street.
 
 Run by ``locations_check_pack``; it was ``api_check.py`` beside the run.
 """
@@ -22,6 +23,7 @@ from django.test import RequestFactory
 from django.urls import resolve
 
 from ..search.client import get_client, get_index_prefix
+from .known import HABITS, KNOWN
 from .samples import Samples, addressed_to
 
 SEED = 20261031
@@ -31,7 +33,9 @@ CITIES, PER_CITY = 10, 5
 def plain(text):
     """Without diacritics, for Latin script only: what a keyboard without them types."""
     stripped = ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
-    stripped = stripped.replace('ł', 'l').replace('Ł', 'L').replace('ø', 'o').replace('đ', 'd')
+    for letter, typed in (('ł', 'l'), ('ø', 'o'), ('đ', 'd'), ('ð', 'd'), ('þ', 'th'), ('æ', 'ae'),
+                          ('œ', 'oe'), ('ß', 'ss')):
+        stripped = stripped.replace(letter, typed).replace(letter.upper(), typed.capitalize())
     if stripped == text or not all(ord(c) < 0x250 for c in stripped):
         return None
     return stripped
@@ -58,36 +62,6 @@ def distance_m(center, lon, lat):
 
 def no_repeats(path):
     return all(a != b for a, b in zip(path, path[1:]))
-
-
-# -- Poland ---------------------------------------------------------------------
-
-POLAND = {
-    'cities': ['Warszawa', 'Kraków', 'Wrocław', 'Łódź', 'Poznań', 'Gdańsk', 'Szczecin',
-               'Bydgoszcz', 'Lublin', 'Białystok'],
-    'districts': [('Warszawa', 'Mokotów'), ('Warszawa', 'Ursynów'), ('Warszawa', 'Wola'),
-                  ('Warszawa', 'Praga-Północ'), ('Warszawa', 'Żoliborz'), ('Kraków', 'Kazimierz'),
-                  ('Kraków', 'Nowa Huta'), ('Kraków', 'Podgórze'), ('Gdańsk', 'Wrzeszcz'),
-                  ('Gdańsk', 'Oliwa'), ('Wrocław', 'Krzyki'), ('Wrocław', 'Biskupin'),
-                  ('Poznań', 'Jeżyce'), ('Poznań', 'Łazarz'), ('Łódź', 'Bałuty'), ('Łódź', 'Widzew'),
-                  ('Szczecin', 'Pogodno'), ('Lublin', 'Czechów')],
-    'streets': [('Kraków', 'Floriańska'), ('Kraków', 'Grodzka'), ('Warszawa', 'Marszałkowska'),
-                ('Warszawa', 'Nowy Świat'), ('Warszawa', 'Krakowskie Przedmieście'),
-                ('Warszawa', 'Aleje Jerozolimskie'), ('Gdańsk', 'Długa'), ('Poznań', 'Półwiejska'),
-                ('Wrocław', 'Świdnicka'), ('Łódź', 'Piotrkowska'), ('Lublin', 'Krakowskie Przedmieście'),
-                ('Białystok', 'Lipowa'), ('Kraków', 'Aleja 3 Maja'), ('Warszawa', 'Aleja 3 Maja')],
-    'addresses': [('Wiejska', '4', 'Warszawa'), ('Plac Defilad', '1', 'Warszawa'),
-                  ('Rynek Główny', '1', 'Kraków'), ('Piotrkowska', '104', 'Łódź'),
-                  ('Floriańska', '1', 'Kraków'), ('Marszałkowska', '1', 'Warszawa'),
-                  ('Długa', '46', 'Gdańsk'), ('Świdnicka', '1', 'Wrocław')],
-    # what the name is in another language: names_all carries every one
-    'other names': [('Warsaw', 'Warszawa'), ('Warschau', 'Warszawa'), ('Breslau', 'Wrocław'),
-                    ('Danzig', 'Gdańsk'), ('Posen', 'Poznań'), ('Stettin', 'Szczecin'),
-                    ('Krakau', 'Kraków')],
-    # admin_level: what there should be, from GUS for 2026
-    'levels': [(4, 16, 'voivodeships'), (6, 380, 'powiats and cities with powiat rights'),
-               (7, 2477, 'gminas')],
-}
 
 
 def run(iso, out_path, samples_path=None, strict_city=True):
@@ -342,17 +316,10 @@ def run(iso, out_path, samples_path=None, strict_city=True):
                 flipped = number[:-1] + (number[-1].upper() if number[-1].islower() else number[-1].lower())
                 search_rank('addresses', 'letter in the other case', '{} {}, {}'.format(street, flipped, c),
                             the_address)
-            if ISO == 'pl':
-                search_rank('polish habits', 'ul. street number, city',
-                            'ul. {} {}, {}'.format(street, number, c), the_address)
-                if a.get('postcode'):
-                    search_rank('polish habits', 'street number, postcode city',
-                                '{} {}, {} {}'.format(street, number, a['postcode'], c), the_address)
-                if re.fullmatch(r'\d+[a-zA-Z]?', number):
-                    search_rank('polish habits', 'flat number: street number/3, city',
-                                '{} {}/3, {}'.format(street, number, c), the_address)
-                    search_rank('polish habits', 'flat number: street number m. 3, city',
-                                '{} {} m. 3, {}'.format(street, number, c), the_address)
+            # the way people there write it (known.HABITS): "ul.", "Str.", "1e", "2. th."
+            for label, habit in HABITS.get(ISO, []):
+                search_rank('habits', label, habit(street, number, a.get('postcode'), c) or None,
+                            the_address)
             lon, lat = a['center']['lon'], a['center']['lat']
             hits, data, ms = results('/api/addresses/', near='{},{}'.format(lon, lat), radius='30m',
                                      page_size=200)
@@ -383,71 +350,103 @@ def run(iso, out_path, samples_path=None, strict_city=True):
                             '{} {} {}'.format(s['name'], a['house_number'], c),
                             lambda h, a=a: h['type'] == 'addresses' and h['slug'] == a['slug'])
 
-    if ISO == 'pl':
-        biggest = [c['name'] for c in cities]
-        record('poland', 'ten largest cities by population', ', '.join(biggest),
-               set(biggest) == set(POLAND['cities']),
-               detail=sorted(set(POLAND['cities']) ^ set(biggest)))
+    # -- what everyone knows (known.py) --------------------------------------------
 
-        for level, expected, label in POLAND['levels']:
-            status, data, ms = call('/api/country-subareas/', admin_level=str(level), page_size=200)
-            total = data.get('total')
-            ok = total == expected if level == 4 else None
-            detail = '{} {} (GUS {})'.format(total, label, expected)
-            if level == 4:
-                off = [h['name'] for h in data.get('results', []) if not h['name'].startswith('województwo ')]
+    known = KNOWN.get(ISO)
+    if known:
+        def named(name, within=None, size=200):
+            """
+            What is called ``name`` in the data: the country, else the most
+            populous of the places, divisions and districts so called, inside
+            ``within`` when that is given.
+            """
+            found = []
+            for index in ('countries', 'country-subareas', 'places', 'place-subareas'):
+                found += [h['_source'] for h in raw(index, {
+                    'size': size, '_source': ['slug', 'type', 'population', 'ancestry'],
+                    'query': {'term': {'name.keyword': name}}})]
+            if within:
+                found = [f for f in found if any(e.get('name') == within for e in f.get('ancestry') or [])]
+            countries = [f for f in found if f['type'] == 'countries']
+            return countries[0] if countries else max(
+                found, key=lambda f: f.get('population') or 0, default=None)
+
+        def city_slugs(name):
+            """A city by its name in the data: the most populous place so called, and every division."""
+            slugs = {h['_source']['slug'] for h in raw('country-subareas', {
+                'size': 50, '_source': ['slug'], 'query': {'term': {'name.keyword': name}}})}
+            place = max((h['_source'] for h in raw('places', {
+                'size': 200, '_source': ['slug', 'population'], 'query': {'term': {'name.keyword': name}}})),
+                key=lambda p: p.get('population') or 0, default=None)
+            return slugs | ({place['slug']} if place else set())
+
+        def in_city(h, slugs):
+            return bool(slugs & set(h.get('ancestry_slugs') or []))
+
+        def ask(check, q, predicate):
+            for typed in (q, plain(q)):
+                search_rank('known', check, typed, predicate)
+
+        if known.get('cities'):
+            biggest = [c['name'] for c in cities]
+            record('known', 'ten largest cities by population', ', '.join(biggest),
+                   set(biggest) == set(known['cities']),
+                   detail=sorted(set(known['cities']) ^ set(biggest)))
+
+        for level, expected, label, source, exact in known.get('levels', []):
+            total, names, ms = 0, [], 0
+            for kind in ('country-subareas', 'places'):
+                status, data, took = call('/api/{}/'.format(kind), admin_level=str(level), page_size=200)
+                total += data.get('total') or 0
+                names += [h['name'] for h in data.get('results', [])]
+                ms += took
+            ok = total == expected if exact else None
+            detail = '{} {} ({} {})'.format(total, label, source, expected)
+            if ISO == 'pl' and level == 4:
+                off = [n for n in names if not n.startswith('województwo ')]
                 ok = ok and not off
                 detail += ' not "województwo ...": {}'.format(off)
-            record('poland', 'admin_level={}'.format(level), label, ok, detail=detail, ms=ms)
+            record('known', 'admin_level={}'.format(level), label, ok, detail=detail, ms=ms)
 
-        # the most populous of each name, for the towns that share a city's name
-        slugs = {h['_source']['name']: h['_source']['slug'] for h in raw('places', {
-            'size': 200, '_source': ['name', 'slug'], 'query': {'terms': {'name.keyword': POLAND['cities']}},
-            'sort': [{'population': {'order': 'desc', 'missing': '_last'}}]})[::-1]}
+        for typed, name, *within in known.get('places', []):
+            meant = named(name, *within)
+            if meant is None:
+                record('known', 'place', typed, False, detail='no {!r} in the data'.format(name))
+                continue
+            ask('place', typed, lambda h, m=meant: h['type'] == m['type'] and h['slug'] == m['slug'])
 
-        for city, district in POLAND['districts']:
-            in_city = slugs.get(city)
+        for typed, district, city in known.get('districts', []):
             # Wrzeszcz is Wrzeszcz Górny and Wrzeszcz Dolny in the data and nothing else;
-            # Bałuty's border is Łódź-Bałuty. The district under a fuller name is the district.
-            predicate = lambda h, d=district, c=in_city: (
-                h['type'] == 'place-subareas' and c in h['ancestry_slugs']
-                and (h['name'] == d or h['name'].startswith(d + ' ') or h['name'].endswith('-' + d)))
-            for q in ('{}, {}'.format(city, district), plain('{}, {}'.format(city, district))):
-                search_rank('poland', 'known district', q, predicate)
+            # Bałuty's border is Łódź-Bałuty. The district under a fuller name is the district,
+            # and a London borough is a place.
+            ask('district', typed, lambda h, d=district, c=city_slugs(city): (
+                h['type'] in ('place-subareas', 'places') and in_city(h, c)
+                and (h['name'] == d or h['name'].startswith(d + ' ') or h['name'].endswith('-' + d))))
 
-        for city, street in POLAND['streets']:
-            in_city = slugs.get(city)
-            predicate = lambda h, s=street, c=in_city: (h['type'] == 'streets' and h['name'] == s
-                                                        and c in h['ancestry_slugs'])
-            for q in ('{} {}'.format(street, city), plain('{} {}'.format(street, city))):
-                search_rank('poland', 'known street', q, predicate)
+        for typed, street, city in known.get('streets', []):
+            ask('street', typed, lambda h, s=street, c=city_slugs(city): (
+                h['type'] == 'streets' and h['name'] == s and in_city(h, c)))
 
-        for street, number, city in POLAND['addresses']:
-            in_city = slugs.get(city)
+        for typed, street, number, city in known.get('addresses', []):
+            slugs = city_slugs(city)
             # a city the pack does not have has none of its addresses either; a
             # term of None is a query OpenSearch will not parse
-            exists = in_city and count('addresses', {'bool': {'filter': [
+            exists = slugs and count('addresses', {'bool': {'filter': [
                 {'term': {'street_name': street}}, {'term': {'house_number': number}},
-                {'term': {'ancestry_slugs': in_city}}]}})
-            predicate = lambda h, s=street, n=number, c=in_city: (
+                {'terms': {'ancestry_slugs': sorted(slugs)}}]}})
+            if not exists:
+                record('known', 'address', typed, None, detail='not in the data')
+                continue
+            ask('address', typed, lambda h, s=street, n=number, c=slugs: (
                 h['type'] == 'addresses' and h.get('street_name') == s and h.get('house_number') == n
-                and c in h['ancestry_slugs'])
-            q = '{} {}, {}'.format(street, number, city)
-            if exists:
-                search_rank('poland', 'known address', q, predicate)
-                search_rank('poland', 'known address', plain(q), predicate)
-            else:
-                record('poland', 'known address', q, None, detail='not in the data')
+                and in_city(h, c)))
 
-        for other, city in POLAND['other names']:
-            predicate = lambda h, c=city: h['type'] in ('places', 'country-subareas') and h['name'] == c
-            search_rank('poland', 'another language', other, predicate)
-
-        for language, expected in (('en', 'Poland'), ('de', 'Polen'), ('uk', 'Польща')):
-            hits, data, ms = results(q='Floriańska 1, Kraków', lang=language)
+        q = known.get('country_q') or next((a[0] for a in known.get('addresses', [])), None)
+        for language, expected in sorted(known.get('country', {}).items()) if q else ():
+            hits, data, ms = results(q=q, lang=language)
             path = (hits[0].get('path') or [None]) if hits else [None]
-            record('poland', 'path in lang={}'.format(language), 'Floriańska 1, Kraków',
-                   path[0] == expected, detail=' > '.join(p or '' for p in path), ms=ms)
+            record('known', 'path in lang={}'.format(language), q, path[0] == expected,
+                   detail=' > '.join(p or '' for p in path), ms=ms)
 
     # -- latency --------------------------------------------------------------------
 

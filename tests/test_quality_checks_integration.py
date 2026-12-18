@@ -67,10 +67,25 @@ class TestTheAPICheck:
         found = rows(out)
         areas = {r['area'] for r in found}
         assert {'country', 'listing', 'errors', 'cities', 'filters', 'order', 'paging', 'streets',
-                'addresses', 'poland', 'latency'} <= areas
+                'addresses', 'known', 'habits', 'latency'} <= areas
         assert all(set(r) == {'iso', 'area', 'check', 'q', 'ok', 'rank', 'detail', 'ms'} for r in found)
         country = [r for r in found if (r['area'], r['check']) == ('country', 'detail')]
         assert country[0]['ok'] is True
+
+    def test_what_everyone_knows_is_asked(self, tmp_path):
+        out = str(tmp_path / 'api.jsonl')
+        api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
+        known = {(r['check'], r['q']): r for r in rows(out) if r['area'] == 'known'}
+        assert known['district', 'Kraków, Kazimierz']['ok'] is True
+        assert known['district', 'Krakow, Kazimierz']['ok'] is True
+        assert known['street', 'Floriańska Kraków']['ok'] is True
+        # the small Poland has no Wiejska 4, nor any Wrocław
+        assert known['address', 'Wiejska 4, Warszawa']['ok'] is None
+        assert known['address', 'Wiejska 4, Warszawa']['detail'] == 'not in the data'
+        assert known['place', 'Breslau']['ok'] is False
+        assert known['admin_level=4', 'voivodeships']['detail'].startswith('2 voivodeships (GUS 2026 16)')
+        habits = {r['check'] for r in rows(out) if r['area'] == 'habits'}
+        assert {'ul. street number, city', 'street number, postcode city'} <= habits
 
     def test_the_second_pack_is_asked_the_same(self, tmp_path):
         samples = str(tmp_path / 'samples-api.json')

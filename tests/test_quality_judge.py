@@ -126,7 +126,7 @@ class TestTheAPI:
         assert 'API cities fails 0 -> 1' in verdict(tmp_path, api_new=new)['hold']
 
     def test_every_fixed_area_counts(self):
-        assert FIXED_AREAS == {'country', 'cities', 'errors', 'filters', 'listing', 'order', 'paging'}
+        assert FIXED_AREAS == {'country', 'cities', 'errors', 'filters', 'known', 'listing', 'order', 'paging'}
 
     def test_a_question_only_the_new_pack_was_asked_is_noted(self, tmp_path):
         """es-2026-12-06: "Las Palmas", an English name the old pack did not have."""

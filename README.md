@@ -359,8 +359,15 @@ python -m django locations_compare_packs pl pl-2026-11-29 pl-2026-12-08 check/pl
 `locations_check_pack` asks the loaded pack every endpoint of the API and a
 person's searches in its ten largest cities. The pack checked first draws a
 city's districts, streets and addresses into `samples-*.json`; the other is
-asked of the same ones, found again by their OSM ids. `locations_check_geonames`
-looks for every town of GeoNames over 1,000 people in each pack's dump.
+asked of the same ones, found again by their OSM ids. Poland and seventeen
+rich European countries are asked more, written out by hand in
+`quality/known.py`: the capital, cities by their other names, districts,
+streets and addresses everyone knows there, and the ways people there type an
+address -- "Str." for Straße, "1e" for Eerste, a street of Brussels in one of
+its two languages, the number before the street in Britain. A new failure
+among them holds a pack, as one among the API's other fixed questions does.
+`locations_check_geonames` looks for every town of GeoNames over 1,000 people
+in each pack's dump.
 `locations_compare_packs` holds a pack that lost documents, towns or answers
 the old one had, or whose regions or municipalities cover less than 99.5% of
 the country (`locations_check_coverage`, run after the clip), and writes
