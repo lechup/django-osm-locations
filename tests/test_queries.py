@@ -4,9 +4,12 @@ Request parameters to OpenSearch queries.
 No server needed: these assert the query body, which is where the API's
 behaviour actually lives.
 """
+import re
+
 import pytest
 
 from django_osm_locations.api.queries import (
+    WHOLE_WORD_FIELDS,
     QueryError,
     build_body,
     build_query,
@@ -18,6 +21,7 @@ from django_osm_locations.api.queries import (
     parse_types,
     parse_within,
     read_query,
+    whole_number_clause,
     whole_numbers,
     word_runs,
 )
@@ -600,12 +604,15 @@ class TestQuery:
         assert len(query['bool']['must']) == 1 and 'should' not in query['bool']
 
     def test_what_is_required_and_what_scores(self):
+        def asked(clause):
+            return (clause.get('multi_match') or clause['bool']['should'][0]['multi_match'])['query']
+
         query = build_query(q='ul. al. Daszyńskiego 14/3, Kraków')['bool']
         # the house before the town is required whole: see whole_numbers
-        assert [c['multi_match']['query'] for c in query['must']] == ['al. Daszyńskiego, Kraków', '14']
+        assert [asked(c) for c in query['must']] == ['al. Daszyńskiego, Kraków', '14']
         assert query['should'][0]['multi_match']['query'] == 'aleja Daszyńskiego 14/3, Kraków'
         without = build_query(q='ul. al. Daszyńskiego 14/3, Kraków', relaxed=True)['bool']
-        assert [c['multi_match']['query'] for c in without['must']] == ['Daszyńskiego, Kraków', '14']
+        assert [asked(c) for c in without['must']] == ['Daszyńskiego, Kraków', '14']
 
     @pytest.mark.parametrize('q,numbers,rest', [
         ('1 Shop Street, Galway', ['1'], 'Shop Street, Galway'),
@@ -624,8 +631,21 @@ class TestQuery:
     def test_a_whole_number_is_asked_of_the_whole_words(self):
         must = build_query(q='1 Shop Street, Galway')['bool']['must']
         assert must[0]['multi_match']['query'] == 'Shop Street, Galway'
-        assert must[1]['multi_match']['query'] == '1'
-        assert all(field.endswith('.words') for field in must[1]['multi_match']['fields'])
+        whole, *lettered = must[1]['bool']['should']
+        assert whole['multi_match']['query'] == '1'
+        assert all(field.endswith('.words') for field in whole['multi_match']['fields'])
+        assert {next(iter(r['regexp'].values()))['value'] for r in lettered} == {'1[a-z]'}
+
+    def test_or_with_a_letter_after_it(self):
+        """Floriańska 14, then 14a: the house after it, not another number."""
+        clause = whole_number_clause('14')
+        values = [next(iter(c['regexp'].values()))['value'] for c in clause['bool']['should'][1:]]
+        assert values and all(re.fullmatch(v, '14a') and not re.fullmatch(v, '14th')
+                              and not re.fullmatch(v, '140') for v in values)
+
+    def test_a_number_typed_with_its_letter_is_that_house(self):
+        assert whole_number_clause('12a') == {
+            'multi_match': {'query': '12a', 'fields': WHOLE_WORD_FIELDS, 'type': 'best_fields'}}
 
     def test_relaxed_any_word_of_what_is_required(self):
         """A flat number would find every house 3 in the country."""
