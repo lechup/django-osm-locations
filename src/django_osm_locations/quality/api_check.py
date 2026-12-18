@@ -271,9 +271,12 @@ def run(iso, out_path, samples_path=None, strict_city=True):
 
         for d in sample('place-subareas', within, PER_CITY, ['name', 'slug'], salt):
             same_district = lambda h, d=d: h['type'] == 'place-subareas' and h['slug'] == d['slug']
-            search_rank('districts', 'city, district', '{}, {}'.format(c, d['name']), same_district)
-            search_rank('districts', 'district city', '{} {}'.format(d['name'], c), same_district)
-            search_rank('districts', 'no diacritics', plain('{}, {}'.format(c, d['name'])), same_district)
+            # A quarter called as its town is not asked for by name: "Differdange,
+            # Differdange" is the town as much as its quarter, and the town comes first.
+            if d['name'] != c:
+                search_rank('districts', 'city, district', '{}, {}'.format(c, d['name']), same_district)
+                search_rank('districts', 'district city', '{} {}'.format(d['name'], c), same_district)
+                search_rank('districts', 'no diacritics', plain('{}, {}'.format(c, d['name'])), same_district)
             status, data, ms = call('/api/place-subareas/{}/'.format(d['slug']))
             record('districts', 'detail', d['slug'], status == 200 and no_repeats(data.get('path', [])),
                    detail=status, ms=ms)
@@ -356,9 +359,15 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     if known:
         def named(name, within=None, size=200):
             """
-            What is called ``name`` in the data: the country, else the most
-            populous of the places, divisions and districts so called, inside
-            ``within`` when that is given.
+            What is called ``name`` in the data: the most populous place so
+            called, else the country, else the most populous of the divisions
+            and districts, inside ``within`` when that is given.
+
+            The place first, as the API puts it: whoever types a name a place
+            and a division share means the place more often (the user,
+            2026-12-09; DIVISION_NAMED_WEIGHT). Most populous of all, "Dublin"
+            was the city council and "Monaco" the country, and the API's
+            answer, the city, was counted a miss.
             """
             found = []
             for index in ('countries', 'country-subareas', 'places', 'place-subareas'):
@@ -367,9 +376,9 @@ def run(iso, out_path, samples_path=None, strict_city=True):
                     'query': {'term': {'name.keyword': name}}})]
             if within:
                 found = [f for f in found if any(e.get('name') == within for e in f.get('ancestry') or [])]
+            places = [f for f in found if f['type'] == 'places']
             countries = [f for f in found if f['type'] == 'countries']
-            return countries[0] if countries else max(
-                found, key=lambda f: f.get('population') or 0, default=None)
+            return max(places or countries or found, key=lambda f: f.get('population') or 0, default=None)
 
         def city_slugs(name):
             """A city by its name in the data: the most populous place so called, and every division."""
