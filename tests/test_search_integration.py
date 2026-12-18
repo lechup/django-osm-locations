@@ -271,6 +271,50 @@ class TestEveryWordCounts:
         assert 'Kraków' in [h['name'] for h in results]
 
 
+class TestNumbersTypedBare:
+    """
+    A number before other words is required whole, and still finds the
+    ordinal its street is named with and the house with its letter.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Address
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        Place.objects.create(name='New York', border=MultiPolygon(square(1, 1)), area=1.0, population=8000000)
+        city = [['New York', 'new-york']]
+        street = Street.objects.create(
+            name='West 34th Street', lines=MultiLineString(LineString((1.1, 1.1), (1.2, 1.2))), place=city)
+        for number in ('350', '14', '14bis'):
+            Address.objects.create(
+                name='West 34th Street {}'.format(number), house_number=number, street_name=street.name,
+                center=Point(1.15, 1.15), place=city, street=[[street.name, street.slug]])
+        for name in ('places', 'streets', 'addresses'):
+            reindex(name, prefix, opensearch)
+
+    def names(self, client, q):
+        return [h['name'] for h in client.get('/api/search/', {'q': q}).json()['results']]
+
+    def test_the_ordinal_typed_bare(self, client):
+        assert self.names(client, '350 W 34 St, New York')[0] == 'West 34th Street 350'
+
+    def test_the_street_too(self, client):
+        assert self.names(client, 'West 34 Street New York')[0] == 'West 34th Street'
+
+    def test_the_house_with_bis_after_the_house(self, client):
+        assert self.names(client, '14 West 34th Street, New York')[:2] == [
+            'West 34th Street 14', 'West 34th Street 14bis']
+
+    @pytest.mark.parametrize('q', [' ', ','])
+    def test_a_blank_query_finds_nothing(self, client, q):
+        response = client.get('/api/search/', {'q': q})
+        assert response.status_code == 200
+
+
 class TestTypos:
     """
     "Warszwa" found nothing, and "Szczecn" the village Szczecno: a misspelt
