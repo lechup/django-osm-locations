@@ -354,6 +354,59 @@ class TestLongWords:
         assert results[0]['name'] == 'Hafnarfjarðarkaupstaður'
 
 
+class TestLettersTypedAsTwo:
+    """
+    Where a keyboard has no ä or ø, people type ae and oe; the index folds ä
+    to a, and "Aeulestrasse 22, Vaduz" was the start of nothing. Asked again
+    folded only where nothing has the words as typed: in Dutch oe is a letter
+    of its own, and "Groen" folded is the start of Groningen.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Address
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        Place.objects.create(name='Vaduz', border=MultiPolygon(square(1, 1)), area=1.0, population=5000)
+        town = [['Vaduz', 'vaduz']]
+        street = Street.objects.create(
+            name='Äulestrasse', lines=MultiLineString(LineString((1.1, 1.1), (1.2, 1.2))), place=town)
+        for number in (20, 22):
+            Address.objects.create(
+                name='Äulestrasse {}'.format(number), house_number=str(number), street_name=street.name,
+                center=Point(1.15, 1.15), place=town, street=[[street.name, street.slug]])
+        Place.objects.create(name='Læsø', border=MultiPolygon(square(3, 3)), area=1.0, population=1800)
+        island = [['Læsø', 'laeso']]
+        street = Street.objects.create(
+            name='Østerbyvej', lines=MultiLineString(LineString((3.1, 3.1), (3.2, 3.2))), place=island)
+        for number in (3, 5):
+            Address.objects.create(
+                name='Østerbyvej {}'.format(number), house_number=str(number), street_name=street.name,
+                center=Point(3.15, 3.15), place=island, street=[[street.name, street.slug]])
+        Place.objects.create(name='Groenlo', border=MultiPolygon(square(5, 5)), area=1.0, population=10000)
+        Place.objects.create(name='Groningen', border=MultiPolygon(square(7, 7)), area=1.0, population=230000)
+        for name in ('places', 'streets', 'addresses'):
+            reindex(name, prefix, opensearch)
+
+    @pytest.mark.parametrize('q,first', [
+        ('Aeulestrasse 22, Vaduz', 'Äulestrasse 22'),
+        ('Aeulestrasse', 'Äulestrasse'),
+        # æ is ae in the index too: only the oe is ø
+        ('Laesoe', 'Læsø'),
+        ('Oesterbyvej 3, Laesoe', 'Østerbyvej 3'),
+    ])
+    def test_found_as_the_letter_they_stand_for(self, client, q, first):
+        results = client.get('/api/search/', {'q': q}).json()['results']
+        assert results and results[0]['name'] == first, [h['name'] for h in results]
+
+    def test_not_where_the_words_are_found_as_typed(self, client):
+        results = client.get('/api/search/', {'q': 'Groen'}).json()['results']
+        assert [h['name'] for h in results] == ['Groenlo']
+
+
 class TestTypos:
     """
     "Warszwa" found nothing, and "Szczecn" the village Szczecno: a misspelt

@@ -15,8 +15,8 @@ from ..search.indexes import INDEXES
 from ..utils.shared_slugs import SHARED_SLUG
 from .localize import ancestor_keys, apply_language, fetch_ancestor_names
 from .queries import (
-    QueryError, build_body, exclude_types, found_as_typed, fuzzy_words, parse_fields, parse_types,
-    parse_within, read_query, without_addresses_too_early,
+    QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
+    parse_types, parse_within, read_query, without_addresses_too_early,
 )
 from .street_words import asked_languages
 
@@ -112,7 +112,9 @@ class SearchView(APIView):
     * ``q`` -- free text, prefix matched against the name and ancestry. When
       few results have every word as typed, and the best of them only as
       the start of another word, those that have a word misspelt are ranked
-      among them -- "Warszwa" finds Warszawa -- addresses aside. With
+      among them -- "Warszwa" finds Warszawa -- addresses aside. When
+      nothing has the words as typed, ae, oe, ue and aa are read as the
+      letters they are typed for: "Aeulestrasse" finds Äulestrasse. With
       one or two letters and no digit, addresses are not searched unless
       they are all that is asked for.
     * ``type`` -- comma separated: countries, country-subareas, places,
@@ -198,6 +200,22 @@ class SearchView(APIView):
                 ignore_unavailable=True,
                 **search_kwargs
             )
+        if params.get('q') and not total_of(result):
+            # nothing has the words as typed: "Aeulestrasse" is Äulestrasse
+            # typed without an ä, and asked again so, as if typed so -- the
+            # first form anything has is the answer; see folded_forms
+            for form in folded_forms(params['q']):
+                folded = dict(params.items(), q=form)
+                body, page, page_size = build_body(folded, names, relaxed=relaxed, languages=languages)
+                found = client.search(
+                    index=','.join(aliases),
+                    body=body,
+                    ignore_unavailable=True,
+                    **search_kwargs
+                )
+                if total_of(found):
+                    result, params = found, folded
+                    break
         result = self.with_typos(client, result, params, names, aliases, page, page_size,
                                  search_kwargs, relaxed, languages)
         if params.get('q') and not result.get('hits', {}).get('hits') and page == 1:
