@@ -31,6 +31,8 @@ services:
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
       bootstrap.memory_lock: "false"
+      # where tests write and restore snapshots: tests/test_two_sites_one_cluster.py
+      path.repo: /tmp/snapshots
     ports:
       - "${LOCATIONS_TEST_OPENSEARCH_PORT:-59200}:9200"
     healthcheck:

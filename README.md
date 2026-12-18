@@ -292,6 +292,14 @@ the older one answers searches until the newer one can. A restore that stalls,
 on a disk past OpenSearch's watermark for instance, stops with the cluster's
 reason and leaves the aliases as they were.
 
+**Two sites, one cluster.** A pack is restored under the loading site's
+`LOCATIONS_OPENSEARCH_INDEX_PREFIX`, not the prefix it was packed under
+(`locations`). A site that serves only Germany from the cluster that serves
+Poland to another site sets its own prefix, `locations-de`, and loads its pack
+there. `locations-places-de-…` comes back as `locations-de-places-de-…`, under
+`locations-de-places`. The Polish site's aliases never see it, and a newer
+German pack replaces only the older German one.
+
 **Which packs exist, and what built them.** The
 [pack index](https://github.com/lechup/django-osm-locations/releases/tag/packs)
 lists every published pack: how old its data is, the version of this package

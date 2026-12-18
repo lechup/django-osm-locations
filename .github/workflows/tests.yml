@@ -29,6 +29,7 @@ jobs:
           DISABLE_INSTALL_DEMO_CONFIG: "true"
           OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
           bootstrap.memory_lock: "false"
+          path.repo: /tmp/snapshots
         ports:
           - 59200:9200
         options: >-
