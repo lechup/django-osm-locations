@@ -193,13 +193,20 @@ def run(iso, out_path, samples_path=None, strict_city=True):
         """
         The city, or the county or commune of the same name above it: a city with
         county rights is three units called the same, and divisions rank above
-        places on purpose.
+        places on purpose. Or a place called what was typed: Reykjavíkurborg,
+        the municipality, is Reykjavik in English, and "Reykjavik" is first the
+        city of Reykjavík, in it.
         """
         if not q:
             return
         hits, data, ms = results(q=q)
         found = find(hits, the_city(city))
-        ok = found is not None and all(h['name'] == city['name'] for h in hits[:found])
+        def as_typed(name):
+            return (plain(name) or name).lower()
+
+        ok = found is not None and all(
+            h['name'] == city['name'] or (h['type'] == 'places' and as_typed(h['name']) == as_typed(q))
+            for h in hits[:found])
         record('cities', check, q, ok, found, top_path(hits), ms)
 
     for city in cities:
