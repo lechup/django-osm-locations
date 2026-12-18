@@ -631,17 +631,38 @@ class TestQuery:
     def test_a_whole_number_is_asked_of_the_whole_words(self):
         must = build_query(q='1 Shop Street, Galway')['bool']['must']
         assert must[0]['multi_match']['query'] == 'Shop Street, Galway'
-        whole, *lettered = must[1]['bool']['should']
+        whole, *written = must[1]['bool']['should']
         assert whole['multi_match']['query'] == '1'
         assert all(field.endswith('.words') for field in whole['multi_match']['fields'])
-        assert {next(iter(r['regexp'].values()))['value'] for r in lettered} == {'1[a-z]'}
+        # Townparks 1st Division, an ancestor of Shop Street in Tuam, is not 1
+        ancestry = [value for field, value in self.written(must[1]) if field == 'ancestry_names.words']
+        assert ancestry and not re.fullmatch(ancestry[0], '1st')
 
-    def test_or_with_a_letter_after_it(self):
-        """Floriańska 14, then 14a: the house after it, not another number."""
-        clause = whole_number_clause('14')
-        values = [next(iter(c['regexp'].values()))['value'] for c in clause['bool']['should'][1:]]
-        assert values and all(re.fullmatch(v, '14a') and not re.fullmatch(v, '14th')
-                              and not re.fullmatch(v, '140') for v in values)
+    @staticmethod
+    def written(clause):
+        return [(field, body['value']) for c in clause['bool']['should'][1:] for field, body in c['regexp'].items()]
+
+    @pytest.mark.parametrize('word', ['14a', '14b', '14bis', '14ter', '14quater'])
+    def test_or_the_house_it_is_with_a_letter(self, word):
+        """Floriańska 14, then 14a: the house after it."""
+        assert all(re.fullmatch(value, word) for _, value in self.written(whole_number_clause('14')))
+
+    @pytest.mark.parametrize('word', ['140', '14ab', '1400'])
+    def test_not_another_number(self, word):
+        assert not any(re.fullmatch(value, word) for _, value in self.written(whole_number_clause('14')))
+
+    @pytest.mark.parametrize('number,word', [('34', '34th'), ('1', '1st'), ('1', '1er'), ('2', '2nd'), ('3', '3eme')])
+    def test_in_its_own_name_the_ordinal_it_is_written_as(self, number, word):
+        """West 34th Street typed "W 34 St", Rue du 1er Mai typed "Rue du 1 Mai"."""
+        found = {field for field, value in self.written(whole_number_clause(number)) if re.fullmatch(value, word)}
+        assert found == {'name.words', 'names_all.words'}
+
+    @pytest.mark.parametrize('q', [' ', ',', ' , '])
+    def test_a_blank_query_finds_nothing_and_does_not_fail(self, q):
+        """With nothing required there was no clause, and the query matched everything."""
+        must = build_query(q=q)['bool']['must']
+        assert [list(c) for c in must] == [['multi_match']]
+        build_body({'q': q})
 
     def test_a_number_typed_with_its_letter_is_that_house(self):
         assert whole_number_clause('12a') == {
