@@ -332,6 +332,16 @@ COUNTRY_LETTERS = re.compile(r'(?<![\w-])[A-Za-z]{1,2}-$')
 # The flat after the house, "14 m. 3", "14 m 3", "14 lok. 3": dropped, since
 # no address goes down to the flat.
 FLAT = re.compile(r'(?<!\w)(\d[\w/-]*)\s+(?:m|lok|lokal|mieszk)\.?\s*\d[\w/-]*(?!\w)', re.IGNORECASE)
+# And as other countries write it, dropped alike; each was words no name had,
+# and nothing had every word:
+# Denmark's floor and side, "95, 2. th.", "95 st. tv.", "1. mf.", "3. sal" --
+# the dot after the floor is what tells it from "5th Avenue";
+FLOOR_AND_SIDE = re.compile(r'(?<!\w)(?:\d{1,2}\.|st\.|kl\.)\s*(?:th|tv|mf|sal)(?!\w)\.?', re.IGNORECASE)
+# Sweden's flat, "5 lgh 1101";
+SWEDISH_FLAT = re.compile(r'(?<!\w)lgh\.?\s*\d{3,4}(?!\w)', re.IGNORECASE)
+# Finland's stairway and flat, "5 A 12": a capital alone, and a number, after
+# the house and before a comma or the end. "12 A" alone is house 12A.
+STAIRWAY_AND_FLAT = re.compile(r'(?<!\w)(\d+)\s+[A-Z]\s+\d{1,3}(?=\s*(?:,|$))')
 # "14/3" is house 14, flat 3, as often as it is a house numbered 14/3 -- or
 # 31/33, a corner of two -- so the house alone is required and the whole
 # number scores. Only digits after the slash: in Italy "15/a" is the house,
@@ -477,6 +487,10 @@ def read_query(q, languages=None):
         postcodes.append(match.group())
         text = text[:match.start()] + ' ' + text[match.end():]
     text = FLAT.sub(r'\1', text)
+    text = SWEDISH_FLAT.sub(' ', FLOOR_AND_SIDE.sub(' ', text))
+    text = STAIRWAY_AND_FLAT.sub(r'\1', text)
+    # what stood between two commas is gone, and one of them with it
+    text = re.sub(r',(\s*,)+', ',', text)
     text = skipped_street_words(languages).sub(' ', text)
     kept, relaxed, variants, typed = read_street_words(text)
     variants = [_squash(variant) for variant in variants]
