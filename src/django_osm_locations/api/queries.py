@@ -477,6 +477,12 @@ def read_query(q, languages=None):
     street words skipped; None skips those of every language.
     """
     text = q or ''
+    # the floor and the flat first: the postcode stands after the house, and
+    # in "Vesterbrogade 12, 2. th., 1620 København V" the floor is between
+    text = SWEDISH_FLAT.sub(' ', FLOOR_AND_SIDE.sub(' ', text))
+    text = STAIRWAY_AND_FLAT.sub(r'\1', text)
+    # what stood between two commas is gone, and one of them with it
+    text = re.sub(r',(\s*,)+', ',', text)
     postcodes = POSTCODE.findall(text)
     for match in reversed(list(POSTCODE.finditer(text))):
         text = _cut_postcode(text, match.start(), match.end())
@@ -487,10 +493,6 @@ def read_query(q, languages=None):
         postcodes.append(match.group())
         text = text[:match.start()] + ' ' + text[match.end():]
     text = FLAT.sub(r'\1', text)
-    text = SWEDISH_FLAT.sub(' ', FLOOR_AND_SIDE.sub(' ', text))
-    text = STAIRWAY_AND_FLAT.sub(r'\1', text)
-    # what stood between two commas is gone, and one of them with it
-    text = re.sub(r',(\s*,)+', ',', text)
     text = skipped_street_words(languages).sub(' ', text)
     kept, relaxed, variants, typed = read_street_words(text)
     variants = [_squash(variant) for variant in variants]
