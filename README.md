@@ -496,6 +496,13 @@ wrote, compares that against the database, and only then moves the alias. If it
 comes up short it refuses to promote and exits non-zero, leaving the previous
 index serving. The superseded index is kept as a rollback path.
 
+The new index is not refreshed while it is written. Its documents are built
+on one thread while two others (`--bulk-threads`) send the batches before them.
+Denmark's 2.6 million addresses took 1,563 to 2,074 seconds before this change
+and 697 to 1,498 seconds after it, on the same database. The range comes from
+how busy the machine was. Leaving refresh off alone accounts for most of the
+gain, and one, two or three sending threads timed the same.
+
 One country at a time, when indexes are published separately:
 
 ```bash
@@ -512,6 +519,7 @@ python manage.py locations_reindex places streets     # selected types
 python manage.py locations_reindex --no-promote       # build, inspect, swap later
 python manage.py locations_reindex --tolerance 10     # allow a small shortfall
 python manage.py locations_reindex --country poland --former-slugs dist/slugs/pl-2026-12-12.jsonl.gz
+python manage.py locations_reindex --bulk-threads 0   # build and send in turn, as before 0.4.23
 python manage.py locations_index_cleanup --list       # every index, its size and status
 python manage.py locations_index_cleanup              # what would be removed
 python manage.py locations_index_cleanup --delete     # remove it
