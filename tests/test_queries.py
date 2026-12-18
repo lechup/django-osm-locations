@@ -18,6 +18,7 @@ from django_osm_locations.api.queries import (
     parse_types,
     parse_within,
     read_query,
+    whole_numbers,
     word_runs,
 )
 
@@ -600,10 +601,31 @@ class TestQuery:
 
     def test_what_is_required_and_what_scores(self):
         query = build_query(q='ul. al. Daszyńskiego 14/3, Kraków')['bool']
-        assert query['must'][0]['multi_match']['query'] == 'al. Daszyńskiego 14, Kraków'
+        # the house before the town is required whole: see whole_numbers
+        assert [c['multi_match']['query'] for c in query['must']] == ['al. Daszyńskiego, Kraków', '14']
         assert query['should'][0]['multi_match']['query'] == 'aleja Daszyńskiego 14/3, Kraków'
         without = build_query(q='ul. al. Daszyńskiego 14/3, Kraków', relaxed=True)['bool']
-        assert without['must'][0]['multi_match']['query'] == 'Daszyńskiego 14, Kraków'
+        assert [c['multi_match']['query'] for c in without['must']] == ['Daszyńskiego, Kraków', '14']
+
+    @pytest.mark.parametrize('q,numbers,rest', [
+        ('1 Shop Street, Galway', ['1'], 'Shop Street, Galway'),
+        ('Shop Street 1, Galway', ['1'], 'Shop Street, Galway'),
+        ('Gajcego 14a Łódź', ['14a'], 'Gajcego Łódź'),
+        # the last word may still be being typed: 1 is the start of 12
+        ('Shop Street 1', [], 'Shop Street 1'),
+        # a name, not a house
+        ('Aleja 1000-lecia 5', [], 'Aleja 1000-lecia 5'),
+        ('Galway', [], 'Galway'),
+    ])
+    def test_a_number_before_other_words_is_whole(self, q, numbers, rest):
+        """"1 Shop Street, Galway" found the 1 of "Townparks 1st Division", in Tuam."""
+        assert whole_numbers(q) == (numbers, rest)
+
+    def test_a_whole_number_is_asked_of_the_whole_words(self):
+        must = build_query(q='1 Shop Street, Galway')['bool']['must']
+        assert must[0]['multi_match']['query'] == 'Shop Street, Galway'
+        assert must[1]['multi_match']['query'] == '1'
+        assert all(field.endswith('.words') for field in must[1]['multi_match']['fields'])
 
     def test_relaxed_any_word_of_what_is_required(self):
         """A flat number would find every house 3 in the country."""
