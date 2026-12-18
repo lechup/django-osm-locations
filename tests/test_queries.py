@@ -240,9 +240,27 @@ class TestTheWordForAStreetByLanguage:
         reading = read_query(q)
         assert (reading.required, reading.numbers) == (required, numbers)
 
-    @pytest.mark.parametrize('q', ['5th Avenue 12, New York', 'Kerkstraat 12 A, Utrecht', 'Østergade 2, Odense'])
+    @pytest.mark.parametrize('q', [
+        '5th Avenue 12, New York', 'Kerkstraat 12 A, Utrecht', 'Østergade 2, Odense',
+        # no house before them: a street being typed, a travessa, a street's St.
+        'Douglas, St. Th', 'Hvidovre, 2. Tv', 'Main St. TV Centre 3, Leeds',
+    ])
     def test_nor_is_anything_else_a_flat(self, q):
         assert read_query(q).required == q
+
+    def test_nor_a_travessa(self):
+        """Its "Tv." is a street word, required as no word and scored written out."""
+        reading = read_query('1. Tv. do Carmo 5, Lisboa')
+        assert (reading.scored, reading.numbers) == ('1. travessa do Carmo 5, Lisboa', ['1', '5'])
+
+    @pytest.mark.parametrize('q,languages,required', [
+        ('Mannerheimintie 5 A 12, Helsinki', ('fi',), 'Mannerheimintie 5, Helsinki'),
+        ('Mannerheimvägen 5 A 12, Helsingfors', ('sv', 'en'), 'Mannerheimvägen 5, Helsingfors'),
+        ('Storgata 12 B 3, Oslo', ('nb',), 'Storgata 12 B 3, Oslo'),
+        ('350 S 400, Salt Lake City', ('en',), '350 S 400, Salt Lake City'),
+    ])
+    def test_a_stairway_only_in_finlands_languages(self, q, languages, required):
+        assert read_query(q, languages).required == required
 
     @pytest.mark.parametrize('q,postcodes,required,numbers', [
         # four digits or three after the house, before the town

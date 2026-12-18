@@ -335,13 +335,19 @@ FLAT = re.compile(r'(?<!\w)(\d[\w/-]*)\s+(?:m|lok|lokal|mieszk)\.?\s*\d[\w/-]*(?
 # And as other countries write it, dropped alike; each was words no name had,
 # and nothing had every word:
 # Denmark's floor and side, "95, 2. th.", "95 st. tv.", "1. mf.", "3. sal" --
-# the dot after the floor is what tells it from "5th Avenue";
-FLOOR_AND_SIDE = re.compile(r'(?<!\w)(?:\d{1,2}\.|st\.|kl\.)\s*(?:th|tv|mf|sal)(?!\w)\.?', re.IGNORECASE)
+# the dot after the floor is what tells it from "5th Avenue", and the house
+# before it from a street being typed, "Douglas, St. Th", or a Portuguese
+# travessa, "1. Tv. do Carmo";
+FLOOR_AND_SIDE = re.compile(
+    r'(?<!\w)(\d[\w/-]*\s*,?\s*)(?:\d{1,2}\.|st\.|kl\.)\s*(?:th|tv|mf|sal)(?!\w)\.?', re.IGNORECASE)
 # Sweden's flat, "5 lgh 1101";
 SWEDISH_FLAT = re.compile(r'(?<!\w)lgh\.?\s*\d{3,4}(?!\w)', re.IGNORECASE)
 # Finland's stairway and flat, "5 A 12": a capital alone, and a number, after
-# the house and before a comma or the end. "12 A" alone is house 12A.
+# the house and before a comma or the end. "12 A" alone is house 12A. Only in
+# Finland's languages, as the street words of a language are skipped: in
+# Utah "350 S 400" is a house on 400 South.
 STAIRWAY_AND_FLAT = re.compile(r'(?<!\w)(\d+)\s+[A-Z]\s+\d{1,3}(?=\s*(?:,|$))')
+STAIRWAY_LANGUAGES = frozenset({'fi', 'sv'})
 # "14/3" is house 14, flat 3, as often as it is a house numbered 14/3 -- or
 # 31/33, a corner of two -- so the house alone is required and the whole
 # number scores. Only digits after the slash: in Italy "15/a" is the house,
@@ -479,8 +485,9 @@ def read_query(q, languages=None):
     text = q or ''
     # the floor and the flat first: the postcode stands after the house, and
     # in "Vesterbrogade 12, 2. th., 1620 København V" the floor is between
-    text = SWEDISH_FLAT.sub(' ', FLOOR_AND_SIDE.sub(' ', text))
-    text = STAIRWAY_AND_FLAT.sub(r'\1', text)
+    text = SWEDISH_FLAT.sub(' ', FLOOR_AND_SIDE.sub(r'\1 ', text))
+    if languages is None or STAIRWAY_LANGUAGES.intersection(languages):
+        text = STAIRWAY_AND_FLAT.sub(r'\1', text)
     # what stood between two commas is gone, and one of them with it
     text = re.sub(r',(\s*,)+', ',', text)
     postcodes = POSTCODE.findall(text)
