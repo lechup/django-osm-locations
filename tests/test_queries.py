@@ -231,6 +231,9 @@ class TestTheWordForAStreetByLanguage:
         ('Storgatan 5 lgh 1101, Stockholm', 'Storgatan 5, Stockholm', ['5']),
         ('Mannerheimintie 5 A 12, Helsinki', 'Mannerheimintie 5, Helsinki', ['5']),
         ('Mannerheimintie 5 B 2', 'Mannerheimintie 5', ['5']),
+        # the floor between the house and the postcode
+        ('Vesterbrogade 12, 2. th., 1620 København V', 'Vesterbrogade 12, København V', ['12']),
+        ('Mannerheimintie 5 A 12, 00100 Helsinki', 'Mannerheimintie 5, Helsinki', ['5']),
     ])
     def test_other_countries_flats_are_dropped(self, q, required, numbers):
         """No address goes down to the flat, and no name has its words."""
