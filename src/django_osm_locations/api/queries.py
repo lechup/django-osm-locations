@@ -501,11 +501,38 @@ def found_as_typed(q, source, languages=None):
     return not pieces or any(word.startswith(pieces[-1]) for word in have)
 
 
-def strict_clause(reading):
-    """Every word required, each in whichever of the name fields holds it."""
-    return {
+#: A house number as a word of its own: 14, 12a. Not 1000-lecia, which is a name.
+WHOLE_NUMBER = re.compile(r'\d+[^\W\d_]{0,2}')
+
+
+def whole_numbers(text):
+    """
+    The numbers of ``text`` to be found whole, and ``text`` without them.
+
+    Names are indexed as the starts of their words, so a number typed was
+    found as the start of another: in "1 Shop Street, Galway" the 1 was the
+    1 of "Townparks 1st Division", and Shop Street in Tuam, under it, had
+    every word and came before the house in Galway. A number before other
+    words is finished; the last word may still be being typed, and "Shop
+    Street 1" goes on finding 12 as before.
+    """
+    words = list(RUN_WORD.finditer(text or ''))
+    numbers = [word for word in words[:-1] if WHOLE_NUMBER.fullmatch(word.group())]
+    rest = text or ''
+    for word in reversed(numbers):
+        rest = rest[:word.start()] + ' ' + rest[word.end():]
+    return [word.group() for word in numbers], _squash(rest)
+
+
+def strict_clauses(reading):
+    """
+    Every word required, each in whichever of the name fields holds it; a
+    number before other words whole (see ``whole_numbers``).
+    """
+    numbers, rest = whole_numbers(reading.required)
+    clauses = [{
         'multi_match': {
-            'query': reading.required,
+            'query': rest,
             # one analyzer across them, so each word may be found in
             # whichever of them holds it; a street's postal town too, see
             # POSTAL_NAME_BOOST
@@ -513,7 +540,16 @@ def strict_clause(reading):
             'type': 'cross_fields',
             'operator': 'and',
         }
-    }
+    }] if rest else []
+    clauses.extend({
+        'multi_match': {
+            'query': number,
+            'fields': ['name.words', 'ancestry_names.words', 'ancestry_latin.words', 'names_all.words',
+                       'postal_names.words'],
+            'type': 'best_fields',
+        }
+    } for number in numbers)
+    return clauses
 
 
 def build_query(q=None, within=None, bbox=None, near=None, radius=None,
@@ -560,7 +596,7 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
         reading = reading._replace(required=reading.relaxed)
 
     if q and strict:
-        must.append(strict_clause(reading))
+        must.extend(strict_clauses(reading))
 
     if q:
         (should if strict else must).append({
