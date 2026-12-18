@@ -21,6 +21,7 @@ from django_osm_locations.api.queries import (
     parse_types,
     parse_within,
     read_query,
+    within_the_prefixes,
     whole_number_clause,
     whole_numbers,
     word_runs,
@@ -829,3 +830,43 @@ class TestFieldsOfAHit:
         from django_osm_locations.api.views import only_fields
 
         assert only_fields({'name': 'x'}, ['name', 'postcode']) == {'name': 'x', 'postcode': None}
+
+
+class TestLongWords:
+    """
+    "Hafnarfjarðarkaupstaður", typed whole, is twenty-three letters, and the
+    index holds the starts of words up to twenty: nothing had it.
+    """
+
+    @pytest.mark.parametrize('text,cut', [
+        ('Hafnarfjarðarkaupstaður', 'Hafnarfjarðarkaupsta'),
+        ('Lindarberg 82, Hafnarfjarðarkaupstaður', 'Lindarberg 82, Hafnarfjarðarkaupsta'),
+        # ß is two letters folded, as the index folds it
+        ('Straßenbahnhaltestelle 3', 'Straßenbahnhalteste 3'),
+        ('Donaudampfschifffahrtsgesellschaft', 'Donaudampfschifffahr'),
+        # twenty is still whole
+        ('Abcdefghijklmnopqrst', 'Abcdefghijklmnopqrst'),
+        ('Floriańska 14, Kraków', 'Floriańska 14, Kraków'),
+        # a Hangul syllable is one letter to the index, though fold takes it apart
+        ('서울특별시강남구', '서울특별시강남구'),
+        # each Chinese character is a word of its own to the tokenizer
+        ('北京市朝阳区建国门外大街1号国贸大厦写字楼', '北京市朝阳区建国门外大街1号国贸大厦写字楼'),
+    ])
+    def test_a_word_is_cut_to_the_longest_start_indexed(self, text, cut):
+        assert within_the_prefixes(text) == cut
+
+    def test_in_one_pass(self):
+        """Anyone may type a word of thousands of letters."""
+        import time
+        start = time.perf_counter()
+        assert within_the_prefixes('a' * 100000) == 'a' * 20
+        assert time.perf_counter() - start < 1
+
+    def test_the_strict_clause_asks_for_the_start(self):
+        must = build_query(q='Lindarberg 82, Hafnarfjarðarkaupstaður')['bool']['must']
+        # the house is required whole, apart: see whole_numbers
+        assert must[0]['multi_match']['query'] == 'Lindarberg, Hafnarfjarðarkaupsta'
+
+    def test_the_scoring_keeps_the_word_whole(self):
+        should = build_query(q='Lindarberg 82, Hafnarfjarðarkaupstaður')['bool']['should']
+        assert all('Hafnarfjarðarkaupstaður' in c['multi_match']['query'] for c in should[:2])

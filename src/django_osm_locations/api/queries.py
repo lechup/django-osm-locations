@@ -8,7 +8,7 @@ from collections import Counter, namedtuple
 
 from django.conf import settings
 
-from ..search.indexes import INDEXES
+from ..search.indexes import INDEXES, PREFIX_LONGEST
 from ..utils.twins import TWIN_OF
 from .street_words import fold, read_street_words, skipped_street_words
 
@@ -501,6 +501,45 @@ def found_as_typed(q, source, languages=None):
     return not pieces or any(word.startswith(pieces[-1]) for word in have)
 
 
+#: A word as the standard tokenizer cuts one, near enough. Chinese and
+#: Japanese characters are each a word of their own there, and never cut.
+WORD = re.compile(r'[^\W_\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+')
+
+
+def _indexed_length(char):
+    """
+    How many letters ``char`` is to the index: ß two, as asciifolding makes
+    it, ð one, an accent alone none, and one a letter asciifolding leaves as
+    it is -- Hangul, which ``fold`` would take apart into its jamo, Cyrillic.
+    """
+    folded = fold(char)
+    return len(folded) if folded.isascii() else 1
+
+
+def within_the_prefixes(text):
+    """
+    ``text`` with every word cut to the longest start of a word the index
+    holds (PREFIX_LONGEST letters, as the index counts them).
+
+    The name fields are indexed as the starts of their words, up to twenty
+    letters, and a query is not cut: "Hafnarfjarðarkaupstaður", typed whole,
+    was twenty-three letters no start of a word had. Every house of
+    Hafnarfjörður asked for by its municipality's name went unfound, and the
+    fallback to any word answered with the street -- 21 of Iceland's checked
+    addresses. Long compounds are as common in German, Dutch and Finnish.
+
+    One pass over each word: a query is typed by anyone, at any length.
+    """
+    def cut(match):
+        word, letters = match.group(), 0
+        for at, char in enumerate(word):
+            letters += _indexed_length(char)
+            if letters > PREFIX_LONGEST:
+                return word[:at]
+        return word
+    return WORD.sub(cut, text)
+
+
 #: A house number as a word of its own: 14, 12a. Not 1000-lecia, which is a name.
 WHOLE_NUMBER = re.compile(r'\d+[^\W\d_]{0,2}')
 
@@ -532,7 +571,7 @@ def strict_clauses(reading):
     numbers, rest = whole_numbers(reading.required)
     clauses = [{
         'multi_match': {
-            'query': rest,
+            'query': within_the_prefixes(rest),
             # one analyzer across them, so each word may be found in
             # whichever of them holds it; a street's postal town too, see
             # POSTAL_NAME_BOOST
