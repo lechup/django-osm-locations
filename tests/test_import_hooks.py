@@ -39,6 +39,7 @@ class TestImportHooks:
         instance.show_progress = False
         instance.country_border = None
         instance.country_boundary = None
+        instance.country_boundary_tags = None
         instance.writers = {}
         instance.country = mock.MagicMock()
         # do_import parses the extract first; there is no extract here
