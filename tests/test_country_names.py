@@ -77,6 +77,14 @@ class TestCountryNames:
         georgia.refresh_from_db()
         assert georgia.names == {'en': 'Georgia', 'ka-Latn': 'Sakartvelo'}
 
+    def test_and_where_they_are_in_a_script_not_romanized(self):
+        """Hebrew is no Latin, though romanize leaves it as it is."""
+        israel = Country.objects.create(iso2='XH', iso3='XHX', un=997, name='ישראל', slug='xh')
+        update(importer_for(israel, {'name': 'ישראל', 'name:en': 'Israel',
+                                     'name:he-Latn': 'Yisra\'el', 'admin_level': '2'}))
+        israel.refresh_from_db()
+        assert israel.names == {'en': 'Israel', 'he-Latn': "Yisra'el"}
+
     @pytest.mark.parametrize('tags', [None, {}, {'name': 'Ísland', 'admin_level': '2'}])
     def test_no_relation_or_no_translation_leaves_the_row(self, country, tags):
         country.names = {'en': 'Iceland'}

@@ -53,6 +53,15 @@ CYRILLIC = {
 _PARTS = re.compile(r'\s+/\s+')
 
 
+def in_latin_letters(text):
+    """
+    Whether every letter of ``text`` is a Latin one: "Höfuðborgarsvæðið" is,
+    "Београд", "ירושלים" and "東京" are not. ``romanize`` answers only for the
+    scripts it romanizes, and None from it is no answer for Hebrew.
+    """
+    return all(unicodedata.name(c, '').startswith('LATIN') for c in text or '' if c.isalpha())
+
+
 def romanize(text, country=None):
     """
     ``text`` in Latin letters, or None when it has none of another script.

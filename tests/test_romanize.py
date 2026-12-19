@@ -14,7 +14,7 @@ from django_osm_locations.api.localize import (
     writes_latin,
 )
 from django_osm_locations.search.indexes import BASE_PROPERTIES, latin_names
-from django_osm_locations.utils.romanize import LATIN, cyrillic_language, romanize
+from django_osm_locations.utils.romanize import LATIN, cyrillic_language, in_latin_letters, romanize
 
 
 @pytest.mark.parametrize('name, latin', [
@@ -209,6 +209,15 @@ class TestShown:
         assert latin_name({'sr-Latn': 'Beograd', 'en': 'Belgrade'}) == 'Beograd'
         assert latin_name({'sr-Latn': 'Beograd'}, own='Београд') == 'Beograd'
 
+    @pytest.mark.parametrize('own,names,latin', [
+        ('ירושלים', {'he-Latn': 'Yerushalayim'}, 'Yerushalayim'),
+        ('東京', {'ja-Latn': 'Tōkyō'}, 'Tōkyō'),
+        ('Београд', {'sr-Latn': 'Beograd'}, 'Beograd'),
+    ])
+    def test_another_script_than_those_romanized(self, own, names, latin):
+        """romanize leaves Hebrew and Japanese alone, and they are still not Latin letters."""
+        assert latin_name(names, own=own) == latin
+
     def test_none_where_its_own_is_in_latin_letters(self):
         """A Japanese romanization of a Latin name is not its name in English."""
         region = {'type': 'country-subareas', 'name': 'Höfuðborgarsvæðið',
@@ -267,3 +276,11 @@ class TestShown:
         finally:
             cache.clear()
         assert found == {}
+
+
+@pytest.mark.parametrize('text,latin', [
+    ('Höfuðborgarsvæðið', True), ('Łódź', True), ("Coeur d'Alene 12", True), ('', True),
+    ('Београд', False), ('ירושלים', False), ('東京', False), ('Ελλάδα', False), ('Kraków / Краків', False),
+])
+def test_in_latin_letters(text, latin):
+    assert in_latin_letters(text) is latin

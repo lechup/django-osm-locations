@@ -18,7 +18,7 @@ from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street, \
     MergeMultiline, array_agg_ordered
 from ....conf import get_cache_dir
 from ....utils.progress import progress, show_progress_default  # noqa: F401
-from ....utils.romanize import romanize
+from ....utils.romanize import in_latin_letters
 from ....utils.same_place import differently_written, same_place
 from ....utils.wikidata import item_id
 from ....utils.settlements import streets_of
@@ -569,7 +569,7 @@ class BaseImporter(object):
         if tags.get('admin_level') != '2':
             return
         names = language_names(tags)
-        if not romanize(tags.get('name') or self.country.name):
+        if in_latin_letters(tags.get('name') or self.country.name):
             names = {key: value for key, value in names.items() if not key.endswith('-Latn')}
         if not names:
             return

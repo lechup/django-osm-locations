@@ -19,7 +19,7 @@ from django.core.cache import cache
 
 from ..conf import ancestor_names_cache_timeout
 from ..search.indexes import INDEXES
-from ..utils.romanize import LATIN, romanize
+from ..utils.romanize import LATIN, in_latin_letters
 
 
 #: Languages written in a script of their own: asked for one of these, a name
@@ -44,7 +44,7 @@ def latin_name(names, own=None):
     ``name:ja-Latn``, was given that in English.
     """
     names = names or {}
-    if own and romanize(own) is None:
+    if own and in_latin_letters(own):
         return None
     return names.get(LATIN) or next(
         (value for key, value in sorted(names.items()) if key.endswith('-Latn') and value), None)
