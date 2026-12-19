@@ -53,13 +53,21 @@ CYRILLIC = {
 _PARTS = re.compile(r'\s+/\s+')
 
 
+def _latin_letter(letter):
+    """
+    Up to U+02FF everything is Latin's, the ordinal signs of "1º de Maio"
+    and the okina of "Hawaiʻi" with it; past that, what Unicode names Latin.
+    """
+    return letter <= '\u02ff' or unicodedata.name(letter, '').startswith('LATIN')
+
+
 def in_latin_letters(text):
     """
     Whether every letter of ``text`` is a Latin one: "Höfuðborgarsvæðið" is,
     "Београд", "ירושלים" and "東京" are not. ``romanize`` answers only for the
     scripts it romanizes, and None from it is no answer for Hebrew.
     """
-    return all(unicodedata.name(c, '').startswith('LATIN') for c in text or '' if c.isalpha())
+    return all(_latin_letter(c) for c in text or '' if c.isalpha())
 
 
 def romanize(text, country=None):

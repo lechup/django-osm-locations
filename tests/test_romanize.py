@@ -280,6 +280,7 @@ class TestShown:
 
 @pytest.mark.parametrize('text,latin', [
     ('Höfuðborgarsvæðið', True), ('Łódź', True), ("Coeur d'Alene 12", True), ('', True),
+    ('Hawaiʻi', True), ('Rua 1º de Maio', True), ('Ẓ', True),
     ('Београд', False), ('ירושלים', False), ('東京', False), ('Ελλάδα', False), ('Kraków / Краків', False),
 ])
 def test_in_latin_letters(text, latin):
