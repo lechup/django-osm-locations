@@ -183,6 +183,14 @@ def build_poland():
                          names=dict(WARSZAWA_ELSEWHERE, en='Warsaw', de='Warschau'),
                          country=[POLSKA], countrysubarea=[MAZOWIECKIE])
 
+    # A village with no population in OSM and a street named for it in the
+    # town next door: Malbun's streets are called Malbun, and sized by
+    # Triesenberg's people they came before the village, sized by nothing.
+    Place.objects.create(name='Kokotek', slug='kokotek', center=Point(18.73, 50.63),
+                         country=IN_LUBLINIEC['country'], countrysubarea=IN_LUBLINIEC['countrysubarea'])
+    Street.objects.create(name='Kokotek', slug='kokotek-lubliniec', lines=line(18.67, 50.66),
+                          length=500.0, **IN_LUBLINIEC)
+
     for name, slug, box, ancestry in [
         ('Stare Miasto', STARE_MIASTO[1], square(19.92, 50.05, 0.04), IN_KRAKOW),
         ('Kazimierz', KAZIMIERZ[1], square(19.93, 50.04, 0.02), IN_KRAKOW),
@@ -285,6 +293,11 @@ class TestCities:
         """"krak" is Kraków and Krakuszowice equally; 800,000 people decide."""
         assert names(search(client, q='krak', type='places')['results'])[:2] == [
             'Kraków', 'Krakuszowice']
+
+    def test_a_village_with_no_population_before_a_street_of_its_name(self, client):
+        """Sized by nothing it weighed 0.3, and the street 4.4 by Lubliniec's people."""
+        hit = first(client, 'Kokotek')
+        assert (hit['type'], hit['slug']) == ('places', 'kokotek')
 
     @pytest.mark.parametrize('q', ['Cracow', 'Krakau'])
     def test_by_another_languages_name(self, client, q):

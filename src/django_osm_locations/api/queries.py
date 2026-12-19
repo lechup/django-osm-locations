@@ -4,6 +4,7 @@ Translating request parameters into OpenSearch queries.
 Kept apart from the views so the query shape can be tested without a server.
 """
 import itertools
+import math
 import re
 from collections import Counter, namedtuple
 
@@ -1055,6 +1056,21 @@ EXACT_NAME_WEIGHT = 3.0
 DIVISION_NAMED_WEIGHT = 0.5
 
 
+# How many people a place or a district counts as when nothing tells its
+# size: no people of its own, none of a place it is in, and no area or less
+# than that many km2. Sized by its area alone a point weighed log10(2) = 0.3
+# against a street's 3 to 6 from its town, so Malbun and Schaanwald, villages
+# with no population in OSM, came under their own streets, and Dublin's
+# Ballsbridge and Rathmines under streets named for them. Measured on 8 small
+# packs, pl and de (7,900 checks, 2026-12-19): failures 65 -> 59 at 300, 58 at
+# 1000, which broke "Monksfield Galway" and typing "Mont" in San Marino; at 300
+# a hamlet Warszawa in gmina Wolbrom comes before Warsaw's Wola for "Warszawa,
+# Wola". Sizing such a place by its municipality's people instead raised the
+# hamlets of big ones -- Köln's Weiden, Łódź's Widzew -- to 70.
+SIZELESS_PEOPLE = 300
+SIZELESS_TYPES = ['places', 'place-subareas']
+
+
 # What an address is worth when it has the postcode typed. A help and not a
 # requirement: 9.8% of Poland's addresses carry none, and one typed wrong
 # should not lose the house. With the house number it
@@ -1274,8 +1290,17 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
             'missing': 0,
         }
     })
+    unsized = [has_population, has_place_population]
+    # A place or district that has no people of its own nor of its place's
+    # is sized as SIZELESS_PEOPLE people at least, its area (km2) above that.
+    floored = {'bool': {
+        'filter': [{'terms': {'type': SIZELESS_TYPES}},
+                   {'bool': {'should': [{'range': {'area': {'lt': SIZELESS_PEOPLE}}},
+                                        {'bool': {'must_not': [{'exists': {'field': 'area'}}]}}]}}],
+        'must_not': list(unsized)}}
+    functions.append({'filter': floored, 'weight': math.log10(2 + SIZELESS_PEOPLE)})
     functions.append({
-        'filter': {'bool': {'must_not': [has_population, has_place_population]}},
+        'filter': {'bool': {'must_not': unsized + [floored]}},
         'field_value_factor': {
             'field': 'area',
             'modifier': 'log2p',

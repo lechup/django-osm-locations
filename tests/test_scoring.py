@@ -5,10 +5,13 @@ Text scores alone put the three districts named Warszawa above the city of 1.8
 million, and tied Kraków with the village of Krakuszowice, because nothing in a
 text match knows what kind of thing it matched or how big it is.
 """
+import math
+
 import pytest
 
 from django_osm_locations.api.queries import (
     DEFAULT_TYPE_BOOSTS,
+    SIZELESS_PEOPLE,
     EXACT_NAME_WEIGHT,
     EXACT_RUNS_MOST,
     DIVISION_NAMED_WEIGHT,
@@ -72,8 +75,9 @@ class TestScoringShape:
         assert scored['query'] == {'match_all': {}}
 
     def test_one_weight_per_type(self, scored):
-        weighted = [f for f in scored['functions'] if 'weight' in f]
+        weighted = [f for f in scored['functions'] if 'type' in f['filter'].get('term', {})]
         assert len(weighted) == len(DEFAULT_TYPE_BOOSTS)
+        assert all('weight' in f for f in weighted)
 
     def test_size_breaks_ties_between_equal_text_matches(self, scored):
         """"krak" matches Kraków and Krakuszowice identically."""
@@ -193,7 +197,20 @@ class TestSizeFallback:
         by_its_people = {'bool': {'filter': [has_population], 'must_not': [district]}}
         assert by_field['population'] == by_its_people
         assert by_field['place_population'] == {'bool': {'filter': [in_a_place], 'must_not': [by_its_people]}}
-        assert by_field['area'] == {'bool': {'must_not': [has_population, in_a_place]}}
+        floored = [f['filter'] for f in apply_scoring({'match_all': {}})['function_score']['functions']
+                   if f.get('weight') == math.log10(2 + SIZELESS_PEOPLE)]
+        assert by_field['area'] == {'bool': {'must_not': [has_population, in_a_place] + floored}}
+
+    def test_a_place_with_no_size_counts_some_people(self):
+        """Sized by nothing a point weighed 0.3, under every street named for it."""
+        (function,) = [f for f in apply_scoring({'match_all': {}})['function_score']['functions']
+                       if f.get('weight') == math.log10(2 + SIZELESS_PEOPLE)]
+        floored = function['filter']['bool']
+        assert floored['filter'][0] == {'terms': {'type': ['places', 'place-subareas']}}
+        assert {'range': {'area': {'lt': SIZELESS_PEOPLE}}} in floored['filter'][1]['bool']['should']
+        assert floored['must_not'] == [{'range': {'population': {'gt': 0}}},
+                                       {'range': {'place_population': {'gt': 0}}}]
+        assert 1 < math.log10(2 + SIZELESS_PEOPLE) < 3
 
     def test_a_district_is_as_big_as_its_place(self, size_functions):
         """
