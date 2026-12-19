@@ -301,8 +301,9 @@ class TestCities:
 
     @pytest.mark.xfail(strict=True, reason=(
         'the 30 people a village counts as outweigh the street\'s town typed whole, where the '
-        'town begins a word of the village\'s ancestry; none of the 442 street checks of pl, '
-        'nor of the other packs, at 30 (2026-12-19)'))
+        'town begins a word of the village\'s ancestry: "Majdan, Chełm" is a hamlet in gmina Chełm, '
+        '1 of 400 random streets of pl\'s towns of 1,000 to 100,000, none of de\'s or dk\'s 400 '
+        '(2026-12-19)'))
     @pytest.mark.parametrize('q', ['Kokotek Lubliniec', 'Kokotek, Lubliniec'])
     def test_but_the_street_where_its_town_is_typed(self, client, q):
         """Lubliniec is the start of the village's powiat lubliniecki, and whole only in the street's."""
