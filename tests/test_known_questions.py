@@ -158,9 +158,21 @@ class TestWhatANameMeans:
                          {'slug': 'hamlet', 'type': 'places', 'name': 'Wola'}) == 'hamlet'
 
     def test_and_a_known_few_as_many(self):
-        assert weighed({'type': 'places', 'population': 15}) == weighed({'type': 'places'})
-        assert weighed({'type': 'places', 'population': 40}) > weighed({'type': 'places'})
+        assert weighed({'type': 'places'}) < weighed({'type': 'places', 'population': 15}) < weighed(
+            {'type': 'places', 'population': 40})
+        assert weighed({'type': 'places', 'population': 15}) - weighed({'type': 'places'}) < 0.1
+        assert weighed({'type': 'places', 'area': 25.0}) > weighed({'type': 'places'})
         assert weighed({'type': 'streets'}) < 1
+
+    def test_a_country_of_half_a_square_kilometre_before_a_point(self):
+        assert self.most('Città del Vaticano', {'slug': 'va', 'type': 'countries', 'area': 0.49},
+                         {'slug': 'point', 'type': 'places'}) == 'va'
+
+    def test_as_the_api_weighs_it(self):
+        from django_osm_locations.api.queries import DEFAULT_TYPE_BOOSTS, small_size
+        for size in (0, 12, 29):
+            assert weighed({'type': 'places', 'area': size}) == pytest.approx(
+                DEFAULT_TYPE_BOOSTS['places'] * small_size(size))
 
     def test_the_town_before_a_country_of_two_square_kilometres(self):
         assert self.most('Monaco', {'slug': 'mc', 'type': 'countries', 'area': 2.0},

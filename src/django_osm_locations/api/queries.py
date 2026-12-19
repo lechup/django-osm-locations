@@ -1070,9 +1070,33 @@ DIVISION_NAMED_WEIGHT = 0.5
 # division with no population typed whole loses to a place of its name where
 # that place's name is a run of the words: "County Louth" is the village
 # Louth, 6 of ie's 120 sampled divisions (halved by DIVISION_NAMED_WEIGHT,
-# while the village takes EXACT_NAME_WEIGHT). The user chose 30.
+# while the village takes EXACT_NAME_WEIGHT), and so do 3 of pl's 120 gminas
+# with people: "gmina Lubartów" is a hamlet Lubartów in lubuskie. The user
+# chose 30.
 SIZELESS_PEOPLE = 30
-SIZELESS_TYPES = ['places', 'place-subareas']
+# A country too: Monaco's has no population in OSM and 2 km2, and Vatican
+# City's 0.49 km2 weighed 8 x 0.40 against a place's 4 x 1.5 at the floor.
+SIZELESS_TYPES = ['countries', 'places', 'place-subareas']
+# How much a size under the floor still counts: ln(2 + slope x size), scaled
+# to log10(2 + SIZELESS_PEOPLE) at the floor, so it rises from 0.98 of the
+# floor at nothing to the floor itself, where log10(2 + size) goes on. Equal
+# at the floor, two namesakes were ordered by the text alone, or by the
+# order of the index: a village of 25 km2 and a point.
+SIZELESS_SLOPE = 0.001
+
+
+def small_size_function(field):
+    """The size of a hit under SIZELESS_PEOPLE by ``field``: see SIZELESS_SLOPE."""
+    return {
+        'field_value_factor': {'field': field, 'modifier': 'ln2p', 'factor': SIZELESS_SLOPE, 'missing': 0},
+        'weight': math.log10(2 + SIZELESS_PEOPLE) / math.log(2 + SIZELESS_SLOPE * SIZELESS_PEOPLE),
+    }
+
+
+def small_size(size):
+    """What small_size_function makes of ``size``: for api_check.weighed and the tests."""
+    return (math.log10(2 + SIZELESS_PEOPLE) * math.log(2 + SIZELESS_SLOPE * size)
+            / math.log(2 + SIZELESS_SLOPE * SIZELESS_PEOPLE))
 
 
 # What an address is worth when it has the postcode typed. A help and not a
@@ -1277,22 +1301,16 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
     by_its_people = {'bool': {'filter': [has_population], 'must_not': [a_district_in_a_place]}}
     in_a_place_with_one = {'bool': {'filter': [has_place_population], 'must_not': [by_its_people]}}
     by_its_area = {'bool': {'must_not': [has_population, has_place_population]}}
-    # A place or a district counts as SIZELESS_PEOPLE people at least, by
-    # whichever of the three sizes it has: a known 150 is not worth less
-    # than nothing known. Each size function leaves out what this one takes,
-    # so one size applies to any hit, as before.
-    at_least = {'gte': SIZELESS_PEOPLE}
-    floored = {'bool': {
-        'filter': [{'terms': {'type': SIZELESS_TYPES}}],
-        'must_not': [
-            {'bool': {'filter': [by_its_people, {'range': {'population': at_least}}]}},
-            {'bool': {'filter': [in_a_place_with_one, {'range': {'place_population': at_least}}]}},
-            {'bool': {'filter': [by_its_area, {'range': {'area': at_least}}]}},
-        ]}}
+    # A place, a district or a country counts as SIZELESS_PEOPLE people at
+    # least, by whichever of the three sizes it has: a known 15 is not worth
+    # less than nothing known. Under that the size still orders, within a
+    # few hundredths: see small_size_function.
     for kind, field in ((by_its_people, 'population'), (in_a_place_with_one, 'place_population'),
                         (by_its_area, 'area')):
+        small = {'bool': {'filter': [kind, {'terms': {'type': SIZELESS_TYPES}}],
+                          'must_not': [{'range': {field: {'gte': SIZELESS_PEOPLE}}}]}}
         functions.append({
-            'filter': {'bool': {'filter': [kind], 'must_not': [floored]}},
+            'filter': {'bool': {'filter': [kind], 'must_not': [small]}},
             'field_value_factor': {
                 'field': field,
                 'modifier': 'log2p',
@@ -1300,7 +1318,7 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
                 'missing': 0,
             }
         })
-    functions.append({'filter': floored, 'weight': math.log10(2 + SIZELESS_PEOPLE)})
+        functions.append(dict(small_size_function(field), filter=small))
     functions.extend(exact_name_functions(q, languages))
     functions.extend(division_named_functions(q))
     functions.extend(house_number_functions(q))

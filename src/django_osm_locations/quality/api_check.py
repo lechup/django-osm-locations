@@ -24,6 +24,7 @@ from django.urls import resolve
 
 from ..api.street_words import fold
 from ..search.client import get_client, get_index_prefix
+from ..utils.twins import TWIN_OF
 from .known import HABITS, KNOWN
 from .samples import Samples, addressed_to
 
@@ -38,9 +39,11 @@ CITIES, PER_CITY = 10, 5
 #: would otherwise change what the questions expect with them.
 NAMED_WEIGHTS = {'countries': 8.0, 'country-subareas': 5.0, 'places': 4.0, 'place-subareas': 2.0}
 DIVISION_NAMED = 0.5
-#: The people a place or a district counts as at least (the user's choice of
-#: 2026-12-19; api.queries.SIZELESS_PEOPLE).
-LEAST_PEOPLE = {'places': 30, 'place-subareas': 30}
+#: The people a place, a district or a country counts as at least (the
+#: user's choice of 2026-12-19; api.queries.SIZELESS_PEOPLE), and how much a
+#: size under it still counts (api.queries.SIZELESS_SLOPE).
+LEAST_PEOPLE = {'countries': 30, 'places': 30, 'place-subareas': 30}
+LEAST_SLOPE = 0.001
 
 
 def weighed(location, typed=None):
@@ -61,7 +64,10 @@ def weighed(location, typed=None):
     if kind == 'place-subareas' and location.get('place_population'):
         people = 0
     size = people or location.get('place_population') or location.get('area') or 0
-    return weight * math.log10(2 + max(size, LEAST_PEOPLE.get(kind, 0)))
+    least = LEAST_PEOPLE.get(kind, 0)
+    if size < least:
+        return weight * math.log10(2 + least) * math.log(2 + LEAST_SLOPE * size) / math.log(2 + LEAST_SLOPE * least)
+    return weight * math.log10(2 + size)
 
 
 def plain(text):
@@ -420,10 +426,13 @@ def run(iso, out_path, samples_path=None, strict_city=True):
             """
             found = []
             for index in ('countries', 'country-subareas', 'places', 'place-subareas'):
+                # not a point that is the twin of a district: the API leaves
+                # it out for the district (utils.twins)
                 found += [h['_source'] for h in raw(index, {
                     'size': size, '_source': ['slug', 'type', 'name', 'names_all', 'population',
                                               'place_population', 'area', 'ancestry'],
-                    'query': {'term': {'name.keyword': name}}})]
+                    'query': {'bool': {'filter': [{'term': {'name.keyword': name}}],
+                                       'must_not': [{'exists': {'field': TWIN_OF}}]}}})]
             if within:
                 found = [f for f in found if any(e.get('name') == within for e in f.get('ancestry') or [])]
             return max(found, key=lambda f: weighed(f, typed or name), default=None)
