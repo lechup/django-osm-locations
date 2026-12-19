@@ -1,3 +1,5 @@
+import re
+
 from django.contrib.gis.db import models as gis_models
 from django.contrib.gis.geos import Polygon
 from django.contrib.postgres.fields.array import ArrayField
@@ -8,6 +10,10 @@ from ..utils.slugify import slugify
 
 from .managers import MergableManager
 
+
+#: A number written in groups of three, as "253 314", "1,234,567" or
+#: "12.345": spaces, no-break spaces, commas, dots or apostrophes between.
+DIGIT_GROUPS = re.compile(r"\d{1,3}(?:[ \u00a0\u202f,.']\d{3})+")
 
 class LocationBase(gis_models.Model):
     """
@@ -267,6 +273,10 @@ class LocationBorderBase(LocationBase):
         # population: None
         # population: 991 (31.12.2015) - http://www.openstreetmap.org/node/2978192547
         # population: ~900
+        # but a number written in groups of three is one: Vantaa's point has
+        # "253 314", and the city of 250,000 had none
+        if isinstance(self.population, str) and DIGIT_GROUPS.fullmatch(self.population.strip()):
+            self.population = re.sub(r'\D', '', self.population)
         try:
             self.population = int(self.population)
         except (ValueError, TypeError):

@@ -42,6 +42,19 @@ def test_population_coerces_osm_junk():
     assert p.population == 1234
 
 
+@pytest.mark.parametrize('raw,population', [
+    ('253 314', 253314), ('253\u00a0314', 253314), ('253\u202f314', 253314), ('1,234,567', 1234567),
+    ('12.345', 12345), ("8'500", 8500),
+    # a decimal, or groups not of three, is not one
+    ('1.5', 0), ('12 34', 0),
+])
+def test_population_written_in_groups(raw, population):
+    """Vantaa's point has "253 314": the city of 250,000 had none."""
+    p = Place(name='X', population=raw)
+    p._presave_population()
+    assert p.population == population
+
+
 def test_street_length_is_derived(street):
     assert street.length > 0
 
