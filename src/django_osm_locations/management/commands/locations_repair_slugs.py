@@ -173,7 +173,9 @@ class Command(BaseCommand):
                 # a place entry may have no slug -- 148 houses in Colorado's
                 # pack had one with no name either -- and is then no place:
                 # a null in the term would have the whole request refused
-                place = last(hit['_source'].get('ancestry'), 'place') or {}
+                # the place a border put the house in, as the recalculation
+                # reads it: the town its street took comes after, a point
+                place = first(hit['_source'].get('ancestry'), 'place') or {}
                 body.append({'index': self.places})
                 body.append({'size': 1, '_source': ['name'], 'query': {'bool': {'filter': [
                     {'nested': {'path': 'ancestry', 'query': {'bool': {'filter': [

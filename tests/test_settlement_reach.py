@@ -449,6 +449,18 @@ class TestAPostTown:
         s.refresh_from_db()
         assert s.place == [gmina]
 
+    def test_a_word_a_dot_cuts_short_is_not_dropped(self):
+        """"Brzeg Dln." is Brzeg Dolny, which no prefix finds, and no Brzeg."""
+        gmina = ['gmina Brzeg Dolny', 'gmina-brzeg-dolny']
+        s = street('Leśna', place=[gmina], lon=16.7, lat=51.27)
+        house(s, 'Brzeg Dln.', place=[gmina])
+        town('Brzeg', 'brzeg', 16.71, 51.28, place=[gmina])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [gmina]
+
     def test_a_name_a_place_has_is_taken_as_it_is(self):
         kommune = ['Vallensbæk Kommune', 'vallensbaek-kommune']
         s = street('Strandesplanaden', place=[kommune], lon=12.39, lat=55.62)
@@ -570,3 +582,21 @@ class TestAHouseInItsStreetsTown:
 
         a.refresh_from_db()
         assert a.place == [AARHUS_KOMMUNE, self.AARHUS]
+
+
+
+class TestATownAndItsKommuneShareAPoint:
+    """The kommune's centre is its town's node: of two at one distance, the point."""
+
+    def test_a_hamlet_is_qualified_by_the_town(self):
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        square = MultiPolygon(Polygon(((10.0, 56.0), (10.4, 56.0), (10.4, 56.3), (10.0, 56.3), (10.0, 56.0))))
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.2, 56.15),
+                             border=square, population=367095)
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.2, 56.15), population=290598,
+                             place=[AARHUS_KOMMUNE])
+        hamlet = Place.objects.create(name='Lystrup', slug='lystrup', center=Point(10.24, 56.23),
+                                      place=[AARHUS_KOMMUNE])
+
+        assert Slugs._nearest_qualifier(hamlet, Place) == 'aarhus'

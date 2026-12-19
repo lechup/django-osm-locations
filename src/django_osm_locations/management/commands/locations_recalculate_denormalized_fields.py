@@ -626,7 +626,8 @@ class Command(BaseCommand):
                 LEFT JOIN LATERAL (
                     SELECT near.name, near.slug, near.countrysubarea
                     FROM (
-                        SELECT pl.name, pl.slug, pl.countrysubarea, pl.country, pl.center
+                        SELECT pl.name, pl.slug, pl.countrysubarea, pl.country, pl.center,
+                               pl.id, pl.border IS NOT NULL AS bordered
                         FROM "locations_place" pl
                         WHERE pl.center IS NOT NULL AND NOT pl.is_merged
                         ORDER BY pl.center <-> a2.center
@@ -634,7 +635,8 @@ class Command(BaseCommand):
                     ) near
                     WHERE {place_country} = c.slug
                       AND ST_DWithin(near.center::geography, a2.center::geography, %s)
-                    ORDER BY near.center <-> a2.center
+                    -- a town and its kommune can share a point: the town
+                    ORDER BY near.center <-> a2.center, near.bordered, near.id
                     LIMIT 1
                 ) p ON true
             ) AS x
@@ -649,9 +651,10 @@ class Command(BaseCommand):
     #: name is the same but for the last word, which the house cut short --
     #: "Nykøbing F" is Nykøbing Falster, not Nykøbing Mors; "Nowy Dwór Gd." is
     #: Nowy Dwór Gdański -- and then as the place named without that word,
-    #: if the word is three letters or fewer: a postal district or a
-    #: region, "Aarhus C", "Viby J", "Aalborg Øst", "Hurup Thy". A longer
-    #: word is part of a name, and "Dąbrowa Górna" is no Dąbrowa. The
+    #: if the word is three letters or fewer and no dot cuts it short: a
+    #: postal district or a region, "Aarhus C", "Viby J", "Aalborg Øst",
+    #: "Hurup Thy". A longer word is part of a name, and "Dąbrowa Górna" is
+    #: no Dąbrowa; nor is "Brzeg Dln." Brzeg. The
     #: candidates are in that order, and a lookup takes the first that is
     #: where the street is. A name a place has is taken as it is: Vallensbæk
     #: Strand has its own place. Formatted with ``address_scope``; it adds no
@@ -686,7 +689,9 @@ class Command(BaseCommand):
                     SELECT u.said,
                            coalesce(c.towns, ARRAY[]::varchar[])
                            -- then the place without a short last word
-                           || CASE WHEN char_length(u.cut) <= 3 AND EXISTS (
+                           -- ("Brzeg Dln." is no Brzeg: a dot cuts a word short)
+                           || CASE WHEN char_length(u.cut) <= 3 AND right(u.said, 1) <> '.'
+                                    AND EXISTS (
                                         SELECT 1 FROM "locations_place" q
                                         WHERE q.name = u.town AND NOT q.is_merged)
                                    THEN ARRAY[u.town]::varchar[]
@@ -964,7 +969,8 @@ class Command(BaseCommand):
                       -- country. See get_sql_for_placeless_street_country.
                       AND (array_length(s2.country, 1) IS NULL
                            OR pl.country[1][2] = s2.country[1][2])
-                    ORDER BY center <-> s2.center
+                    -- a town and its kommune can share a point: the town
+                    ORDER BY center <-> s2.center, border IS NOT NULL, id
                     LIMIT 1
                 ) p
                 WHERE ST_DWithin(p.center::geography, s2.center::geography, %s)
@@ -1032,7 +1038,9 @@ class Command(BaseCommand):
             SELECT {scope_a}, a.slug, a.id, NOT {unlinked} AS linked,
                    a.street_name, a.settlement_name,
                    a.placesubarea[array_length(a.placesubarea, 1)][1],
-                   a.place[array_length(a.place, 1)][2],
+                   -- the place a border put the house in: the town its
+                   -- street took comes after it, and is a point
+                   a.place[1][2],
                    coalesce(a.way_osm_id, a.node_osm_id, a.relation_osm_id, a.id),
                    ST_X(a.center), ST_Y(a.center)
             FROM "locations_address" a
@@ -1072,7 +1080,7 @@ class Command(BaseCommand):
           AND p.place[array_length(p.place, 1)][2] = %s
           AND ST_DWithin(p.center::geography,
                          ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
-        ORDER BY p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326)
+        ORDER BY p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326), p.border IS NOT NULL, p.id
         LIMIT 1
     """
 
