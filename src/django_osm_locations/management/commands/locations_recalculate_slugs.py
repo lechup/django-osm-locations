@@ -177,7 +177,9 @@ class Command(BaseCommand):
 
         bigger = Q(population__gt=obj.population or 0) | Q(area__gt=obj.area or 0)
         candidates = (
-            Place.objects
+            # not one merged into another: it sits at the point its place
+            # took, and would win the tie as a point
+            Place.objects.not_merged()
             .exclude(pk=obj.pk)
             .exclude(center=None)
             .filter(bigger)

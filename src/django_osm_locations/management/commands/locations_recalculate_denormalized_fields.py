@@ -867,7 +867,14 @@ class Command(BaseCommand):
                                AND NOT EXISTS (
                                    SELECT 1 FROM "locations_place" q
                                    WHERE q.seat_osm_node_id = p.node_osm_id
-                                     AND NOT q.is_merged)))
+                                     AND NOT q.is_merged)
+                               -- nor a place's own town, its centre: Malmö
+                               -- labels Malmö kommun, which need not name
+                               -- it its admin_centre
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM "locations_place" q
+                                   WHERE q.center && p.center AND ST_Equals(q.center, p.center)
+                                     AND q.border IS NOT NULL AND NOT q.is_merged)))
                     -- one where the street is before the seat of its region,
                     -- and a post town's place without its short last word
                     -- before those whose last word only begins with it

@@ -265,6 +265,21 @@ class TestACityThatIsItsRegionsSeat:
         s.refresh_from_db()
         assert s.place == [self.BOROUGH]
 
+    def test_not_the_town_a_place_is_labelled_by(self):
+        """Malmö is Malmö kommun's centre, and the kommune need not name it its admin_centre."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        self.region()
+        self.london()
+        self.place(self.WESTMINSTER, lon=LON + 0.02, border=MultiPolygon(Polygon.from_bbox(
+            (LON - 0.1, LAT - 0.1, LON + 0.1, LAT + 0.1))))
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH]
+
     def test_not_a_seat_outside_its_region(self):
         """Powiat krakowski's seat is Kraków, which it surrounds and leaves out."""
         self.region(around=0.01)
@@ -641,6 +656,37 @@ class TestATownAndItsKommuneShareAPoint:
         assert Slugs._nearest_qualifier(hamlet, Place) == 'aarhus'
 
 
+    def test_a_placeless_street_keeps_the_kommune(self):
+        """Taken alone, the town would leave the kommune out, as Linköping's streets once did."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+        from django.db import connection
+
+        square = MultiPolygon(Polygon(((10.0, 56.0), (10.4, 56.0), (10.4, 56.3), (10.0, 56.3), (10.0, 56.0))))
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.2, 56.15), population=290598,
+                             place=[AARHUS_KOMMUNE])
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.2, 56.15),
+                             border=square, population=367095)
+        pier = street('Pier 1', place=(), lon=10.21, lat=56.15)
+
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_street_place_field(), [Denorm.NEAREST_PLACE_KM * 1000])
+
+        pier.refresh_from_db()
+        assert pier.place == [AARHUS_KOMMUNE]
+
+    def test_not_a_merged_place_at_the_point_its_place_took(self):
+        """A node merged into a border gives it its point, and is in no index."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        square = MultiPolygon(Polygon(((21.7, 49.6), (21.8, 49.6), (21.8, 49.75), (21.7, 49.75), (21.7, 49.6))))
+        Place.objects.create(name='Krosno', slug='krosno-podkarpackie', center=Point(21.77, 49.69),
+                             population=46000, is_merged=True)
+        Place.objects.create(name='Krosno', slug='krosno', center=Point(21.77, 49.69), border=square,
+                             population=46000)
+        hamlet = Place.objects.create(name='Krosno', slug='krosno-x', center=Point(21.80, 49.70))
+
+        assert Slugs._nearest_qualifier(hamlet, Place) == 'krosno'
+
 
 @pytest.mark.parametrize('sql', [
     Denorm.get_sql_for_street_place_field(),
@@ -661,21 +707,3 @@ def test_the_nearest_is_ordered_by_the_distance_alone_where_the_index_reads_it(s
             while re.search(r'\([^()]*\)', keys):
                 keys = re.sub(r'\([^()]*\)', '', keys)
             assert ',' not in keys, clause
-
-    def test_a_placeless_street_keeps_the_kommune(self):
-        """Taken alone, the town would leave the kommune out, as Linköping's streets once did."""
-        from django.contrib.gis.geos import MultiPolygon, Polygon
-        from django.db import connection
-
-        square = MultiPolygon(Polygon(((10.0, 56.0), (10.4, 56.0), (10.4, 56.3), (10.0, 56.3), (10.0, 56.0))))
-        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.2, 56.15), population=290598,
-                             place=[AARHUS_KOMMUNE])
-        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.2, 56.15),
-                             border=square, population=367095)
-        pier = street('Pier 1', place=(), lon=10.21, lat=56.15)
-
-        with connection.cursor() as cursor:
-            cursor.execute(Denorm.get_sql_for_street_place_field(), [Denorm.NEAREST_PLACE_KM * 1000])
-
-        pier.refresh_from_db()
-        assert pier.place == [AARHUS_KOMMUNE]
