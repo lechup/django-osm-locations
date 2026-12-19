@@ -345,8 +345,8 @@ class TestSlugsRunLast:
                                   side_effect=lambda: order.append('shared slugs')):
             RecalculateAll().handle()
 
-        assert order == ['streets joined', 'link', 'outside', 'link in place', 'street town',
-                         'one per house', 'postal names', 'slugs', 'shared slugs']
+        assert order == ['streets joined', 'link', 'outside', 'link in place', 'one per house',
+                         'postal names', 'slugs', 'shared slugs', 'street town']
 
 
 class TestParameterisedSqlIsSafeToExecute:
