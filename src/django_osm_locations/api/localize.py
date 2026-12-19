@@ -19,7 +19,7 @@ from django.core.cache import cache
 
 from ..conf import ancestor_names_cache_timeout
 from ..search.indexes import INDEXES
-from ..utils.romanize import LATIN
+from ..utils.romanize import LATIN, in_latin_letters
 
 
 #: Languages written in a script of their own: asked for one of these, a name
@@ -36,27 +36,35 @@ def writes_latin(language):
     return 'latn' in rest.split('-') or base not in NOT_LATIN
 
 
-def latin_name(names):
-    """The name in Latin letters a document has where its own is in another script."""
+def latin_name(names, own=None):
+    """
+    The name in Latin letters a document has where its own, ``own``, is in
+    another script. None where ``own`` is in Latin letters already: a region
+    whose name is Latin and which carries a Japanese romanization of it,
+    ``name:ja-Latn``, was given that in English.
+    """
     names = names or {}
+    if own and in_latin_letters(own):
+        return None
     return names.get(LATIN) or next(
         (value for key, value in sorted(names.items()) if key.endswith('-Latn') and value), None)
 
 
-def translated_name(names, language):
+def translated_name(names, language, own=None):
     """
     ``names`` in ``language``: its translation, or, where there is none and
-    the language is written in Latin letters, the name romanized.
+    the language is written in Latin letters, the name romanized -- if its
+    own name, ``own``, is not in Latin letters already.
     """
     names = names or {}
-    return names.get(language) or (latin_name(names) if writes_latin(language) else None)
+    return names.get(language) or (latin_name(names, own) if writes_latin(language) else None)
 
 
 def localized_name(source, language):
     """A document's own name in ``language``, falling back to what OSM called it."""
     if not language:
         return source.get('name')
-    return translated_name(source.get('names'), language) or source.get('name')
+    return translated_name(source.get('names'), language, source.get('name')) or source.get('name')
 
 
 def ancestor_keys(hits):
@@ -124,7 +132,7 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
                 body={
                     'size': len(slugs),
                     'query': {'terms': {'slug': slugs}},
-                    '_source': ['slug', 'names'],
+                    '_source': ['slug', 'name', 'names'],
                 },
             )
         except Exception:
@@ -136,7 +144,7 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
         fresh.update({(index, slug): '' for slug in slugs})
         for hit in response.get('hits', {}).get('hits', []):
             source = hit.get('_source', {})
-            translated = translated_name(source.get('names'), language)
+            translated = translated_name(source.get('names'), language, source.get('name'))
             if translated:
                 fresh[(index, source.get('slug'))] = translated
     if timeout and fresh:
