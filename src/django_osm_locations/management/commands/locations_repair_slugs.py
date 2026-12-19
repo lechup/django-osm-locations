@@ -163,19 +163,43 @@ class Command(BaseCommand):
                 house['nearest'] = nearest
         return houses
 
+    def bordered(self, hits):
+        """The slugs, of the places ``hits`` are in, of those with a border."""
+        slugs = sorted({entry.get('slug') for hit in hits
+                        for entry in hit['_source'].get('ancestry') or []
+                        if entry.get('level') == 'place' and entry.get('slug')})
+        if not slugs:
+            return set()
+        response = self.client.search(index=self.places, body={
+            'size': len(slugs), '_source': ['slug'],
+            'query': {'bool': {'filter': [{'terms': {'slug': slugs}},
+                                          {'exists': {'field': 'geometry'}}]}}})
+        return {h['_source']['slug'] for h in response['hits']['hits']}
+
+    @staticmethod
+    def own_place(ancestry, bordered):
+        """
+        The smallest of a house's places with a border, or failing one its
+        last, as the recalculation reads it: the town its street took is a
+        point, with no place inside it.
+        """
+        places = [entry for entry in ancestry or [] if entry.get('level') == 'place']
+        with_border = [entry for entry in places if entry.get('slug') in bordered]
+        return (with_border or places or [None])[-1]
+
     def nearest_places(self, hits):
         """The name of the place nearest each house within its own, or None."""
         found = []
         for start in range(0, len(hits), NEAREST_BATCH):
             body = []
-            for hit in hits[start:start + NEAREST_BATCH]:
+            batch = hits[start:start + NEAREST_BATCH]
+            bordered = self.bordered(batch)
+            for hit in batch:
                 center = hit['_source'].get('center') or {'lon': 0, 'lat': 0}
                 # a place entry may have no slug -- 148 houses in Colorado's
                 # pack had one with no name either -- and is then no place:
                 # a null in the term would have the whole request refused
-                # the place a border put the house in, as the recalculation
-                # reads it: the town its street took comes after, a point
-                place = first(hit['_source'].get('ancestry'), 'place') or {}
+                place = self.own_place(hit['_source'].get('ancestry'), bordered) or {}
                 body.append({'index': self.places})
                 body.append({'size': 1, '_source': ['name'], 'query': {'bool': {'filter': [
                     {'nested': {'path': 'ancestry', 'query': {'bool': {'filter': [

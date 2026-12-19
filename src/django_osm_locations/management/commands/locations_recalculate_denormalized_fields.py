@@ -627,6 +627,7 @@ class Command(BaseCommand):
                     SELECT near.name, near.slug, near.countrysubarea
                     FROM (
                         SELECT pl.name, pl.slug, pl.countrysubarea, pl.country, pl.center,
+                               pl.center <-> a2.center AS distance,
                                pl.id, pl.border IS NOT NULL AS bordered
                         FROM "locations_place" pl
                         WHERE pl.center IS NOT NULL AND NOT pl.is_merged
@@ -636,7 +637,7 @@ class Command(BaseCommand):
                     WHERE {place_country} = c.slug
                       AND ST_DWithin(near.center::geography, a2.center::geography, %s)
                     -- a town and its kommune can share a point: the town
-                    ORDER BY near.center <-> a2.center, near.bordered, near.id
+                    ORDER BY near.distance, near.bordered, near.id
                     LIMIT 1
                 ) p ON true
             ) AS x
@@ -960,23 +961,30 @@ class Command(BaseCommand):
                     OFFSET 0
                 ) s2
                 CROSS JOIN LATERAL (
-                    SELECT name, slug, center
-                    FROM "locations_place" pl
-                    WHERE center IS NOT NULL AND NOT is_merged
-                      -- The nearest place in the street's own country, where
-                      -- the street has one: without this a street near a
-                      -- border takes a place across it and inherits that
-                      -- country. See get_sql_for_placeless_street_country.
-                      AND (array_length(s2.country, 1) IS NULL
-                           OR pl.country[1][2] = s2.country[1][2])
-                    -- a town and its kommune can share a point: the town
-                    ORDER BY center <-> s2.center, border IS NOT NULL, id
+                    -- a town and its kommune can share a point: the town.
+                    -- The tie is broken outside, as the spatial index only
+                    -- orders by the distance alone.
+                    SELECT name, slug, center FROM (
+                        SELECT name, slug, center, center <-> s2.center AS distance,
+                               border IS NOT NULL AS bordered, id
+                        FROM "locations_place" pl
+                        WHERE center IS NOT NULL AND NOT is_merged
+                          -- The nearest place in the street's own country, where
+                          -- the street has one: without this a street near a
+                          -- border takes a place across it and inherits that
+                          -- country. See get_sql_for_placeless_street_country.
+                          AND (array_length(s2.country, 1) IS NULL
+                               OR pl.country[1][2] = s2.country[1][2])
+                        ORDER BY center <-> s2.center
+                        LIMIT {nearest}
+                    ) near
+                    ORDER BY distance, bordered, id
                     LIMIT 1
                 ) p
                 WHERE ST_DWithin(p.center::geography, s2.center::geography, %s)
             ) AS x
             WHERE s.id = x.id;
-        """.format(scope=RecalcScope.sql('street', 's2'))
+        """.format(scope=RecalcScope.sql('street', 's2'), nearest=cls.NEAREST_PLACES_CONSIDERED)
 
     @classmethod
     def get_sql_for_address_slugs(cls):
@@ -1038,9 +1046,16 @@ class Command(BaseCommand):
             SELECT {scope_a}, a.slug, a.id, NOT {unlinked} AS linked,
                    a.street_name, a.settlement_name,
                    a.placesubarea[array_length(a.placesubarea, 1)][1],
-                   -- the place a border put the house in: the town its
-                   -- street took comes after it, and is a point
-                   a.place[1][2],
+                   -- the smallest of its places with a border, or failing
+                   -- one its last: the town its street took is a point,
+                   -- with no place inside it
+                   coalesce((SELECT a.place[i][2] FROM generate_subscripts(a.place, 1) i
+                             WHERE EXISTS (SELECT 1 FROM "locations_place" b
+                                           WHERE b.slug = a.place[i][2] AND NOT b.is_merged
+                                             AND b.border IS NOT NULL
+                                             AND {scope_b} IS NOT DISTINCT FROM {scope_a})
+                             ORDER BY i DESC LIMIT 1),
+                            a.place[array_length(a.place, 1)][2]),
                    coalesce(a.way_osm_id, a.node_osm_id, a.relation_osm_id, a.id),
                    ST_X(a.center), ST_Y(a.center)
             FROM "locations_address" a
@@ -1054,6 +1069,7 @@ class Command(BaseCommand):
             WHERE NOT a.is_merged
             ORDER BY 1, a.slug, a.id
         """.format(scope_a=cls.ADDRESS_SCOPE.format(a='a'),
+                   scope_b=cls.ADDRESS_SCOPE.format(a='b'),
                    scope_a2=cls.ADDRESS_SCOPE.format(a='a2'),
                    unlinked=cls.UNLINKED.replace('a2.', 'a.'),
                    restrict=RecalcScope.sql('address', 'a2'))
@@ -1074,13 +1090,21 @@ class Command(BaseCommand):
     )
 
     #: The nearest place within a house's own, as utils.shared_slugs names it.
+    #: Of two at one distance the point, then the first imported -- outside,
+    #: as the spatial index only orders by the distance alone.
     SQL_FOR_NEAREST_PLACE_WITHIN = """
-        SELECT p.name FROM "locations_place" p
-        WHERE NOT p.is_merged AND p.center IS NOT NULL
-          AND p.place[array_length(p.place, 1)][2] = %s
-          AND ST_DWithin(p.center::geography,
-                         ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
-        ORDER BY p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326), p.border IS NOT NULL, p.id
+        SELECT name FROM (
+            SELECT p.name, p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326) AS distance,
+                   p.border IS NOT NULL AS bordered, p.id
+            FROM "locations_place" p
+            WHERE NOT p.is_merged AND p.center IS NOT NULL
+              AND p.place[array_length(p.place, 1)][2] = %s
+              AND ST_DWithin(p.center::geography,
+                             ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
+            ORDER BY distance
+            LIMIT 8
+        ) near
+        ORDER BY distance, bordered, id
         LIMIT 1
     """
 
@@ -1118,7 +1142,7 @@ class Command(BaseCommand):
                         if lon is None or not row[7]:
                             continue
                         cursor.execute(cls.SQL_FOR_NEAREST_PLACE_WITHIN,
-                                       [row[7], lon, lat, NEAREST_PLACE_METRES, lon, lat])
+                                       [lon, lat, row[7], lon, lat, NEAREST_PLACE_METRES])
                         found = cursor.fetchone()
                         house['nearest'] = found and found[0]
                 cursor.execute(
@@ -1513,12 +1537,14 @@ class Command(BaseCommand):
         Kommune and not in Aarhus, under a street that was.
 
         A house takes the street's town if the town is a point, if it is in
-        the house's own smallest place -- the street's array has it next to
-        last, as the vote writes it -- and if the house names it, as it is
-        or as a post town (POST_TOWNS). A house on a road between two
-        villages stays out of the one it does not name, and one outside a
-        town with a border stays out of it. The town comes last, and nothing
-        a house is in is taken from it.
+        the house's own smallest place -- the street's array has that next to
+        last, as the vote writes it, and the town's own array has it -- and
+        if the house names it, as it is or as a post town (POST_TOWNS). A
+        house on a road between two villages stays out of the one it does
+        not name, one outside a town with a border stays out of it, and one
+        in a borough stays out of the city its street took as its region's
+        seat: London is a point in Westminster, not in Southwark. The town
+        comes last, and nothing a house is in is taken from it.
         """
         scope = cls.ADDRESS_SCOPE
         last = 'array_length(s.place, 1)'
@@ -1536,6 +1562,9 @@ class Command(BaseCommand):
               -- and is a point, which no border put the house in
               AND t.slug = s.place[{last}][2] AND NOT t.is_merged AND t.border IS NULL
               AND {town_country} IS NOT DISTINCT FROM {address_country}
+              -- inside that place: not the seat of a region the street took
+              -- by its borough's (London; a Swedish län's seat elsewhere)
+              AND a.place[array_length(a.place, 1)][2] = ANY(ARRAY(SELECT unnest(t.place[:][2:2])))
               -- and the house names it
               AND (a.settlement_name = t.name
                    OR EXISTS (SELECT 1 FROM said_towns w

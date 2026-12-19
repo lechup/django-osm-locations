@@ -561,6 +561,19 @@ class TestAHouseInItsStreetsTown:
         assert inside.place == [village, hamlet]
         assert outside.place == [gemeente]
 
+    def test_not_the_seat_its_street_took_for_its_borough(self):
+        """London is a point in Westminster: a house in Southwark is not in it, though its street takes it."""
+        westminster, southwark, london = (['City of Westminster', 'westminster'], ['Southwark', 'southwark'],
+                                          ['London', 'london'])
+        town('London', 'london', LON, LAT, place=[westminster])
+        s = street('Barry Road', place=[southwark, london])
+        a = self.on(s, 'London', place=[southwark])
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [southwark]
+
     def test_not_from_a_street_in_another_place(self):
         """Nothing a house is in is taken from it."""
         town('Norrköping', 'norrkoping', LON, LAT, place=[NEIGHBOUR])
@@ -600,3 +613,22 @@ class TestATownAndItsKommuneShareAPoint:
                                       place=[AARHUS_KOMMUNE])
 
         assert Slugs._nearest_qualifier(hamlet, Place) == 'aarhus'
+
+
+
+@pytest.mark.parametrize('sql', [
+    Denorm.get_sql_for_street_place_field(),
+    Denorm.get_sql_for_address_outside_places(),
+    Denorm.SQL_FOR_NEAREST_PLACE_WITHIN,
+])
+def test_the_nearest_is_ordered_by_the_distance_alone_where_the_index_reads_it(sql):
+    """
+    A spatial index orders by `<->` only when it is the whole ORDER BY: a tie
+    broken in the same clause read and sorted every place, once per street or
+    house. The tie is broken outside, over the few the index gave.
+    """
+    import re
+
+    for clause in re.findall(r'ORDER BY ([^\n]*)', sql):
+        if '<->' in clause:
+            assert ',' not in clause, clause

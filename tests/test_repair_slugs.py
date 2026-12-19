@@ -130,10 +130,15 @@ class TestAHouseInItsStreetsTown:
 
     @pytest.fixture
     def both(self, opensearch, settings):
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
         kommune, aarhus, gade = ['Aarhus Kommune', 'aarhus-kommune'], ['Aarhus', 'aarhus'], ['Gade', 'gade']
-        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.20, 55.0), place=[kommune])
-        Place.objects.create(name='Lystrup', slug='lystrup', center=Point(10.30, 55.0), place=[kommune])
-        Place.objects.create(name='Hjortshøj', slug='hjortshoj', center=Point(10.40, 55.0), place=[kommune])
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.20, 55.0),
+                             country=[DANMARK], border=MultiPolygon(Polygon(((10.1, 54.9), (10.5, 54.9), (10.5, 55.1),
+                                                          (10.1, 55.1), (10.1, 54.9)))))
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.20, 55.0), place=[kommune], country=[DANMARK])
+        Place.objects.create(name='Lystrup', slug='lystrup', center=Point(10.30, 55.0), place=[kommune], country=[DANMARK])
+        Place.objects.create(name='Hjortshøj', slug='hjortshoj', center=Point(10.40, 55.0), place=[kommune], country=[DANMARK])
         for x in (10.301, 10.401):
             Address.objects.create(
                 name='Gade 12', house_number='12', street_name='Gade', settlement_name='Aarhus',
