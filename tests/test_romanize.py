@@ -207,6 +207,15 @@ class TestShown:
 
     def test_a_latin_name_a_mapper_gave(self):
         assert latin_name({'sr-Latn': 'Beograd', 'en': 'Belgrade'}) == 'Beograd'
+        assert latin_name({'sr-Latn': 'Beograd'}, own='Београд') == 'Beograd'
+
+    def test_none_where_its_own_is_in_latin_letters(self):
+        """A Japanese romanization of a Latin name is not its name in English."""
+        region = {'type': 'country-subareas', 'name': 'Höfuðborgarsvæðið',
+                  'names': {'ja-Latn': 'Hofudoborugasuveidi', 'de': 'Hauptstadtregion'}}
+        assert latin_name(region['names'], own=region['name']) is None
+        assert localized_name(region, 'en') == 'Höfuðborgarsvæðið'
+        assert localized_name(region, 'de') == 'Hauptstadtregion'
 
     @pytest.mark.parametrize('language, latin', [
         ('pl', True), ('en-GB', True), ('sr-Latn', True), ('tr', True),
@@ -241,3 +250,20 @@ class TestShown:
         finally:
             cache.clear()
         assert found == {('places', 'thessaloniki'): 'Thessaloniki'}
+
+    def test_an_ancestor_in_latin_letters_keeps_its_name(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+        class Search:
+            def search(self, index, body, ignore_unavailable):
+                return {'hits': {'hits': [{'_source': {
+                    'slug': 'hofudborgarsvaedid', 'name': 'Höfuðborgarsvæðið',
+                    'names': {'ja-Latn': 'Hofudoborugasuveidi'}}}]}}
+
+        try:
+            found = fetch_ancestor_names(Search(), {('country-subareas', 'hofudborgarsvaedid')}, 'en', 'p')
+        finally:
+            cache.clear()
+        assert found == {}
