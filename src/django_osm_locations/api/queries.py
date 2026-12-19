@@ -1058,18 +1058,20 @@ DIVISION_NAMED_WEIGHT = 0.5
 
 # How many people a place or a district counts as at least: by its people,
 # else its place's, else its area in km2. Nothing else sized a place with no
-# population in OSM and no border. Sized by its area alone a point weighed log10(2) = 0.3
-# against a street's 3 to 6 from its town, so Malbun and Schaanwald, villages
-# with no population in OSM, came under their own streets, and Dublin's
-# Ballsbridge and Rathmines under streets named for them. Measured on 8 small
-# packs, pl and de (7,900 checks, 2026-12-19): failures 65 -> 59 at 300, 58 at
-# 1000, which broke "Monksfield Galway" and typing "Mont" in San Marino. At 300
-# a hamlet Warszawa in gmina Wolbrom comes before Warsaw's Wola for "Warszawa,
-# Wola", and so does a village before a street of its name in a town typed
-# with it, where the town begins a word of the village's ancestry (Lubliniec,
-# powiat lubliniecki): 1 of pl's 442 street checks, none elsewhere. Sizing such a place by its municipality's people instead raised the
-# hamlets of big ones -- Köln's Weiden, Łódź's Widzew -- to 70.
-SIZELESS_PEOPLE = 300
+# population in OSM and no border: a point weighed log10(2) = 0.3 against a
+# street's 3 to 6 from its town, so Malbun and Schaanwald, villages with no
+# population in OSM, came under their own streets, and Dublin's Ballsbridge
+# and Rathmines under streets named for them.
+#
+# Measured on 8 small packs, pl and de (7,900 checks, 2026-12-19): failures
+# 65 -> 58 at 30, 100 and 300 alike. On random samples of 120 at 300 a
+# district asked by its name alone lost to a hamlet of the name, pl 11 of the
+# districts of towns under 91,000, dk 24; at 30 pl 1, dk 0. At any floor a
+# division with no population typed whole loses to a place of its name where
+# that place's name is a run of the words: "County Louth" is the village
+# Louth, 6 of ie's 120 sampled divisions (halved by DIVISION_NAMED_WEIGHT,
+# while the village takes EXACT_NAME_WEIGHT). The user chose 30.
+SIZELESS_PEOPLE = 30
 SIZELESS_TYPES = ['places', 'place-subareas']
 
 

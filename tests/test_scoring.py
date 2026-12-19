@@ -220,7 +220,7 @@ class TestSizeFallback:
     def test_a_place_counts_some_people_at_least(self):
         """
         Sized by nothing a point weighed 0.3, under every street named for it;
-        and a known 150 is worth no less than nothing known.
+        and a known 15 is worth no less than nothing known.
         """
         function = floor_function()
         assert function['weight'] == math.log10(2 + SIZELESS_PEOPLE)

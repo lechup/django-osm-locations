@@ -40,7 +40,7 @@ NAMED_WEIGHTS = {'countries': 8.0, 'country-subareas': 5.0, 'places': 4.0, 'plac
 DIVISION_NAMED = 0.5
 #: The people a place or a district counts as at least (the user's choice of
 #: 2026-12-19; api.queries.SIZELESS_PEOPLE).
-LEAST_PEOPLE = {'places': 300, 'place-subareas': 300}
+LEAST_PEOPLE = {'places': 30, 'place-subareas': 30}
 
 
 def weighed(location, typed=None):

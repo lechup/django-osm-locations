@@ -295,14 +295,14 @@ class TestCities:
             'Kraków', 'Krakuszowice']
 
     def test_a_village_with_no_population_before_a_street_of_its_name(self, client):
-        """Sized by nothing it weighed 0.3, and the street 4.4 by Lubliniec's people."""
+        """Sized by nothing it weighed 0.3, and the street 4.4 by Lubliniec's people; now 1.5, times places' 4."""
         hit = first(client, 'Kokotek')
         assert (hit['type'], hit['slug']) == ('places', 'kokotek')
 
     @pytest.mark.xfail(strict=True, reason=(
-        'the 300 people a village counts as outweigh the street\'s town typed whole, where the '
-        'town begins a word of the village\'s ancestry: "Warszawa, Wola" in pl, 1 of 442 street '
-        'checks; the user chose 300 knowing it (2026-12-19)'))
+        'the 30 people a village counts as outweigh the street\'s town typed whole, where the '
+        'town begins a word of the village\'s ancestry; none of the 442 street checks of pl, '
+        'nor of the other packs, at 30 (2026-12-19)'))
     @pytest.mark.parametrize('q', ['Kokotek Lubliniec', 'Kokotek, Lubliniec'])
     def test_but_the_street_where_its_town_is_typed(self, client, q):
         """Lubliniec is the start of the village's powiat lubliniecki, and whole only in the street's."""
