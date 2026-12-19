@@ -3,6 +3,7 @@ Translating request parameters into OpenSearch queries.
 
 Kept apart from the views so the query shape can be tested without a server.
 """
+import itertools
 import re
 from collections import Counter, namedtuple
 
@@ -714,6 +715,79 @@ def whole_numbers(text):
     for word in reversed(numbers):
         rest = rest[:word.start()] + ' ' + rest[word.end():]
     return [word.group() for word in numbers], _squash(rest)
+
+
+# Letters typed as two where a keyboard has no key for them: ae, oe and ue
+# for ä, ö and ü, oe and aa for ø and å. The index folds ä to a and ø to o,
+# so "Aeulestrasse" was a word no name had -- Äulestrasse is aulestrasse
+# there -- nor was "Aalekistevej". Where nothing has the words as typed, the
+# search asks again with them folded as the index folds the letter (see
+# SearchView): only then, as in Dutch, French or Finnish the same pairs are
+# letters of their own, Groen, Coeur, Aalto, and the folded form would be
+# the start of other names, Groningen, Courbevoie, Altona.
+# Not the ue of au, eu and qu, which no ü is typed as: Bauer, Neue, Quelle;
+# nor one that ends a word, as Avenue and Montague do.
+TYPED_AS_TWO = re.compile(
+    r'(?P<ae>[Aa])[Ee]|(?P<oe>[Oo])[Ee]|(?<![AaEeQq])(?P<ue>[Uu])[Ee](?=[^\W\d_])|(?P<aa>[Aa])[Aa]')
+# A word as the index's tokenizer keeps one: "dell'Aeroporto" and "Queen's"
+# whole, as street_words.WORD reads them.
+LETTERS = re.compile(r"[^\W\d_]+(?:['’ʼ][^\W\d_]+)*")
+# No form shorter: "Haag" as Hag, "Aach" as Ach, "Goes" as Gos would each be
+# the start of every name so spelt, and found where the town as typed was not.
+FOLDED_SHORTEST = 4
+
+
+def _folded(text, kept=None):
+    """``text`` with its pairs folded, but those of the kind ``kept``, in each word long enough after."""
+    def word(match):
+        form = TYPED_AS_TWO.sub(lambda pair: pair.group() if pair.lastgroup == kept else pair.group(pair.lastgroup),
+                                match.group())
+        return form if len(form) >= FOLDED_SHORTEST else match.group()
+    return LETTERS.sub(word, text or '')
+
+
+def _word_forms(word):
+    """
+    ``word`` with its letters typed as two folded: every pair, and every pair
+    but those of one kind, as a word may have a pair spelt so and one typed
+    for a letter -- "Saarbruecken" is Saarbrücken, "Laesoe" Læsø, whose æ the
+    index keeps as ae. The fewest folded first.
+    """
+    kinds = sorted({pair.lastgroup for pair in TYPED_AS_TWO.finditer(word)})
+    forms = []
+    for kept in (kinds if len(kinds) > 1 else []) + [None]:
+        form = _folded(word, kept)
+        if form != word and form not in forms:
+            forms.append(form)
+    return sorted(forms, key=len, reverse=True)
+
+
+# The most forms of a query asked: each is a search, if all in one request.
+FOLDED_FORMS_MOST = 8
+
+
+def folded_forms(text, most=FOLDED_FORMS_MOST):
+    """
+    ``text`` with the letters typed as two of some of its words folded, each
+    word as typed or as one of its forms: in "Aaboulevarden 5, Aarhus" the
+    street's aa is an å, and the city's is spelt so. Those with the fewest
+    words folded first, at most ``most``; none the text as typed.
+    """
+    words = [(match, _word_forms(match.group())) for match in LETTERS.finditer(text or '')]
+    words = [(match, forms) for match, forms in words if forms]
+    found = []
+    for count in range(1, len(words) + 1):
+        for chosen in itertools.combinations(words, count):
+            for picks in itertools.product(*(forms for _, forms in chosen)):
+                form = text
+                # from the end, so the places of the words before stay
+                for (match, _), pick in sorted(zip(chosen, picks), key=lambda one: -one[0][0].start()):
+                    form = form[:match.start()] + pick + form[match.end():]
+                if form not in found:
+                    found.append(form)
+                if len(found) >= most:
+                    return found
+    return found
 
 
 def strict_clauses(reading):

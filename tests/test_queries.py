@@ -16,6 +16,7 @@ from django_osm_locations.api.queries import (
     build_query,
     build_sort,
     exclude_types,
+    folded_forms,
     parse_bbox,
     parse_near,
     parse_page,
@@ -789,6 +790,37 @@ class TestQuery:
         assert whole_number_clause('12a') == {
             'multi_match': {'query': '12a', 'fields': WHOLE_WORD_FIELDS, 'type': 'best_fields'}}
 
+    @pytest.mark.parametrize('word,forms', [
+        ('Aeulestrasse', ['Aulestrasse']), ('Koebenhavn', ['Kobenhavn']), ('Aalekistevej', ['Alekistevej']),
+        ('Muenchen', ['Munchen']), ('Rue', []), ('Gajcego', []), ('Floriańska', []),
+        # a pair spelt so beside one typed for a letter: Saarbrücken, Læsø (the index keeps æ as ae)
+        ('Saarbruecken', ['Saarbrucken', 'Sarbruecken', 'Sarbrucken']), ('Laesoe', ['Laeso', 'Lasoe', 'Laso']),
+        # too short folded: the start of every name so spelt
+        ('Haag', []), ('Aach', []), ('Goes', []),
+        # the ue of au, eu and qu is no ü
+        ('Bauer', []), ('Neue', []), ('Feuer', []), ('Quelle', []), ("Queen's", []),
+        # nor one that ends a word
+        ('Avenue', []), ('Montague', []),
+        ("dell'Aeroporto", ["dell'Aroporto"]),
+    ])
+    def test_letters_typed_as_two_are_read_as_one(self, word, forms):
+        """The index folds ä to a and ø to o: Äulestrasse is aulestrasse there, and Aeulestrasse no word."""
+        assert folded_forms(word) == forms
+
+    def test_each_word_as_typed_or_folded(self):
+        """Åboulevarden's aa is an å, and Aarhus is spelt so."""
+        assert folded_forms('Aeulestrasse 22, Vaduz') == ['Aulestrasse 22, Vaduz']
+        assert folded_forms('Aaboulevarden 5, Aarhus') == [
+            'Aboulevarden 5, Aarhus', 'Aaboulevarden 5, Arhus', 'Aboulevarden 5, Arhus']
+        assert folded_forms('Gajcego 14, Łódź') == []
+
+    def test_no_more_forms_than_the_most(self):
+        q = 'Aeulestrasse Muehleweg Schoenbuehl Koebenhavn Aalborg Aarhus'
+        forms = folded_forms(q)
+        assert len(forms) == 8 and q not in forms
+        # the fewest folded first: one word each
+        assert forms[0] == 'Aulestrasse Muehleweg Schoenbuehl Koebenhavn Aalborg Aarhus'
+
     def test_relaxed_any_word_of_what_is_required(self):
         """A flat number would find every house 3 in the country."""
         query = build_query(q='Floriańska 14 m. 3', strict=False)
@@ -990,3 +1022,43 @@ class TestLongWords:
     def test_the_scoring_keeps_the_word_whole(self):
         should = build_query(q='Lindarberg 82, Hafnarfjarðarkaupstaður')['bool']['should']
         assert all('Hafnarfjarðarkaupstaður' in c['multi_match']['query'] for c in should[:2])
+
+
+class TestTheFoldedFormChosen:
+    """Of the forms that find anything, the first whose best hit has the words whole."""
+
+    class Client:
+        def __init__(self, answers):
+            self.answers = answers
+
+        def msearch(self, body):
+            # one header and one body a form, the forms of "Laesoe" in their order
+            assert len(body) == 2 * len(self.answers)
+            return {'responses': [self.answers[form] for form in ('Laeso', 'Lasoe', 'Laso')]}
+
+    @staticmethod
+    def answer(*names):
+        return {'hits': {'total': {'value': len(names)}, 'hits': [{'_source': {'name': n}} for n in names]}}
+
+    def test_whole_words_before_a_start(self):
+        from django_osm_locations.api.views import SearchView
+
+        # the first finds a name it is only the start of; the last one it is whole
+        client = self.Client({'Laeso': self.answer('Laesoby'), 'Lasoe': self.answer(), 'Laso': self.answer('Laso')})
+        result, params = SearchView.folded(client, None, {'q': 'Laesoe'}, ['places'], ['a'], 1, {})
+        assert params['q'] == 'Laso' and result['hits']['hits'][0]['_source']['name'] == 'Laso'
+
+    def test_none_that_is_only_a_start(self):
+        """"Coeurr" is Coeur mistyped, and folded the start of Courrières: the typo stage reads it as typed."""
+        from django_osm_locations.api.views import SearchView
+
+        client = self.Client({'Laeso': self.answer(), 'Lasoe': self.answer('Lasoeweg'), 'Laso': self.answer('Lasocin')})
+        assert SearchView.folded(client, 'as typed', {'q': 'Laesoe'}, ['places'], ['a'], 1, {}) == (
+            'as typed', {'q': 'Laesoe'})
+
+    def test_nothing_found_folded_either(self):
+        from django_osm_locations.api.views import SearchView
+
+        client = self.Client({'Laeso': self.answer(), 'Lasoe': self.answer(), 'Laso': self.answer()})
+        assert SearchView.folded(client, 'as typed', {'q': 'Laesoe'}, ['places'], ['a'], 1, {}) == (
+            'as typed', {'q': 'Laesoe'})

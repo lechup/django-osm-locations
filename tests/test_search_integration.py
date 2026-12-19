@@ -354,6 +354,99 @@ class TestLongWords:
         assert results[0]['name'] == 'Hafnarfjarðarkaupstaður'
 
 
+class TestLettersTypedAsTwo:
+    """
+    Where a keyboard has no ä or ø, people type ae and oe; the index folds ä
+    to a, and "Aeulestrasse 22, Vaduz" was the start of nothing. Asked again
+    folded only where nothing has the words as typed: in Dutch oe is a letter
+    of its own, and "Groen" folded is the start of Groningen.
+    """
+
+    @pytest.fixture(autouse=True)
+    def indexed(self, prefix, opensearch, settings, db):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Address
+
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = prefix
+        settings.ROOT_URL = 'testserver'
+        Place.objects.create(name='Vaduz', border=MultiPolygon(square(1, 1)), area=1.0, population=5000)
+        town = [['Vaduz', 'vaduz']]
+        street = Street.objects.create(
+            name='Äulestrasse', lines=MultiLineString(LineString((1.1, 1.1), (1.2, 1.2))), place=town)
+        for number in (20, 22):
+            Address.objects.create(
+                name='Äulestrasse {}'.format(number), house_number=str(number), street_name=street.name,
+                center=Point(1.15, 1.15), place=town, street=[[street.name, street.slug]])
+        Place.objects.create(name='Læsø', border=MultiPolygon(square(3, 3)), area=1.0, population=1800)
+        island = [['Læsø', 'laeso']]
+        street = Street.objects.create(
+            name='Østerbyvej', lines=MultiLineString(LineString((3.1, 3.1), (3.2, 3.2))), place=island)
+        for number in (3, 5):
+            Address.objects.create(
+                name='Østerbyvej {}'.format(number), house_number=str(number), street_name=street.name,
+                center=Point(3.15, 3.15), place=island, street=[[street.name, street.slug]])
+        # a name that "Laso", the Læsø folded too far, is the start of
+        Place.objects.create(name='Lasocin', border=MultiPolygon(square(4, 4)), area=1.0, population=900)
+        Place.objects.create(name='Aarhus', border=MultiPolygon(square(6, 6)), area=1.0, population=290000)
+        city = [['Aarhus', 'aarhus']]
+        street = Street.objects.create(
+            name='Åboulevarden', lines=MultiLineString(LineString((6.1, 6.1), (6.2, 6.2))), place=city)
+        Address.objects.create(
+            name='Åboulevarden 5', house_number='5', street_name=street.name,
+            center=Point(6.15, 6.15), place=city, street=[[street.name, street.slug]])
+        Place.objects.create(name='Groenlo', border=MultiPolygon(square(5, 5)), area=1.0, population=10000)
+        # a word whose oe is its own, and a name its folded typo is the start of
+        Place.objects.create(name='Coeur', border=MultiPolygon(square(8, 8)), area=1.0, population=500)
+        Place.objects.create(name='Courrières', border=MultiPolygon(square(9, 9)), area=1.0, population=10000)
+        Place.objects.create(name='Groningen', border=MultiPolygon(square(7, 7)), area=1.0, population=230000)
+        for name in ('places', 'streets', 'addresses'):
+            reindex(name, prefix, opensearch)
+
+    @pytest.mark.parametrize('q,first', [
+        ('Aeulestrasse 22, Vaduz', 'Äulestrasse 22'),
+        ('Aeulestrasse', 'Äulestrasse'),
+        # æ is ae in the index too: only the oe is ø
+        ('Laesoe', 'Læsø'),
+        ('Oesterbyvej 3, Laesoe', 'Østerbyvej 3'),
+        # the street's aa folded, the city's as spelt
+        ('Aaboulevarden 5, Aarhus', 'Åboulevarden 5'),
+    ])
+    def test_found_as_the_letter_they_stand_for(self, client, q, first):
+        results = client.get('/api/search/', {'q': q}).json()['results']
+        assert results and results[0]['name'] == first, [h['name'] for h in results]
+
+    def test_all_forms_asked_at_once(self, client, monkeypatch):
+        """One request for the forms, not one after another: an answer after the next keystroke is no use."""
+        from django_osm_locations.api import views
+
+        real = views.get_client()
+        asked = []
+
+        class Counting:
+            def __getattr__(self, name):
+                asked.append(name)
+                return getattr(real, name)
+
+        monkeypatch.setattr(views, 'get_client', Counting)
+        results = client.get('/api/search/', {'q': 'Oesterbyvej 3, Laesoe'}).json()['results']
+        assert results[0]['name'] == 'Østerbyvej 3'
+        assert asked.count('msearch') == 1
+
+    def test_on_the_next_page_the_same_form(self, client):
+        results = client.get('/api/search/', {'q': 'Aeulestrasse', 'page_size': 1, 'page': 2}).json()['results']
+        assert [h['name'] for h in results] == ['Äulestrasse 20']
+
+    def test_a_typo_is_left_to_the_typo_stage(self, client):
+        """Folded, "Coeurr" is the start of Courrières, and as typed, Coeur mistyped."""
+        results = client.get('/api/search/', {'q': 'Coeurr'}).json()['results']
+        assert results and results[0]['name'] == 'Coeur', [h['name'] for h in results]
+
+    def test_not_where_the_words_are_found_as_typed(self, client):
+        results = client.get('/api/search/', {'q': 'Groen'}).json()['results']
+        assert [h['name'] for h in results] == ['Groenlo']
+
+
 class TestTypos:
     """
     "Warszwa" found nothing, and "Szczecn" the village Szczecno: a misspelt

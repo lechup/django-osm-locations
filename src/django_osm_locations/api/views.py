@@ -15,8 +15,8 @@ from ..search.indexes import INDEXES
 from ..utils.shared_slugs import SHARED_SLUG
 from .localize import ancestor_keys, apply_language, fetch_ancestor_names
 from .queries import (
-    QueryError, build_body, exclude_types, found_as_typed, fuzzy_words, parse_fields, parse_types,
-    parse_within, read_query, without_addresses_too_early,
+    QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
+    parse_types, parse_within, read_query, without_addresses_too_early,
 )
 from .street_words import asked_languages
 
@@ -112,7 +112,9 @@ class SearchView(APIView):
     * ``q`` -- free text, prefix matched against the name and ancestry. When
       few results have every word as typed, and the best of them only as
       the start of another word, those that have a word misspelt are ranked
-      among them -- "Warszwa" finds Warszawa -- addresses aside. With
+      among them -- "Warszwa" finds Warszawa -- addresses aside. When
+      nothing has the words as typed, ae, oe, ue and aa are read as the
+      letters they are typed for: "Aeulestrasse" finds Äulestrasse. With
       one or two letters and no digit, addresses are not searched unless
       they are all that is asked for.
     * ``type`` -- comma separated: countries, country-subareas, places,
@@ -198,6 +200,11 @@ class SearchView(APIView):
                 ignore_unavailable=True,
                 **search_kwargs
             )
+        if params.get('q') and not total_of(result):
+            # nothing has the words as typed: "Aeulestrasse" may be
+            # Äulestrasse typed without an ä
+            result, params = self.folded(client, result, params, names, aliases, page, search_kwargs,
+                                         relaxed, languages)
         result = self.with_typos(client, result, params, names, aliases, page, page_size,
                                  search_kwargs, relaxed, languages)
         if params.get('q') and not result.get('hits', {}).get('hits') and page == 1:
@@ -228,6 +235,44 @@ class SearchView(APIView):
                                   for hit in payload['results']]
         return Response(payload)
 
+
+    @staticmethod
+    def folded(client, result, params, names, aliases, page, search_kwargs, relaxed=False, languages=None):
+        """
+        ``result`` and ``params``, or the answer of a form of the query with
+        letters typed as two folded, and the params asking it, as if typed
+        so -- the typo stage, the whole names and the halving of a division
+        read that form after; see folded_forms.
+
+        All the forms in one request. Of those that find anything, the first,
+        the fewest folded, whose best hit has the words whole, as
+        found_as_typed reads it: "Laso" is the start of Lasocin, and "Laeso"
+        is Læsø whole. None other: "Coeurr" is Coeur mistyped, and folded the
+        start of Courrières -- the typo stage reads the query as typed.
+        """
+        forms = folded_forms(params.get('q'))
+        if not forms:
+            return result, params
+        asked = [dict(params.items(), q=form) for form in forms]
+        lines = []
+        for one in asked:
+            # the same choice on every page: by the first hit of the first
+            body, _, _ = build_body(dict(one, page=1, page_size=1) if page > 1 else one, names,
+                                    relaxed=relaxed, languages=languages)
+            lines.extend([dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), body])
+        chosen = None
+        for one, answer in zip(asked, client.msearch(body=lines).get('responses') or []):
+            hits = (answer.get('hits') or {}).get('hits') or []
+            if 'error' not in answer and hits and found_as_typed(one['q'], hits[0].get('_source') or {}, languages):
+                chosen = (one, answer)
+                break
+        if chosen is None:
+            return result, params
+        one, answer = chosen
+        if page > 1:
+            body, _, _ = build_body(one, names, relaxed=relaxed, languages=languages)
+            answer = client.search(index=','.join(aliases), body=body, ignore_unavailable=True, **search_kwargs)
+        return answer, one
 
     @staticmethod
     def with_typos(client, result, params, names, aliases, page, page_size, search_kwargs,
