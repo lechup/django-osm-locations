@@ -425,6 +425,19 @@ class TestAPostTown:
         s.refresh_from_db()
         assert s.place == [kommune, ['Nykøbing Falster', 'nykobing-falster']]
 
+    def test_of_two_cut_short_the_nearer(self):
+        """"Wola W." is Wola Wysoka a kilometre off, not Wola Wielka first by its letters."""
+        gmina = ['gmina Wola', 'gmina-wola']
+        s = street('Polna', place=[gmina], lon=20.0, lat=51.0)
+        house(s, 'Wola W.', place=[gmina])
+        town('Wola Wielka', 'wola-wielka', 20.0, 51.18, place=[gmina])
+        town('Wola Wysoka', 'wola-wysoka', 20.0, 51.009, place=[gmina])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [gmina, ['Wola Wysoka', 'wola-wysoka']]
+
     def test_a_cut_short_match_elsewhere_does_not_hide_the_town(self):
         """An "Aarhus Nord" in another kommune is not where the street is; Aarhus is."""
         s = street('Frederiks Allé', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
@@ -631,4 +644,7 @@ def test_the_nearest_is_ordered_by_the_distance_alone_where_the_index_reads_it(s
 
     for clause in re.findall(r'ORDER BY ([^\n]*)', sql):
         if '<->' in clause:
-            assert ',' not in clause, clause
+            keys = clause
+            while re.search(r'\([^()]*\)', keys):
+                keys = re.sub(r'\([^()]*\)', '', keys)
+            assert ',' not in keys, clause

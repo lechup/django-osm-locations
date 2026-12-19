@@ -655,11 +655,11 @@ class Command(BaseCommand):
     #: if the word is three letters or fewer and no dot cuts it short: a
     #: postal district or a region, "Aarhus C", "Viby J", "Aalborg Øst",
     #: "Hurup Thy". A longer word is part of a name, and "Dąbrowa Górna" is
-    #: no Dąbrowa; nor is "Brzeg Dln." Brzeg. The
-    #: candidates are in that order, and a lookup takes the first that is
-    #: where the street is. A name a place has is taken as it is: Vallensbæk
-    #: Strand has its own place. Formatted with ``address_scope``; it adds no
-    #: parameter.
+    #: no Dąbrowa; nor is "Brzeg Dln." Brzeg. A lookup takes a candidate
+    #: where the street is: the nearest of those cut short, and the place
+    #: without the word (``bare``) only failing them. A name a place has is
+    #: taken as it is: Vallensbæk Strand has its own place. Formatted with
+    #: ``address_scope``; it adds no parameter.
     POST_TOWNS = """
             -- the names the houses give that no place has, of more than one word
             unknown AS MATERIALIZED (
@@ -686,21 +686,21 @@ class Command(BaseCommand):
                 GROUP BY u.said
             ),
             said_towns AS MATERIALIZED (
-                SELECT said, towns FROM (
-                    SELECT u.said,
-                           coalesce(c.towns, ARRAY[]::varchar[])
-                           -- then the place without a short last word
+                SELECT said, coalesce(towns, ARRAY[]::varchar[]) || coalesce(ARRAY[bare], ARRAY[]::varchar[])
+                       AS towns, bare
+                FROM (
+                    SELECT u.said, c.towns,
+                           -- the place without a short last word, last
                            -- ("Brzeg Dln." is no Brzeg: a dot cuts a word short)
-                           || CASE WHEN char_length(u.cut) <= 3 AND right(u.said, 1) <> '.'
-                                    AND EXISTS (
-                                        SELECT 1 FROM "locations_place" q
-                                        WHERE q.name = u.town AND NOT q.is_merged)
-                                   THEN ARRAY[u.town]::varchar[]
-                                   ELSE ARRAY[]::varchar[] END AS towns
+                           CASE WHEN char_length(u.cut) <= 3 AND right(u.said, 1) <> '.'
+                                 AND EXISTS (
+                                     SELECT 1 FROM "locations_place" q
+                                     WHERE q.name = u.town AND NOT q.is_merged)
+                                THEN u.town::varchar END AS bare
                     FROM unknown u
                     LEFT JOIN cut_short c ON c.said = u.said
                 ) candidates
-                WHERE cardinality(towns) > 0
+                WHERE towns IS NOT NULL OR bare IS NOT NULL
             )"""
 
     @classmethod
@@ -787,7 +787,7 @@ class Command(BaseCommand):
                 FROM (
                     SELECT DISTINCT ON (v.street_id)
                            v.street_id, v.settlement_name,
-                           coalesce(t.towns, ARRAY[v.settlement_name]::varchar[]) AS towns
+                           coalesce(t.towns, ARRAY[v.settlement_name]::varchar[]) AS towns, t.bare
                     FROM (
                         SELECT st.id AS street_id, a.settlement_name, count(*) AS votes
                         FROM "locations_street" st
@@ -867,8 +867,8 @@ class Command(BaseCommand):
                                    WHERE q.seat_osm_node_id = p.node_osm_id
                                      AND NOT q.is_merged)))
                     -- one where the street is before the seat of its region,
-                    -- and of a post town's candidates the first
-                    ORDER BY NOT here.holds, array_position(ranked.towns, p.name),
+                    -- and a post town's place without its last word last
+                    ORDER BY NOT here.holds, p.name IS NOT DISTINCT FROM ranked.bare,
                              ST_Distance(p.center::geography, st2.center::geography), p.id
                     LIMIT 1
                 ) p
@@ -961,30 +961,35 @@ class Command(BaseCommand):
                     OFFSET 0
                 ) s2
                 CROSS JOIN LATERAL (
-                    -- a town and its kommune can share a point: the town.
-                    -- The tie is broken outside, as the spatial index only
-                    -- orders by the distance alone.
-                    SELECT name, slug, center FROM (
-                        SELECT name, slug, center, center <-> s2.center AS distance,
-                               border IS NOT NULL AS bordered, id
-                        FROM "locations_place" pl
-                        WHERE center IS NOT NULL AND NOT is_merged
-                          -- The nearest place in the street's own country, where
-                          -- the street has one: without this a street near a
-                          -- border takes a place across it and inherits that
-                          -- country. See get_sql_for_placeless_street_country.
-                          AND (array_length(s2.country, 1) IS NULL
-                               OR pl.country[1][2] = s2.country[1][2])
-                        ORDER BY center <-> s2.center
-                        LIMIT {nearest}
-                    ) near
-                    ORDER BY distance, bordered, id
+                    SELECT center
+                    FROM "locations_place" pl
+                    WHERE center IS NOT NULL AND NOT is_merged
+                      -- The nearest place in the street's own country, where
+                      -- the street has one: without this a street near a
+                      -- border takes a place across it and inherits that
+                      -- country. See get_sql_for_placeless_street_country.
+                      AND (array_length(s2.country, 1) IS NULL
+                           OR pl.country[1][2] = s2.country[1][2])
+                    ORDER BY center <-> s2.center
+                    LIMIT 1
+                ) nearest
+                -- A town and its kommune can share a point: the town, then
+                -- the first imported. Of those at that very point, as the
+                -- spatial index orders by the distance alone.
+                CROSS JOIN LATERAL (
+                    SELECT name, slug, center
+                    FROM "locations_place" pl
+                    WHERE center && nearest.center AND ST_Equals(center, nearest.center)
+                      AND NOT is_merged
+                      AND (array_length(s2.country, 1) IS NULL
+                           OR pl.country[1][2] = s2.country[1][2])
+                    ORDER BY border IS NOT NULL, id
                     LIMIT 1
                 ) p
                 WHERE ST_DWithin(p.center::geography, s2.center::geography, %s)
             ) AS x
             WHERE s.id = x.id;
-        """.format(scope=RecalcScope.sql('street', 's2'), nearest=cls.NEAREST_PLACES_CONSIDERED)
+        """.format(scope=RecalcScope.sql('street', 's2'))
 
     @classmethod
     def get_sql_for_address_slugs(cls):
@@ -1090,21 +1095,13 @@ class Command(BaseCommand):
     )
 
     #: The nearest place within a house's own, as utils.shared_slugs names it.
-    #: Of two at one distance the point, then the first imported -- outside,
-    #: as the spatial index only orders by the distance alone.
     SQL_FOR_NEAREST_PLACE_WITHIN = """
-        SELECT name FROM (
-            SELECT p.name, p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326) AS distance,
-                   p.border IS NOT NULL AS bordered, p.id
-            FROM "locations_place" p
-            WHERE NOT p.is_merged AND p.center IS NOT NULL
-              AND p.place[array_length(p.place, 1)][2] = %s
-              AND ST_DWithin(p.center::geography,
-                             ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
-            ORDER BY distance
-            LIMIT 8
-        ) near
-        ORDER BY distance, bordered, id
+        SELECT p.name FROM "locations_place" p
+        WHERE NOT p.is_merged AND p.center IS NOT NULL
+          AND p.place[array_length(p.place, 1)][2] = %s
+          AND ST_DWithin(p.center::geography,
+                         ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
+        ORDER BY p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326)
         LIMIT 1
     """
 
@@ -1142,7 +1139,7 @@ class Command(BaseCommand):
                         if lon is None or not row[7]:
                             continue
                         cursor.execute(cls.SQL_FOR_NEAREST_PLACE_WITHIN,
-                                       [lon, lat, row[7], lon, lat, NEAREST_PLACE_METRES])
+                                       [row[7], lon, lat, NEAREST_PLACE_METRES, lon, lat])
                         found = cursor.fetchone()
                         house['nearest'] = found and found[0]
                 cursor.execute(
