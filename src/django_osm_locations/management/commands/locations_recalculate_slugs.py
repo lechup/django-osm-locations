@@ -3,7 +3,7 @@ from collections import defaultdict
 from django.contrib.gis.db.models.functions import Distance
 from django.core.management.base import BaseCommand
 from django.db import connection, transaction
-from django.db.models import Count, F, Func, Q
+from django.db.models import BooleanField, Count, ExpressionWrapper, F, Func, Q
 from django.db.models.functions import Left
 from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
@@ -167,20 +167,26 @@ class Command(BaseCommand):
         The nearest place larger than this one.
 
         "Larger" is by population where both have it, otherwise by area, which
-        is the same ranking that decides who keeps the bare slug.
+        is the same ranking that decides who keeps the bare slug. Of two at
+        one distance the point, then the first imported: a town and its
+        kommune share a point, and the order the database happened to give
+        would have moved a slug from one build to the next.
         """
         if obj.center is None:
             return None
 
         bigger = Q(population__gt=obj.population or 0) | Q(area__gt=obj.area or 0)
         candidates = (
-            Place.objects
+            # not one merged into another: it sits at the point its place
+            # took, and would win the tie as a point
+            Place.objects.not_merged()
             .exclude(pk=obj.pk)
             .exclude(center=None)
             .filter(bigger)
             .filter(center__dwithin=(obj.center, cls.NEAREST_RADIUS))
-            .annotate(distance=Distance('center', obj.center))
-            .order_by('distance')
+            .annotate(distance=Distance('center', obj.center),
+                      bordered=ExpressionWrapper(Q(border__isnull=False), output_field=BooleanField()))
+            .order_by('distance', 'bordered', 'pk')
             .only('slug')
         )
         nearest = candidates.first()

@@ -265,7 +265,7 @@ class TestTheSettlementJoinIsDeterministic:
 
     def test_it_picks_the_nearest_place_of_that_name(self):
         sql = Denorm.get_sql_for_street_settlement_from_addresses()
-        assert 'p.name = ranked.settlement_name' in sql
+        assert 'p.name = ANY(ranked.towns)' in sql
         # one where the street is first, then the nearest
         assert 'ORDER BY NOT here.holds,' in sql
         assert 'ST_Distance(p.center::geography, st2.center::geography), p.id' in sql
@@ -331,6 +331,8 @@ class TestSlugsRunLast:
                                   side_effect=lambda: order.append('outside')), \
                 mock.patch.object(Denorm, 'link_addresses_to_streets_in_their_place',
                                   side_effect=lambda: order.append('link in place')), \
+                mock.patch.object(Denorm, 'place_addresses_in_their_streets_town',
+                                  side_effect=lambda: order.append('street town')), \
                 mock.patch.object(Denorm, 'merge_repeated_houses',
                                   side_effect=lambda: order.append('one per house')), \
                 mock.patch.object(Denorm, 'update_street_postal_names',
@@ -344,7 +346,7 @@ class TestSlugsRunLast:
             RecalculateAll().handle()
 
         assert order == ['streets joined', 'link', 'outside', 'link in place', 'one per house',
-                         'postal names', 'slugs', 'shared slugs']
+                         'postal names', 'slugs', 'shared slugs', 'street town']
 
 
 class TestParameterisedSqlIsSafeToExecute:
@@ -364,6 +366,7 @@ class TestParameterisedSqlIsSafeToExecute:
         (Denorm.get_sql_for_street_place_field(), 1),
         (Denorm.get_sql_for_address_slugs(), 0),
         (Denorm.get_sql_for_address_street_in_place(), 0),
+        (Denorm.get_sql_for_address_in_its_streets_town(), 0),
         (Denorm.get_sql_for_repeated_houses(), 0),
     ] + [(sql, 0) for sql in Denorm.get_sql_for_namesake_streets()])
     def test_placeholder_count_matches_the_parameters_passed(self, sql, params):
@@ -375,6 +378,7 @@ class TestParameterisedSqlIsSafeToExecute:
         Denorm.get_sql_for_street_place_field(),
         Denorm.get_sql_for_address_slugs(),
         Denorm.get_sql_for_address_street_in_place(),
+        Denorm.get_sql_for_address_in_its_streets_town(),
         Denorm.get_sql_for_repeated_houses(),
     ] + Denorm.get_sql_for_namesake_streets())
     def test_no_stray_percent_character(self, sql):

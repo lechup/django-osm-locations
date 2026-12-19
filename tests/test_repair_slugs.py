@@ -22,7 +22,7 @@ from django_osm_locations.api.views import DetailView
 from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
     Command as Denorm,
 )
-from django_osm_locations.models import Address
+from django_osm_locations.models import Address, Place
 from django_osm_locations.search.indexer import Reindexer
 from django_osm_locations.search.indexes import INDEXES
 
@@ -119,3 +119,50 @@ class TestTheRepair:
             'query': {'term': {'slug': 'ostergade-12-bagenkop'}}})
         call_command('locations_repair_slugs')
         assert ('ostergade-12', None) in slugs(opensearch, both[0])
+
+
+class TestAHouseInItsStreetsTown:
+    """
+    A house in Aarhus is [Aarhus Kommune, Aarhus], the town a point its street
+    took. Two such houses sharing a slug are told apart by the nearest place in
+    the kommune, by the repair as by the recalculation -- there is none in a point.
+    """
+
+    @pytest.fixture
+    def both(self, opensearch, settings):
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        kommune, aarhus, gade = ['Aarhus Kommune', 'aarhus-kommune'], ['Aarhus', 'aarhus'], ['Gade', 'gade']
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.20, 55.0),
+                             country=[DANMARK], border=MultiPolygon(Polygon(((10.1, 54.9), (10.5, 54.9), (10.5, 55.1),
+                                                          (10.1, 55.1), (10.1, 54.9)))))
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.20, 55.0), place=[kommune], country=[DANMARK])
+        Place.objects.create(name='Lystrup', slug='lystrup', center=Point(10.30, 55.0), place=[kommune], country=[DANMARK])
+        Place.objects.create(name='Hjortshøj', slug='hjortshoj', center=Point(10.40, 55.0), place=[kommune], country=[DANMARK])
+        for x in (10.301, 10.401):
+            Address.objects.create(
+                name='Gade 12', house_number='12', street_name='Gade', settlement_name='Aarhus',
+                center=Point(x, 55.0), country=[DANMARK], place=[kommune, aarhus], street=[gade],
+                slug='gade-12', node_osm_id=int(x * 1000))
+        before, after = ('test-slugs-{}-{}'.format(kind, uuid.uuid4().hex[:8])
+                         for kind in ('before', 'after'))
+        for prefix in (before, after):
+            reindexer = Reindexer(INDEXES['places'], client=opensearch, prefix=prefix)
+            reindexer.create()
+            reindexer.populate()
+            reindexer.promote()
+        index(opensearch, before)
+        settings.LOCATIONS_OPENSEARCH_INDEX_PREFIX = before
+        call_command('locations_repair_slugs')
+        Denorm.qualify_shared_address_slugs()
+        index(opensearch, after)
+        yield before, after
+        for prefix in (before, after):
+            opensearch.indices.delete(index='{}-*'.format(prefix), ignore_unavailable=True)
+
+    def test_by_a_place_in_its_kommune(self, opensearch, both):
+        """The first by the town it names, the second by Hjortshøj, not by its OSM id."""
+        assert slugs(opensearch, both[0]) == [('gade-12-aarhus', 'gade-12'), ('gade-12-hjortshoj', 'gade-12')]
+
+    def test_as_the_recalculation_does(self, opensearch, both):
+        assert slugs(opensearch, both[0]) == slugs(opensearch, both[1])

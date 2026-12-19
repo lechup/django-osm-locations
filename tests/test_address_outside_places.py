@@ -108,6 +108,17 @@ class TestByBorderAndNearestPlace:
         a.refresh_from_db()
         assert pairs(a.country) == EAST
 
+    def test_at_a_point_a_town_shares_with_its_kommune_the_kommune(self, world):
+        """The place alone is written: the town alone would leave the kommune out."""
+        Place.objects.create(name='Miasto', slug='miasto', center=Point(19.98, 50.5), country=WEST,
+                             place=[['gmina Miasto', 'gmina-miasto']])
+        Place.objects.create(name='gmina Miasto', slug='gmina-miasto', center=Point(19.98, 50.5), country=WEST,
+                             border=box(19.97, 19.99, 50.49, 50.51))
+        farm = address_at(19.995, 50.5)
+        Denorm.place_addresses_outside_places()
+        farm.refresh_from_db()
+        assert pairs(farm.place) == [['gmina Miasto', 'gmina-miasto']]
+
     def test_outside_every_border_it_stays_unplaced(self, world):
         at_sea = address_at(19.5, 48.0)
         Denorm.place_addresses_outside_places()

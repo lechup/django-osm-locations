@@ -13,6 +13,13 @@ So the two are compared by name. The same name, or one that differs only in
 how official it is -- "Singen" and "Singen (Hohentwiel)", "Schwarzenbach an
 der Saale" and "Schwarzenbach a.d.Saale", "Kötzting" and "Bad Kötzting" --
 is one place under two names, and both are kept. Any other is two places.
+
+But for the word that says the border is a municipality's, after the
+town's name: "Aarhus Kommune" is the kommune, and Aarhus the town in it --
+a third of the kommune's people live outside the town. Taken for one, the
+town was gone from the data: Denmark's cities were only their kommuner,
+and Malmö and Örebro only "Malmö kommun" and "Örebro kommun", while
+Linköping, whose kommun is "Linköpings kommun", was a place of its own.
 """
 import re
 import unicodedata
@@ -26,6 +33,9 @@ QUALIFIER = re.compile(
     r'|\s+(?:an|am|bei|im|in|ob|vor|auf|unter)\s.*$'
     r'|\s+[abiov]\.\s?(?:d\.)?\s?\S.*$',
     re.IGNORECASE)
+
+# The words after a town's name that make it its municipality's.
+MUNICIPALITY_AFTER = frozenset({'kommune', 'kommun'})
 
 UNDECOMPOSED = str.maketrans({'ß': 'ss', 'ł': 'l', 'ø': 'o', 'đ': 'd', 'æ': 'ae', 'œ': 'oe'})
 
@@ -54,6 +64,8 @@ def same_place(name, other):
     if a == b:
         return True
     short, long = sorted((a, b), key=len)
+    if long.startswith(short + ' ') and long[len(short) + 1:] in MUNICIPALITY_AFTER:
+        return False
     return long.startswith(short + ' ') or long.endswith(' ' + short)
 
 

@@ -257,6 +257,12 @@ class Command(BaseCommand):
         with self.timed('addresses sharing a slug') as run:
             if run:
                 RecalculateDenormalizedFields.qualify_shared_address_slugs()
+        # The town its street took, which a town drawn as a point gives no
+        # house by its border. After the slugs: a house sharing one is told
+        # apart by a place inside its smallest, and a point has none inside.
+        with self.timed('addresses in their street\'s town') as run:
+            if run:
+                RecalculateDenormalizedFields.place_addresses_in_their_streets_town()
 
         # The tsvector columns are not rebuilt here. Search moved to
         # OpenSearch, where an edge n-gram analyser does the prefix matching

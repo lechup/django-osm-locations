@@ -265,6 +265,21 @@ class TestACityThatIsItsRegionsSeat:
         s.refresh_from_db()
         assert s.place == [self.BOROUGH]
 
+    def test_not_the_town_a_place_is_labelled_by(self):
+        """Malmö is Malmö kommun's centre, and the kommune need not name it its admin_centre."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        self.region()
+        self.london()
+        self.place(self.WESTMINSTER, lon=LON + 0.02, border=MultiPolygon(Polygon.from_bbox(
+            (LON - 0.1, LAT - 0.1, LON + 0.1, LAT + 0.1))))
+        s = self.borough_street()
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [self.BOROUGH]
+
     def test_not_a_seat_outside_its_region(self):
         """Powiat krakowski's seat is Kraków, which it surrounds and leaves out."""
         self.region(around=0.01)
@@ -390,3 +405,305 @@ class TestTheSettlementBringsItsPlaces:
 
         h.refresh_from_db()
         assert h.street == [[s.name, s.slug]]
+
+
+AARHUS_KOMMUNE = ['Aarhus Kommune', 'aarhus-kommune']
+
+
+class TestAPostTown:
+    """
+    Denmark's houses name their town as the post does: "Aarhus C", "Viby J",
+    "Nykøbing F". 15% of its addresses gave a name no place has, and their
+    streets took no town.
+    """
+
+    def test_a_postal_district_is_its_town(self):
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
+        house(s, 'Aarhus C', place=[AARHUS_KOMMUNE])
+        town('Aarhus', 'aarhus', 10.20, 56.16, place=[AARHUS_KOMMUNE])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [AARHUS_KOMMUNE, ['Aarhus', 'aarhus']]
+
+    def test_a_word_cut_short_is_the_town_it_begins(self):
+        """Nykøbing F is Nykøbing Falster, not Nykøbing Mors."""
+        kommune = ['Guldborgsund Kommune', 'guldborgsund-kommune']
+        s = street('Jernbanegade', place=[kommune], lon=11.87, lat=54.77)
+        house(s, 'Nykøbing F', place=[kommune])
+        town('Nykøbing Mors', 'nykobing-mors', 11.871, 54.771, place=[kommune])
+        town('Nykøbing Falster', 'nykobing-falster', 11.88, 54.78, place=[kommune])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [kommune, ['Nykøbing Falster', 'nykobing-falster']]
+
+    def test_a_whole_short_word_before_a_word_it_begins(self):
+        """"Esbjerg Ø" is Esbjerg, though a hamlet Esbjerg Østerby is nearer."""
+        kommune = ['Esbjerg Kommune', 'esbjerg-kommune']
+        s = street('Kongensgade', place=[kommune], lon=8.45, lat=55.47)
+        house(s, 'Esbjerg Ø', place=[kommune])
+        town('Esbjerg Østerby', 'esbjerg-osterby', 8.451, 55.471, place=[kommune])
+        town('Esbjerg', 'esbjerg', 8.46, 55.48, place=[kommune])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [kommune, ['Esbjerg', 'esbjerg']]
+
+    def test_of_two_cut_short_the_nearer(self):
+        """"Wola W." is Wola Wysoka a kilometre off, not Wola Wielka first by its letters."""
+        gmina = ['gmina Wola', 'gmina-wola']
+        s = street('Polna', place=[gmina], lon=20.0, lat=51.0)
+        house(s, 'Wola W.', place=[gmina])
+        town('Wola Wielka', 'wola-wielka', 20.0, 51.18, place=[gmina])
+        town('Wola Wysoka', 'wola-wysoka', 20.0, 51.009, place=[gmina])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [gmina, ['Wola Wysoka', 'wola-wysoka']]
+
+    def test_a_cut_short_match_elsewhere_does_not_hide_the_town(self):
+        """An "Aarhus Nord" in another kommune is not where the street is; Aarhus is."""
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
+        house(s, 'Aarhus N', place=[AARHUS_KOMMUNE])
+        town('Aarhus Nord', 'aarhus-nord', 10.30, 56.30, place=[['Favrskov Kommune', 'favrskov-kommune']])
+        town('Aarhus', 'aarhus', 10.20, 56.16, place=[AARHUS_KOMMUNE])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [AARHUS_KOMMUNE, ['Aarhus', 'aarhus']]
+
+    def test_a_long_last_word_is_part_of_the_name(self):
+        """Dąbrowa Górna is no Dąbrowa: only a word of three letters or fewer is dropped."""
+        gmina = ['gmina Stąporków', 'gmina-staporkow']
+        s = street('Leśna', place=[gmina], lon=20.6, lat=51.1)
+        house(s, 'Dąbrowa Górna', place=[gmina])
+        town('Dąbrowa', 'dabrowa', 20.61, 51.11, place=[gmina])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [gmina]
+
+    def test_a_word_a_dot_cuts_short_is_not_dropped(self):
+        """"Brzeg Dln." is Brzeg Dolny, which no prefix finds, and no Brzeg."""
+        gmina = ['gmina Brzeg Dolny', 'gmina-brzeg-dolny']
+        s = street('Leśna', place=[gmina], lon=16.7, lat=51.27)
+        house(s, 'Brzeg Dln.', place=[gmina])
+        town('Brzeg', 'brzeg', 16.71, 51.28, place=[gmina])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [gmina]
+
+    def test_a_name_a_place_has_is_taken_as_it_is(self):
+        kommune = ['Vallensbæk Kommune', 'vallensbaek-kommune']
+        s = street('Strandesplanaden', place=[kommune], lon=12.39, lat=55.62)
+        house(s, 'Vallensbæk Strand', place=[kommune])
+        town('Vallensbæk', 'vallensbaek', 12.385, 55.625, place=[kommune])
+        town('Vallensbæk Strand', 'vallensbaek-strand', 12.40, 55.61, place=[kommune])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [kommune, ['Vallensbæk Strand', 'vallensbaek-strand']]
+
+    def test_a_name_with_no_town_in_it_is_no_town(self):
+        s = street('Strandvejen', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
+        house(s, 'Sønder Stenderup', place=[AARHUS_KOMMUNE])
+        town('Sønder', 'sonder', 10.20, 56.16, place=[['Kolding Kommune', 'kolding-kommune']])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [AARHUS_KOMMUNE]
+
+
+class TestAHouseInItsStreetsTown:
+    """Frederiks Allé took Aarhus, and its houses were in Aarhus Kommune alone."""
+
+    AARHUS = ['Aarhus', 'aarhus']
+
+    def put(self):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_address_in_its_streets_town())
+
+    def on(self, s, said, place=(AARHUS_KOMMUNE,), number='8'):
+        a = house(s, said, number=number, place=place)
+        Address.objects.filter(pk=a.pk).update(street=[[s.name, s.slug]])
+        return a
+
+    def test_a_house_naming_the_town_takes_it(self):
+        town('Aarhus', 'aarhus', LON, LAT, place=[AARHUS_KOMMUNE])
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, self.AARHUS])
+        a = self.on(s, 'Aarhus')
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE, self.AARHUS]
+
+    def test_and_naming_it_as_the_post_does(self):
+        town('Aarhus', 'aarhus', LON, LAT, place=[AARHUS_KOMMUNE])
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, self.AARHUS])
+        a = self.on(s, 'Aarhus C')
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE, self.AARHUS]
+
+    def test_not_a_house_naming_another_village(self):
+        """A road through two villages: the houses of the other stay out of the one it took."""
+        town('Aarhus', 'aarhus', LON, LAT, place=[AARHUS_KOMMUNE])
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, self.AARHUS])
+        a = self.on(s, 'Lystrup')
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE]
+
+    def test_not_a_town_with_a_border(self):
+        """A house outside a town with a border is not in it."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(LON, LAT), place=[AARHUS_KOMMUNE],
+                             border=MultiPolygon(Polygon(((LON, LAT), (LON + 0.01, LAT), (LON + 0.01, LAT + 0.01),
+                                                          (LON, LAT + 0.01), (LON, LAT)))))
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, self.AARHUS])
+        a = self.on(s, 'Aarhus')
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE]
+
+    def test_a_house_in_a_place_inside_another(self):
+        """A house holds its smallest place; the street, every place and the town."""
+        gemeente, village, hamlet = ['G', 'g'], ['W', 'w'], ['H', 'h']
+        town('H', 'h', LON, LAT, place=[gemeente, village])
+        s = street('Dorpsstraat', place=[gemeente, village, hamlet])
+        inside = self.on(s, 'H', place=[village], number='1')
+        outside = self.on(s, 'H', place=[gemeente], number='2')
+
+        self.put()
+
+        inside.refresh_from_db()
+        outside.refresh_from_db()
+        assert inside.place == [village, hamlet]
+        assert outside.place == [gemeente]
+
+    def test_not_the_seat_its_street_took_for_its_borough(self):
+        """London is a point in Westminster: a house in Southwark is not in it, though its street takes it."""
+        westminster, southwark, london = (['City of Westminster', 'westminster'], ['Southwark', 'southwark'],
+                                          ['London', 'london'])
+        town('London', 'london', LON, LAT, place=[westminster])
+        s = street('Barry Road', place=[southwark, london])
+        a = self.on(s, 'London', place=[southwark])
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [southwark]
+
+    def test_not_from_a_street_in_another_place(self):
+        """Nothing a house is in is taken from it."""
+        town('Norrköping', 'norrkoping', LON, LAT, place=[NEIGHBOUR])
+        s = street('Frederiks Allé', place=[NEIGHBOUR, ['Norrköping', 'norrkoping']])
+        a = self.on(s, 'Norrköping', place=[KOMMUN])
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [KOMMUN]
+
+    def test_once(self):
+        town('Aarhus', 'aarhus', LON, LAT, place=[AARHUS_KOMMUNE])
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, self.AARHUS])
+        a = self.on(s, 'Aarhus')
+
+        self.put()
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE, self.AARHUS]
+
+
+
+class TestATownAndItsKommuneShareAPoint:
+    """The kommune's centre is its town's node: of two at one distance, the point."""
+
+    def test_a_hamlet_is_qualified_by_the_town(self):
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        square = MultiPolygon(Polygon(((10.0, 56.0), (10.4, 56.0), (10.4, 56.3), (10.0, 56.3), (10.0, 56.0))))
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.2, 56.15),
+                             border=square, population=367095)
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.2, 56.15), population=290598,
+                             place=[AARHUS_KOMMUNE])
+        hamlet = Place.objects.create(name='Lystrup', slug='lystrup', center=Point(10.24, 56.23),
+                                      place=[AARHUS_KOMMUNE])
+
+        assert Slugs._nearest_qualifier(hamlet, Place) == 'aarhus'
+
+
+    def test_a_placeless_street_keeps_the_kommune(self):
+        """Taken alone, the town would leave the kommune out, as Linköping's streets once did."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+        from django.db import connection
+
+        square = MultiPolygon(Polygon(((10.0, 56.0), (10.4, 56.0), (10.4, 56.3), (10.0, 56.3), (10.0, 56.0))))
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.2, 56.15), population=290598,
+                             place=[AARHUS_KOMMUNE])
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.2, 56.15),
+                             border=square, population=367095)
+        pier = street('Pier 1', place=(), lon=10.21, lat=56.15)
+
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_street_place_field(), [Denorm.NEAREST_PLACE_KM * 1000])
+
+        pier.refresh_from_db()
+        assert pier.place == [AARHUS_KOMMUNE]
+
+    def test_not_a_merged_place_at_the_point_its_place_took(self):
+        """A node merged into a border gives it its point, and is in no index."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+
+        square = MultiPolygon(Polygon(((21.7, 49.6), (21.8, 49.6), (21.8, 49.75), (21.7, 49.75), (21.7, 49.6))))
+        Place.objects.create(name='Krosno', slug='krosno-podkarpackie', center=Point(21.77, 49.69),
+                             population=46000, is_merged=True)
+        Place.objects.create(name='Krosno', slug='krosno', center=Point(21.77, 49.69), border=square,
+                             population=46000)
+        hamlet = Place.objects.create(name='Krosno', slug='krosno-x', center=Point(21.80, 49.70))
+
+        assert Slugs._nearest_qualifier(hamlet, Place) == 'krosno'
+
+
+@pytest.mark.parametrize('sql', [
+    Denorm.get_sql_for_street_place_field(),
+    Denorm.get_sql_for_address_outside_places(),
+    Denorm.SQL_FOR_NEAREST_PLACE_WITHIN,
+])
+def test_the_nearest_is_ordered_by_the_distance_alone_where_the_index_reads_it(sql):
+    """
+    A spatial index orders by `<->` only when it is the whole ORDER BY: a tie
+    broken in the same clause read and sorted every place, once per street or
+    house. The tie is broken outside, over the few the index gave.
+    """
+    import re
+
+    for clause in re.findall(r'ORDER BY ([^\n]*)', sql):
+        if '<->' in clause:
+            keys = clause
+            while re.search(r'\([^()]*\)', keys):
+                keys = re.sub(r'\([^()]*\)', '', keys)
+            assert ',' not in keys, clause

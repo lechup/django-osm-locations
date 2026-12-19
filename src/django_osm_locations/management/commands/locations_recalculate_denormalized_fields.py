@@ -626,7 +626,9 @@ class Command(BaseCommand):
                 LEFT JOIN LATERAL (
                     SELECT near.name, near.slug, near.countrysubarea
                     FROM (
-                        SELECT pl.name, pl.slug, pl.countrysubarea, pl.country, pl.center
+                        SELECT pl.name, pl.slug, pl.countrysubarea, pl.country, pl.center,
+                               pl.center <-> a2.center AS distance,
+                               pl.id, pl.border IS NOT NULL AS bordered
                         FROM "locations_place" pl
                         WHERE pl.center IS NOT NULL AND NOT pl.is_merged
                         ORDER BY pl.center <-> a2.center
@@ -634,7 +636,9 @@ class Command(BaseCommand):
                     ) near
                     WHERE {place_country} = c.slug
                       AND ST_DWithin(near.center::geography, a2.center::geography, %s)
-                    ORDER BY near.center <-> a2.center
+                    -- a town and its kommune can share a point: the kommune,
+                    -- which holds the town
+                    ORDER BY near.distance, NOT near.bordered, near.id
                     LIMIT 1
                 ) p ON true
             ) AS x
@@ -642,6 +646,64 @@ class Command(BaseCommand):
         """.format(unplaced='{} IS NULL'.format(assigned('a2')),
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
+
+    #: The town a name the houses give stands for, where no place has the name.
+    #:
+    #: A name no place has, of more than one word, is read as the places whose
+    #: name is the same but for the last word, which the house cut short --
+    #: "Nykøbing F" is Nykøbing Falster, not Nykøbing Mors; "Nowy Dwór Gd." is
+    #: Nowy Dwór Gdański -- and then as the place named without that word,
+    #: if the word is three letters or fewer and no dot cuts it short: a
+    #: postal district or a region, "Aarhus C", "Viby J", "Aalborg Øst",
+    #: "Hurup Thy". A longer word is part of a name, and "Dąbrowa Górna" is
+    #: no Dąbrowa; nor is "Brzeg Dln." Brzeg. A lookup takes a candidate
+    #: where the street is: the place without the word (``bare``) first --
+    #: "Esbjerg Ø" is Esbjerg, not a hamlet Esbjerg Østerby -- and failing
+    #: it the nearest of those cut short. A name a place has is taken as it
+    #: is: Vallensbæk Strand has its own place. Formatted with
+    #: ``address_scope``; it adds no parameter.
+    POST_TOWNS = """
+            -- the names the houses give that no place has, of more than one word
+            unknown AS MATERIALIZED (
+                SELECT n.said,
+                       substring(n.said from '^(.*\\S)\\s+\\S+$') AS town,
+                       substring(n.said from '(\\S+?)\\.?$') AS cut
+                FROM (
+                    SELECT DISTINCT a.settlement_name AS said
+                    FROM "locations_address" a
+                    WHERE a.settlement_name <> ''{address_scope}
+                ) n
+                WHERE n.said ~ '\\S\\s+\\S'
+                  AND NOT EXISTS (SELECT 1 FROM "locations_place" q
+                                  WHERE q.name = n.said AND NOT q.is_merged)
+            ),
+            -- places named the same but for the last word, cut short in the house's
+            cut_short AS MATERIALIZED (
+                SELECT u.said, array_agg(DISTINCT q.name)::varchar[] AS towns
+                FROM unknown u
+                JOIN "locations_place" q
+                  ON substring(q.name from '^(.*\\S)\\s+\\S+$') = u.town
+                 AND starts_with(substring(q.name from '(\\S+)$'), u.cut)
+                WHERE NOT q.is_merged
+                GROUP BY u.said
+            ),
+            said_towns AS MATERIALIZED (
+                SELECT said, coalesce(towns, ARRAY[]::varchar[]) || coalesce(ARRAY[bare], ARRAY[]::varchar[])
+                       AS towns, bare
+                FROM (
+                    SELECT u.said, c.towns,
+                           -- the place without a short last word
+                           -- ("Brzeg Dln." is no Brzeg: a dot cuts a word short)
+                           CASE WHEN char_length(u.cut) <= 3 AND right(u.said, 1) <> '.'
+                                 AND EXISTS (
+                                     SELECT 1 FROM "locations_place" q
+                                     WHERE q.name = u.town AND NOT q.is_merged)
+                                THEN u.town::varchar END AS bare
+                    FROM unknown u
+                    LEFT JOIN cut_short c ON c.said = u.said
+                ) candidates
+                WHERE towns IS NOT NULL OR bare IS NOT NULL
+            )"""
 
     @classmethod
     def get_sql_for_street_settlement_from_addresses(cls):
@@ -702,8 +764,17 @@ class Command(BaseCommand):
         stays in Huddinge. Such a street keeps its own places and the city
         comes after them, since the city's own place is a borough the street
         is not in.
+
+        A house may name its town as the post does, and the post adds to it.
+        Denmark's addresses say "Aarhus C", "Viby J", "Aalborg Øst" or
+        "Nykøbing F": a district, a region, a word of the town's name cut
+        short. 15% of Denmark's 2.6 million addresses gave a name no place
+        has, and their streets took no town -- København's 613,288 people
+        and not one street. Such a name is read as its town: see POST_TOWNS.
+        Its candidates are tried as the name's are, where the street is.
         """
         return """
+            WITH {post_towns}
             UPDATE "locations_street" AS s SET place = x.pair
             FROM (
                 SELECT ranked.street_id,
@@ -717,7 +788,8 @@ class Command(BaseCommand):
                                  ARRAY[ARRAY[p.name, p.slug]]::varchar[]) AS pair
                 FROM (
                     SELECT DISTINCT ON (v.street_id)
-                           v.street_id, v.settlement_name
+                           v.street_id, v.settlement_name,
+                           coalesce(t.towns, ARRAY[v.settlement_name]::varchar[]) AS towns, t.bare
                     FROM (
                         SELECT st.id AS street_id, a.settlement_name, count(*) AS votes
                         FROM "locations_street" st
@@ -730,6 +802,8 @@ class Command(BaseCommand):
                           AND st.lines IS NOT NULL{scope}
                         GROUP BY st.id, a.settlement_name
                     ) v
+                    -- what a name no place has stands for: see POST_TOWNS
+                    LEFT JOIN said_towns t ON t.said = v.settlement_name
                     ORDER BY v.street_id, v.votes DESC, v.settlement_name
                 ) ranked
                 JOIN "locations_street" st2 ON st2.id = ranked.street_id
@@ -771,7 +845,7 @@ class Command(BaseCommand):
                                ELSE ST_DWithin(p.center::geography, st2.center::geography, %s)
                                END AS holds
                     ) here
-                    WHERE p.name = ranked.settlement_name
+                    WHERE p.name = ANY(ranked.towns)
                       AND NOT p.is_merged AND p.center IS NOT NULL
                       AND (here.holds
                            -- or, for a street in a place, a city that is a
@@ -793,15 +867,25 @@ class Command(BaseCommand):
                                AND NOT EXISTS (
                                    SELECT 1 FROM "locations_place" q
                                    WHERE q.seat_osm_node_id = p.node_osm_id
-                                     AND NOT q.is_merged)))
-                    -- one where the street is before the seat of its region
-                    ORDER BY NOT here.holds,
+                                     AND NOT q.is_merged)
+                               -- nor a place's own town, its centre: Malmö
+                               -- labels Malmö kommun, which need not name
+                               -- it its admin_centre
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM "locations_place" q
+                                   WHERE q.center && p.center AND ST_Equals(q.center, p.center)
+                                     AND q.border IS NOT NULL AND NOT q.is_merged)))
+                    -- one where the street is before the seat of its region,
+                    -- and a post town's place without its short last word
+                    -- before those whose last word only begins with it
+                    ORDER BY NOT here.holds, p.name IS DISTINCT FROM ranked.bare,
                              ST_Distance(p.center::geography, st2.center::geography), p.id
                     LIMIT 1
                 ) p
             ) AS x
             WHERE s.id = x.street_id;
-        """.format(box=cls.MATCH_BOX_DEGREES, scope=RecalcScope.sql('street', 'st'))
+        """.format(box=cls.MATCH_BOX_DEGREES, scope=RecalcScope.sql('street', 'st'),
+                   post_towns=cls.POST_TOWNS.format(address_scope=RecalcScope.sql('address', 'a')))
 
     #: A street with no place yet, in any of the shapes the array can take.
     PLACELESS = """(s.place IS NULL
@@ -887,7 +971,7 @@ class Command(BaseCommand):
                     OFFSET 0
                 ) s2
                 CROSS JOIN LATERAL (
-                    SELECT name, slug, center
+                    SELECT center
                     FROM "locations_place" pl
                     WHERE center IS NOT NULL AND NOT is_merged
                       -- The nearest place in the street's own country, where
@@ -897,6 +981,21 @@ class Command(BaseCommand):
                       AND (array_length(s2.country, 1) IS NULL
                            OR pl.country[1][2] = s2.country[1][2])
                     ORDER BY center <-> s2.center
+                    LIMIT 1
+                ) nearest
+                -- A town and its kommune can share a point: the kommune,
+                -- which holds the town, then the first imported -- taken
+                -- alone, the town would leave the kommune out. Of those at
+                -- that very point, as the spatial index orders by the
+                -- distance alone.
+                CROSS JOIN LATERAL (
+                    SELECT name, slug, center
+                    FROM "locations_place" pl
+                    WHERE center && nearest.center AND ST_Equals(center, nearest.center)
+                      AND NOT is_merged
+                      AND (array_length(s2.country, 1) IS NULL
+                           OR pl.country[1][2] = s2.country[1][2])
+                    ORDER BY border IS NULL, id
                     LIMIT 1
                 ) p
                 WHERE ST_DWithin(p.center::geography, s2.center::geography, %s)
@@ -964,7 +1063,16 @@ class Command(BaseCommand):
             SELECT {scope_a}, a.slug, a.id, NOT {unlinked} AS linked,
                    a.street_name, a.settlement_name,
                    a.placesubarea[array_length(a.placesubarea, 1)][1],
-                   a.place[array_length(a.place, 1)][2],
+                   -- the smallest of its places with a border, or failing
+                   -- one its last: the town its street took is a point,
+                   -- with no place inside it
+                   coalesce((SELECT a.place[i][2] FROM generate_subscripts(a.place, 1) i
+                             WHERE EXISTS (SELECT 1 FROM "locations_place" b
+                                           WHERE b.slug = a.place[i][2] AND NOT b.is_merged
+                                             AND b.border IS NOT NULL
+                                             AND {scope_b} IS NOT DISTINCT FROM {scope_a})
+                             ORDER BY i DESC LIMIT 1),
+                            a.place[array_length(a.place, 1)][2]),
                    coalesce(a.way_osm_id, a.node_osm_id, a.relation_osm_id, a.id),
                    ST_X(a.center), ST_Y(a.center)
             FROM "locations_address" a
@@ -978,6 +1086,7 @@ class Command(BaseCommand):
             WHERE NOT a.is_merged
             ORDER BY 1, a.slug, a.id
         """.format(scope_a=cls.ADDRESS_SCOPE.format(a='a'),
+                   scope_b=cls.ADDRESS_SCOPE.format(a='b'),
                    scope_a2=cls.ADDRESS_SCOPE.format(a='a2'),
                    unlinked=cls.UNLINKED.replace('a2.', 'a.'),
                    restrict=RecalcScope.sql('address', 'a2'))
@@ -1423,6 +1532,63 @@ class Command(BaseCommand):
             linked = cursor.rowcount
             cursor.execute('DROP INDEX "locations_street_name_place_tmp"')
             print("  {} linked".format(linked))
+
+    @classmethod
+    def get_sql_for_address_in_its_streets_town(cls):
+        """
+        Put a house in the town its street took, where the house names it.
+
+        A house is placed by the borders it is inside, and a town that is a
+        point has none: Aarhus is a point in Aarhus Kommune, Linköping one in
+        Linköpings kommun. Its streets take it by what their houses name
+        (get_sql_for_street_settlement_from_addresses), and the houses were
+        left in the kommune alone -- "Frederiks Allé 106" was in Aarhus
+        Kommune and not in Aarhus, under a street that was.
+
+        A house takes the street's town if the town is a point, if it is in
+        the house's own smallest place -- the street's array has that next to
+        last, as the vote writes it, and the town's own array has it -- and
+        if the house names it, as it is or as a post town (POST_TOWNS). A
+        house on a road between two villages stays out of the one it does
+        not name, one outside a town with a border stays out of it, and one
+        in a borough stays out of the city its street took as its region's
+        seat: London is a point in Westminster, not in Southwark. The town
+        comes last, and nothing a house is in is taken from it.
+        """
+        scope = cls.ADDRESS_SCOPE
+        last = 'array_length(s.place, 1)'
+        return """
+            WITH {post_towns}
+            UPDATE "locations_address" AS a
+            SET place = array_cat(a.place, s.place[{last}:{last}])
+            FROM "locations_street" s, "locations_place" t
+            WHERE s.slug = a.street[1][2] AND NOT s.is_merged
+              AND {street_country} IS NOT DISTINCT FROM {address_country}
+              AND NOT a.is_merged AND a.settlement_name <> ''
+              AND array_length(a.place, 1) >= 1 AND {last} >= 2
+              -- the town is in the house's smallest place
+              AND s.place[{last} - 1][2] = a.place[array_length(a.place, 1)][2]
+              -- and is a point, which no border put the house in
+              AND t.slug = s.place[{last}][2] AND NOT t.is_merged AND t.border IS NULL
+              AND {town_country} IS NOT DISTINCT FROM {address_country}
+              -- inside that place: not the seat of a region the street took
+              -- by its borough's (London; a Swedish län's seat elsewhere)
+              AND a.place[array_length(a.place, 1)][2] = ANY(ARRAY(SELECT unnest(t.place[:][2:2])))
+              -- and the house names it
+              AND (a.settlement_name = t.name
+                   OR EXISTS (SELECT 1 FROM said_towns w
+                              WHERE w.said = a.settlement_name AND t.name = ANY(w.towns))){scope}
+        """.format(post_towns=cls.POST_TOWNS.format(address_scope=RecalcScope.sql('address', 'a')),
+                   last=last, street_country=scope.format(a='s'), town_country=scope.format(a='t'),
+                   address_country=scope.format(a='a'), scope=RecalcScope.sql('address', 'a'))
+
+    @classmethod
+    @transaction.atomic
+    def place_addresses_in_their_streets_town(cls):
+        print("Address - putting houses in the town their street is in...")
+        with connection.cursor() as cursor:
+            cursor.execute(cls.get_sql_for_address_in_its_streets_town())
+            print("  {} put in it".format(cursor.rowcount))
 
     #: What an address's slug will be, as get_sql_for_address_slugs makes it:
     #: one number on one street, or in one place when there is no street.
