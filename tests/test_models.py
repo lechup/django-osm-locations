@@ -45,8 +45,10 @@ def test_population_coerces_osm_junk():
 @pytest.mark.parametrize('raw,population', [
     ('253 314', 253314), ('253\u00a0314', 253314), ('253\u202f314', 253314), ('1,234,567', 1234567),
     ('12.345', 12345), ("8'500", 8500),
-    # a decimal, or groups not of three, is not one
-    ('1.5', 0), ('12 34', 0),
+    # a decimal, or groups not of three, is not one; nor separators mixed
+    ('1.5', 0), ('12 34', 0), ('1,234.567', 0), ('1.000.000,000', 0),
+    # nor more than the column holds: a typo past it stopped an import
+    ('2.500.000.000', 0), ('99999999999', 0), ('-5', 0),
 ])
 def test_population_written_in_groups(raw, population):
     """Vantaa's point has "253 314": the city of 250,000 had none."""

@@ -12,8 +12,12 @@ from .managers import MergableManager
 
 
 #: A number written in groups of three, as "253 314", "1,234,567" or
-#: "12.345": spaces, no-break spaces, commas, dots or apostrophes between.
-DIGIT_GROUPS = re.compile(r"\d{1,3}(?:[ \u00a0\u202f,.']\d{3})+")
+#: "12.345": spaces, no-break spaces, commas, dots or apostrophes between,
+#: the same throughout -- "1,234.567" is a decimal.
+DIGIT_GROUPS = re.compile(r"\d{1,3}([ \u00a0\u202f,.'])\d{3}(?:\1\d{3})*")
+
+#: The most the population column holds: a typo past it stopped an import.
+POPULATION_MOST = 2 ** 31 - 1
 
 class LocationBase(gis_models.Model):
     """
@@ -280,6 +284,8 @@ class LocationBorderBase(LocationBase):
         try:
             self.population = int(self.population)
         except (ValueError, TypeError):
+            self.population = 0
+        if not 0 <= self.population <= POPULATION_MOST:
             self.population = 0
 
     class Meta:
