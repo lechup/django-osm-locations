@@ -5,10 +5,14 @@ Text scores alone put the three districts named Warszawa above the city of 1.8
 million, and tied Kraków with the village of Krakuszowice, because nothing in a
 text match knows what kind of thing it matched or how big it is.
 """
+import math
+
 import pytest
 
 from django_osm_locations.api.queries import (
     DEFAULT_TYPE_BOOSTS,
+    SIZELESS_PEOPLE,
+    SIZELESS_TYPES,
     EXACT_NAME_WEIGHT,
     EXACT_RUNS_MOST,
     DIVISION_NAMED_WEIGHT,
@@ -16,6 +20,7 @@ from django_osm_locations.api.queries import (
     build_body,
     division_named_functions,
     exact_name_functions,
+    small_size,
     type_boosts,
 )
 
@@ -72,8 +77,9 @@ class TestScoringShape:
         assert scored['query'] == {'match_all': {}}
 
     def test_one_weight_per_type(self, scored):
-        weighted = [f for f in scored['functions'] if 'weight' in f]
+        weighted = [f for f in scored['functions'] if 'type' in f['filter'].get('term', {})]
         assert len(weighted) == len(DEFAULT_TYPE_BOOSTS)
+        assert all('weight' in f for f in weighted)
 
     def test_size_breaks_ties_between_equal_text_matches(self, scored):
         """"krak" matches Kraków and Krakuszowice identically."""
@@ -88,13 +94,13 @@ class TestScoringShape:
         """Size should nudge the order, not dictate it."""
         for f in scored['functions']:
             if 'field_value_factor' in f:
-                assert f['field_value_factor']['modifier'].startswith('log')
+                assert f['field_value_factor']['modifier'].startswith(('log', 'ln'))
 
     def test_missing_size_does_not_zero_the_score(self, scored):
-        """log2p(0) is non-zero; log1p(0) would annihilate streets."""
+        """log2p(0) and ln2p(0) are non-zero; log1p(0) would annihilate streets."""
         for f in scored['functions']:
             if 'field_value_factor' in f:
-                assert f['field_value_factor']['modifier'] == 'log2p'
+                assert f['field_value_factor']['modifier'] in ('log2p', 'ln2p')
 
 
 class TestAWholeNameAmongTheWordsTyped:
@@ -158,6 +164,11 @@ class TestWhenScoringApplies:
         assert 'function_score' not in body['query']
 
 
+def by_modifier(functions, field, modifier):
+    return [f for f in functions
+            if f['field_value_factor']['field'] == field and f['field_value_factor']['modifier'] == modifier]
+
+
 class TestSizeFallback:
     """
     Population where there is one, area otherwise -- never both.
@@ -186,23 +197,52 @@ class TestSizeFallback:
 
     def test_the_filters_are_complementary(self, size_functions):
         """Anything else and the two compound, which is the old bug."""
-        by_field = {f['field_value_factor']['field']: f['filter'] for f in size_functions}
         has_population = {'range': {'population': {'gt': 0}}}
         in_a_place = {'range': {'place_population': {'gt': 0}}}
         district = {'bool': {'filter': [{'term': {'type': 'place-subareas'}}, in_a_place]}}
         by_its_people = {'bool': {'filter': [has_population], 'must_not': [district]}}
-        assert by_field['population'] == by_its_people
-        assert by_field['place_population'] == {'bool': {'filter': [in_a_place], 'must_not': [by_its_people]}}
-        assert by_field['area'] == {'bool': {'must_not': [has_population, in_a_place]}}
+        kinds = {'population': by_its_people,
+                 'place_population': {'bool': {'filter': [in_a_place], 'must_not': [by_its_people]}},
+                 'area': {'bool': {'must_not': [has_population, in_a_place]}}}
+        for field, kind in kinds.items():
+            small = {'bool': {'filter': [kind, {'terms': {'type': SIZELESS_TYPES}}],
+                              'must_not': [{'range': {field: {'gte': SIZELESS_PEOPLE}}}]}}
+            (big_function,) = by_modifier(size_functions, field, 'log2p')
+            (small_function,) = by_modifier(size_functions, field, 'ln2p')
+            assert big_function['filter'] == {'bool': {'filter': [kind], 'must_not': [small]}}
+            assert small_function['filter'] == small
 
     def test_a_district_is_as_big_as_its_place(self, size_functions):
         """
         Sized by its own 12,000 people, Düsseldorf's Holthausen came after
         Mülheim's, a point with none, sized by the 167,000 of its city.
         """
-        by_field = {f['field_value_factor']['field']: f['filter'] for f in size_functions}
-        district = by_field['population']['bool']['must_not'][0]
+        (function,) = by_modifier(size_functions, 'population', 'log2p')
+        district = function['filter']['bool']['filter'][0]['bool']['must_not'][0]
         assert district['bool']['filter'][0] == {'term': {'type': 'place-subareas'}}
+
+    def test_a_place_counts_some_people_at_least(self):
+        """
+        Sized by nothing a point weighed 0.3, under every street named for it;
+        and a known 15 is worth no less than nothing known.
+        """
+        floor = math.log10(2 + SIZELESS_PEOPLE)
+        assert 1 < floor < 2
+        assert 0.97 * floor < small_size(0) < small_size(15) < small_size(SIZELESS_PEOPLE)
+        assert small_size(SIZELESS_PEOPLE) == pytest.approx(floor)
+        assert small_size(0) > math.log10(2 + 15)
+
+    def test_under_it_the_size_still_orders(self, size_functions):
+        """A village of 25 km2 before a point of its name, as before the floor; and the function is that."""
+        (function,) = by_modifier(size_functions, 'area', 'ln2p')
+        factor = function['field_value_factor']['factor']
+        for size in (0, 7, 25):
+            assert function['weight'] * math.log(2 + factor * size) == pytest.approx(small_size(size))
+
+    def test_a_country_too(self):
+        """Vatican City, 0.49 km2 and no population in OSM, weighed 8 x 0.40 against a point's 4 x 1.5."""
+        assert 'countries' in SIZELESS_TYPES
+        assert DEFAULT_TYPE_BOOSTS['countries'] * small_size(0.49) > DEFAULT_TYPE_BOOSTS['places'] * small_size(0)
 
     def test_a_street_and_a_district_rank_by_the_place_they_are_in(self, size_functions):
         """
@@ -210,8 +250,8 @@ class TestSizeFallback:
         Marszałkowska scored alike and Warszawa's came 13th, and Nowa Huta in
         Kraków after eight villages of the name.
         """
-        by_field = {f['field_value_factor']['field']: f for f in size_functions}
-        assert by_field['place_population']['field_value_factor']['modifier'] == 'log2p'
+        (function,) = by_modifier(size_functions, 'place_population', 'log2p')
+        assert function['field_value_factor']['factor'] == 1.0
 
     def test_sizes_still_multiply_with_the_type_boost(self):
         assert apply_scoring({'match_all': {}})['function_score']['score_mode'] == 'multiply'

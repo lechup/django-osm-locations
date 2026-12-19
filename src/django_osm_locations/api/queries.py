@@ -4,6 +4,7 @@ Translating request parameters into OpenSearch queries.
 Kept apart from the views so the query shape can be tested without a server.
 """
 import itertools
+import math
 import re
 from collections import Counter, namedtuple
 
@@ -1055,6 +1056,49 @@ EXACT_NAME_WEIGHT = 3.0
 DIVISION_NAMED_WEIGHT = 0.5
 
 
+# How many people a place or a district counts as at least: by its people,
+# else its place's, else its area in km2. Nothing else sized a place with no
+# population in OSM and no border: a point weighed log10(2) = 0.3 against a
+# street's 3 to 6 from its town, so Malbun and Schaanwald, villages with no
+# population in OSM, came under their own streets, and Dublin's Ballsbridge
+# and Rathmines under streets named for them.
+#
+# Measured on 8 small packs, pl and de (7,900 checks, 2026-12-19): failures
+# 65 -> 58 at 30, 100 and 300 alike. On random samples of 120 at 300 a
+# district asked by its name alone lost to a hamlet of the name, pl 11 of the
+# districts of towns under 91,000, dk 24; at 30 pl 1, dk 0. At any floor a
+# division with no population typed whole loses to a place of its name where
+# that place's name is a run of the words: "County Louth" is the village
+# Louth, 6 of ie's 120 sampled divisions (halved by DIVISION_NAMED_WEIGHT,
+# while the village takes EXACT_NAME_WEIGHT), and so do 3 of pl's 120 gminas
+# with people: "gmina Lubartów" is a hamlet Lubartów in lubuskie. The user
+# chose 30.
+SIZELESS_PEOPLE = 30
+# A country too: Monaco's has no population in OSM and 2 km2, and Vatican
+# City's 0.49 km2 weighed 8 x 0.40 against a place's 4 x 1.5 at the floor.
+SIZELESS_TYPES = ['countries', 'places', 'place-subareas']
+# How much a size under the floor still counts: ln(2 + slope x size), scaled
+# to log10(2 + SIZELESS_PEOPLE) at the floor, so it rises from 0.98 of the
+# floor at nothing to the floor itself, where log10(2 + size) goes on. Equal
+# at the floor, two namesakes were ordered by the text alone, or by the
+# order of the index: a village of 25 km2 and a point.
+SIZELESS_SLOPE = 0.001
+
+
+def small_size_function(field):
+    """The size of a hit under SIZELESS_PEOPLE by ``field``: see SIZELESS_SLOPE."""
+    return {
+        'field_value_factor': {'field': field, 'modifier': 'ln2p', 'factor': SIZELESS_SLOPE, 'missing': 0},
+        'weight': math.log10(2 + SIZELESS_PEOPLE) / math.log(2 + SIZELESS_SLOPE * SIZELESS_PEOPLE),
+    }
+
+
+def small_size(size):
+    """What small_size_function makes of ``size``: for api_check.weighed and the tests."""
+    return (math.log10(2 + SIZELESS_PEOPLE) * math.log(2 + SIZELESS_SLOPE * size)
+            / math.log(2 + SIZELESS_SLOPE * SIZELESS_PEOPLE))
+
+
 # What an address is worth when it has the postcode typed. A help and not a
 # requirement: 9.8% of Poland's addresses carry none, and one typed wrong
 # should not lose the house. With the house number it
@@ -1256,33 +1300,25 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
     a_district_in_a_place = {'bool': {'filter': [{'term': {'type': 'place-subareas'}}, has_place_population]}}
     by_its_people = {'bool': {'filter': [has_population], 'must_not': [a_district_in_a_place]}}
     in_a_place_with_one = {'bool': {'filter': [has_place_population], 'must_not': [by_its_people]}}
-    functions.append({
-        'filter': by_its_people,
-        'field_value_factor': {
-            'field': 'population',
-            'modifier': 'log2p',
-            'factor': 1.0,
-            'missing': 0,
-        }
-    })
-    functions.append({
-        'filter': in_a_place_with_one,
-        'field_value_factor': {
-            'field': 'place_population',
-            'modifier': 'log2p',
-            'factor': 1.0,
-            'missing': 0,
-        }
-    })
-    functions.append({
-        'filter': {'bool': {'must_not': [has_population, has_place_population]}},
-        'field_value_factor': {
-            'field': 'area',
-            'modifier': 'log2p',
-            'factor': 1.0,
-            'missing': 0,
-        }
-    })
+    by_its_area = {'bool': {'must_not': [has_population, has_place_population]}}
+    # A place, a district or a country counts as SIZELESS_PEOPLE people at
+    # least, by whichever of the three sizes it has: a known 15 is not worth
+    # less than nothing known. Under that the size still orders, within a
+    # few hundredths: see small_size_function.
+    for kind, field in ((by_its_people, 'population'), (in_a_place_with_one, 'place_population'),
+                        (by_its_area, 'area')):
+        small = {'bool': {'filter': [kind, {'terms': {'type': SIZELESS_TYPES}}],
+                          'must_not': [{'range': {field: {'gte': SIZELESS_PEOPLE}}}]}}
+        functions.append({
+            'filter': {'bool': {'filter': [kind], 'must_not': [small]}},
+            'field_value_factor': {
+                'field': field,
+                'modifier': 'log2p',
+                'factor': 1.0,
+                'missing': 0,
+            }
+        })
+        functions.append(dict(small_size_function(field), filter=small))
     functions.extend(exact_name_functions(q, languages))
     functions.extend(division_named_functions(q))
     functions.extend(house_number_functions(q))
