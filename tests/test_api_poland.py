@@ -299,6 +299,16 @@ class TestCities:
         hit = first(client, 'Kokotek')
         assert (hit['type'], hit['slug']) == ('places', 'kokotek')
 
+    @pytest.mark.xfail(strict=True, reason=(
+        'the 300 people a village counts as outweigh the street\'s town typed whole, where the '
+        'town begins a word of the village\'s ancestry: "Warszawa, Wola" in pl, 1 of 442 street '
+        'checks; the user chose 300 knowing it (2026-12-19)'))
+    @pytest.mark.parametrize('q', ['Kokotek Lubliniec', 'Kokotek, Lubliniec'])
+    def test_but_the_street_where_its_town_is_typed(self, client, q):
+        """Lubliniec is the start of the village's powiat lubliniecki, and whole only in the street's."""
+        hit = first(client, q)
+        assert (hit['type'], hit['slug']) == ('streets', 'kokotek-lubliniec')
+
     @pytest.mark.parametrize('q', ['Cracow', 'Krakau'])
     def test_by_another_languages_name(self, client, q):
         assert first(client, q, type='places')['name'] == 'Kraków'

@@ -38,6 +38,9 @@ CITIES, PER_CITY = 10, 5
 #: would otherwise change what the questions expect with them.
 NAMED_WEIGHTS = {'countries': 8.0, 'country-subareas': 5.0, 'places': 4.0, 'place-subareas': 2.0}
 DIVISION_NAMED = 0.5
+#: The people a place or a district counts as at least (the user's choice of
+#: 2026-12-19; api.queries.SIZELESS_PEOPLE).
+LEAST_PEOPLE = {'places': 300, 'place-subareas': 300}
 
 
 def weighed(location, typed=None):
@@ -45,8 +48,8 @@ def weighed(location, typed=None):
     What the API makes of ``location`` for ``typed``, before the text: its
     type's weight, a division's halved where ``typed`` is its whole name or
     a translation of it (api.queries.division_named_functions), times log2p
-    of its size -- its people, else its place's, else its area
-    (api.queries.apply_scoring).
+    of its size -- its people, else its place's, else its area, and for a
+    place or a district at least LEAST_PEOPLE (api.queries.apply_scoring).
     """
     kind = location.get('type')
     weight = NAMED_WEIGHTS.get(kind, 1.0)
@@ -58,7 +61,7 @@ def weighed(location, typed=None):
     if kind == 'place-subareas' and location.get('place_population'):
         people = 0
     size = people or location.get('place_population') or location.get('area') or 0
-    return weight * math.log10(2 + size)
+    return weight * math.log10(2 + max(size, LEAST_PEOPLE.get(kind, 0)))
 
 
 def plain(text):

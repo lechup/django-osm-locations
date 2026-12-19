@@ -1056,16 +1056,18 @@ EXACT_NAME_WEIGHT = 3.0
 DIVISION_NAMED_WEIGHT = 0.5
 
 
-# How many people a place or a district counts as when nothing tells its
-# size: no people of its own, none of a place it is in, and no area or less
-# than that many km2. Sized by its area alone a point weighed log10(2) = 0.3
+# How many people a place or a district counts as at least: by its people,
+# else its place's, else its area in km2. Nothing else sized a place with no
+# population in OSM and no border. Sized by its area alone a point weighed log10(2) = 0.3
 # against a street's 3 to 6 from its town, so Malbun and Schaanwald, villages
 # with no population in OSM, came under their own streets, and Dublin's
 # Ballsbridge and Rathmines under streets named for them. Measured on 8 small
 # packs, pl and de (7,900 checks, 2026-12-19): failures 65 -> 59 at 300, 58 at
-# 1000, which broke "Monksfield Galway" and typing "Mont" in San Marino; at 300
+# 1000, which broke "Monksfield Galway" and typing "Mont" in San Marino. At 300
 # a hamlet Warszawa in gmina Wolbrom comes before Warsaw's Wola for "Warszawa,
-# Wola". Sizing such a place by its municipality's people instead raised the
+# Wola", and so does a village before a street of its name in a town typed
+# with it, where the town begins a word of the village's ancestry (Lubliniec,
+# powiat lubliniecki): 1 of pl's 442 street checks, none elsewhere. Sizing such a place by its municipality's people instead raised the
 # hamlets of big ones -- Köln's Weiden, Łódź's Widzew -- to 70.
 SIZELESS_PEOPLE = 300
 SIZELESS_TYPES = ['places', 'place-subareas']
@@ -1272,42 +1274,31 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
     a_district_in_a_place = {'bool': {'filter': [{'term': {'type': 'place-subareas'}}, has_place_population]}}
     by_its_people = {'bool': {'filter': [has_population], 'must_not': [a_district_in_a_place]}}
     in_a_place_with_one = {'bool': {'filter': [has_place_population], 'must_not': [by_its_people]}}
-    functions.append({
-        'filter': by_its_people,
-        'field_value_factor': {
-            'field': 'population',
-            'modifier': 'log2p',
-            'factor': 1.0,
-            'missing': 0,
-        }
-    })
-    functions.append({
-        'filter': in_a_place_with_one,
-        'field_value_factor': {
-            'field': 'place_population',
-            'modifier': 'log2p',
-            'factor': 1.0,
-            'missing': 0,
-        }
-    })
-    unsized = [has_population, has_place_population]
-    # A place or district that has no people of its own nor of its place's
-    # is sized as SIZELESS_PEOPLE people at least, its area (km2) above that.
+    by_its_area = {'bool': {'must_not': [has_population, has_place_population]}}
+    # A place or a district counts as SIZELESS_PEOPLE people at least, by
+    # whichever of the three sizes it has: a known 150 is not worth less
+    # than nothing known. Each size function leaves out what this one takes,
+    # so one size applies to any hit, as before.
+    at_least = {'gte': SIZELESS_PEOPLE}
     floored = {'bool': {
-        'filter': [{'terms': {'type': SIZELESS_TYPES}},
-                   {'bool': {'should': [{'range': {'area': {'lt': SIZELESS_PEOPLE}}},
-                                        {'bool': {'must_not': [{'exists': {'field': 'area'}}]}}]}}],
-        'must_not': list(unsized)}}
+        'filter': [{'terms': {'type': SIZELESS_TYPES}}],
+        'must_not': [
+            {'bool': {'filter': [by_its_people, {'range': {'population': at_least}}]}},
+            {'bool': {'filter': [in_a_place_with_one, {'range': {'place_population': at_least}}]}},
+            {'bool': {'filter': [by_its_area, {'range': {'area': at_least}}]}},
+        ]}}
+    for kind, field in ((by_its_people, 'population'), (in_a_place_with_one, 'place_population'),
+                        (by_its_area, 'area')):
+        functions.append({
+            'filter': {'bool': {'filter': [kind], 'must_not': [floored]}},
+            'field_value_factor': {
+                'field': field,
+                'modifier': 'log2p',
+                'factor': 1.0,
+                'missing': 0,
+            }
+        })
     functions.append({'filter': floored, 'weight': math.log10(2 + SIZELESS_PEOPLE)})
-    functions.append({
-        'filter': {'bool': {'must_not': unsized + [floored]}},
-        'field_value_factor': {
-            'field': 'area',
-            'modifier': 'log2p',
-            'factor': 1.0,
-            'missing': 0,
-        }
-    })
     functions.extend(exact_name_functions(q, languages))
     functions.extend(division_named_functions(q))
     functions.extend(house_number_functions(q))

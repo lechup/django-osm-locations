@@ -152,6 +152,16 @@ class TestWhatANameMeans:
                                    'population': 771304},
                          {'slug': 'hamlet', 'type': 'places', 'population': 40}) == 'tirol'
 
+    def test_a_hamlet_with_nothing_known_as_some_people(self):
+        """Sized by nothing it weighed 0.3, and a gmina of 120 km2 named alike came first."""
+        assert self.most('Wola', {'slug': 'gmina', 'type': 'country-subareas', 'name': 'Wola', 'area': 120.0},
+                         {'slug': 'hamlet', 'type': 'places', 'name': 'Wola'}) == 'hamlet'
+
+    def test_and_a_known_few_as_many(self):
+        assert weighed({'type': 'places', 'population': 150}) == weighed({'type': 'places'})
+        assert weighed({'type': 'places', 'population': 400}) > weighed({'type': 'places'})
+        assert weighed({'type': 'streets'}) < 1
+
     def test_the_town_before_a_country_of_two_square_kilometres(self):
         assert self.most('Monaco', {'slug': 'mc', 'type': 'countries', 'area': 2.0},
                          {'slug': 'monaco', 'type': 'places', 'population': 38350}) == 'monaco'

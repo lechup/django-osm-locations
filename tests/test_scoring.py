@@ -162,6 +162,12 @@ class TestWhenScoringApplies:
         assert 'function_score' not in body['query']
 
 
+def floor_function():
+    (function,) = [f for f in apply_scoring({'match_all': {}})['function_score']['functions']
+                   if f.get('weight') == math.log10(2 + SIZELESS_PEOPLE)]
+    return function
+
+
 class TestSizeFallback:
     """
     Population where there is one, area otherwise -- never both.
@@ -195,22 +201,12 @@ class TestSizeFallback:
         in_a_place = {'range': {'place_population': {'gt': 0}}}
         district = {'bool': {'filter': [{'term': {'type': 'place-subareas'}}, in_a_place]}}
         by_its_people = {'bool': {'filter': [has_population], 'must_not': [district]}}
-        assert by_field['population'] == by_its_people
-        assert by_field['place_population'] == {'bool': {'filter': [in_a_place], 'must_not': [by_its_people]}}
-        floored = [f['filter'] for f in apply_scoring({'match_all': {}})['function_score']['functions']
-                   if f.get('weight') == math.log10(2 + SIZELESS_PEOPLE)]
-        assert by_field['area'] == {'bool': {'must_not': [has_population, in_a_place] + floored}}
-
-    def test_a_place_with_no_size_counts_some_people(self):
-        """Sized by nothing a point weighed 0.3, under every street named for it."""
-        (function,) = [f for f in apply_scoring({'match_all': {}})['function_score']['functions']
-                       if f.get('weight') == math.log10(2 + SIZELESS_PEOPLE)]
-        floored = function['filter']['bool']
-        assert floored['filter'][0] == {'terms': {'type': ['places', 'place-subareas']}}
-        assert {'range': {'area': {'lt': SIZELESS_PEOPLE}}} in floored['filter'][1]['bool']['should']
-        assert floored['must_not'] == [{'range': {'population': {'gt': 0}}},
-                                       {'range': {'place_population': {'gt': 0}}}]
-        assert 1 < math.log10(2 + SIZELESS_PEOPLE) < 3
+        floored = floor_function()['filter']
+        assert by_field['population'] == {'bool': {'filter': [by_its_people], 'must_not': [floored]}}
+        assert by_field['place_population'] == {'bool': {
+            'filter': [{'bool': {'filter': [in_a_place], 'must_not': [by_its_people]}}], 'must_not': [floored]}}
+        assert by_field['area'] == {'bool': {
+            'filter': [{'bool': {'must_not': [has_population, in_a_place]}}], 'must_not': [floored]}}
 
     def test_a_district_is_as_big_as_its_place(self, size_functions):
         """
@@ -218,8 +214,23 @@ class TestSizeFallback:
         Mülheim's, a point with none, sized by the 167,000 of its city.
         """
         by_field = {f['field_value_factor']['field']: f['filter'] for f in size_functions}
-        district = by_field['population']['bool']['must_not'][0]
+        district = by_field['population']['bool']['filter'][0]['bool']['must_not'][0]
         assert district['bool']['filter'][0] == {'term': {'type': 'place-subareas'}}
+
+    def test_a_place_counts_some_people_at_least(self):
+        """
+        Sized by nothing a point weighed 0.3, under every street named for it;
+        and a known 150 is worth no less than nothing known.
+        """
+        function = floor_function()
+        assert function['weight'] == math.log10(2 + SIZELESS_PEOPLE)
+        floored = function['filter']['bool']
+        assert floored['filter'] == [{'terms': {'type': ['places', 'place-subareas']}}]
+        bigger = [clause['bool']['filter'][1]['range'] for clause in floored['must_not']]
+        assert bigger == [{'population': {'gte': SIZELESS_PEOPLE}},
+                          {'place_population': {'gte': SIZELESS_PEOPLE}},
+                          {'area': {'gte': SIZELESS_PEOPLE}}]
+        assert 1 < math.log10(2 + SIZELESS_PEOPLE) < 3
 
     def test_a_street_and_a_district_rank_by_the_place_they_are_in(self, size_functions):
         """
