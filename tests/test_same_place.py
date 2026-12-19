@@ -32,6 +32,10 @@ def test_one_place_under_two_names(border, node):
     ('Neustadt', 'Neuhaus'),
     ('München', ''),
     ('München', None),
+    # a kommune and the town it is named for: a third of Aarhus Kommune lives outside Aarhus
+    ('Aarhus Kommune', 'Aarhus'),
+    ('Malmö kommun', 'Malmö'),
+    ('Bergen kommune', 'Bergen'),
 ])
 def test_two_places(border, node):
     assert not same_place(border, node)
@@ -119,6 +123,16 @@ class TestTheNodeABorderNames:
         importer._import_place_from_relation(1, {'name': 'Δήμος Θεσσαλονίκης'}, self.MEMBERS)
         place, = importer.written
         assert place['population'] is None
+
+    def test_a_kommune_is_not_the_town_it_is_named_for(self, importer):
+        """Denmark's cities were only their kommuner: the town stays a place of its own."""
+        importer.nodes = {7: ({'name': 'Aarhus', 'name:de': 'Århus', 'population': '290598'}, (5.0, 5.0))}
+        importer._import_place_from_relation(1, {'name': 'Aarhus Kommune', 'population': '367095'}, self.MEMBERS)
+        place, = importer.written
+        assert place['name'] == 'Aarhus Kommune'
+        assert place['names'] == {}
+        assert place['population'] == '367095'
+        assert importer.already_imported_places_node_ids == set()
 
     def test_a_label_without_a_name_is_the_place(self, importer):
         importer.nodes = {7: ({}, (5.0, 5.0))}

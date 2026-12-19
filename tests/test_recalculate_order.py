@@ -38,6 +38,7 @@ class TestWalkOrder:
                 mock.patch.object(Denorm, 'place_addresses_outside_places'), \
                 mock.patch.object(Denorm, 'merge_namesake_streets'), \
                 mock.patch.object(Denorm, 'link_addresses_to_streets_in_their_place'), \
+                mock.patch.object(Denorm, 'place_addresses_in_their_streets_town'), \
                 mock.patch.object(Denorm, 'merge_repeated_houses'), \
                 mock.patch.object(Denorm, 'update_street_postal_names'), \
                 mock.patch.object(Denorm, 'update_address_slugs'), \
@@ -87,6 +88,7 @@ class TestWalkOrder:
                 mock.patch.object(Denorm, 'place_addresses_outside_places'), \
                 mock.patch.object(Denorm, 'merge_namesake_streets'), \
                 mock.patch.object(Denorm, 'link_addresses_to_streets_in_their_place'), \
+                mock.patch.object(Denorm, 'place_addresses_in_their_streets_town'), \
                 mock.patch.object(Denorm, 'merge_repeated_houses'), \
                 mock.patch.object(Denorm, 'update_street_postal_names'), \
                 mock.patch.object(Denorm, 'update_address_slugs'), \
@@ -109,6 +111,7 @@ class TestWalkOrder:
                 mock.patch.object(Denorm, 'place_addresses_outside_places'), \
                 mock.patch.object(Denorm, 'merge_namesake_streets'), \
                 mock.patch.object(Denorm, 'link_addresses_to_streets_in_their_place'), \
+                mock.patch.object(Denorm, 'place_addresses_in_their_streets_town'), \
                 mock.patch.object(Denorm, 'merge_repeated_houses'), \
                 mock.patch.object(Denorm, 'update_street_postal_names'), \
                 mock.patch.object(Denorm, 'update_address_slugs'), \

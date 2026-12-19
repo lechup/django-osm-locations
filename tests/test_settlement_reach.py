@@ -390,3 +390,114 @@ class TestTheSettlementBringsItsPlaces:
 
         h.refresh_from_db()
         assert h.street == [[s.name, s.slug]]
+
+
+AARHUS_KOMMUNE = ['Aarhus Kommune', 'aarhus-kommune']
+
+
+class TestAPostTown:
+    """
+    Denmark's houses name their town as the post does: "Aarhus C", "Viby J",
+    "Nykøbing F". 15% of its addresses gave a name no place has, and their
+    streets took no town.
+    """
+
+    def test_a_postal_district_is_its_town(self):
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
+        house(s, 'Aarhus C', place=[AARHUS_KOMMUNE])
+        town('Aarhus', 'aarhus', 10.20, 56.16, place=[AARHUS_KOMMUNE])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [AARHUS_KOMMUNE, ['Aarhus', 'aarhus']]
+
+    def test_a_word_cut_short_is_the_town_it_begins(self):
+        """Nykøbing F is Nykøbing Falster, not Nykøbing Mors."""
+        kommune = ['Guldborgsund Kommune', 'guldborgsund-kommune']
+        s = street('Jernbanegade', place=[kommune], lon=11.87, lat=54.77)
+        house(s, 'Nykøbing F', place=[kommune])
+        town('Nykøbing Mors', 'nykobing-mors', 11.871, 54.771, place=[kommune])
+        town('Nykøbing Falster', 'nykobing-falster', 11.88, 54.78, place=[kommune])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [kommune, ['Nykøbing Falster', 'nykobing-falster']]
+
+    def test_one_towns_districts_vote_together(self):
+        """Two houses in Aarhus C and two in Aarhus N outvote three in Viby J."""
+        s = street('Lærkevej', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
+        for number, said in enumerate(['Aarhus C', 'Aarhus C', 'Aarhus N', 'Aarhus N',
+                                       'Viby J', 'Viby J', 'Viby J']):
+            house(s, said, number=str(number + 1), place=[AARHUS_KOMMUNE])
+        town('Aarhus', 'aarhus', 10.20, 56.16, place=[AARHUS_KOMMUNE])
+        town('Viby', 'viby', 10.16, 56.12, place=[AARHUS_KOMMUNE])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [AARHUS_KOMMUNE, ['Aarhus', 'aarhus']]
+
+    def test_a_name_a_place_has_is_taken_as_it_is(self):
+        kommune = ['Vallensbæk Kommune', 'vallensbaek-kommune']
+        s = street('Strandesplanaden', place=[kommune], lon=12.39, lat=55.62)
+        house(s, 'Vallensbæk Strand', place=[kommune])
+        town('Vallensbæk', 'vallensbaek', 12.385, 55.625, place=[kommune])
+        town('Vallensbæk Strand', 'vallensbaek-strand', 12.40, 55.61, place=[kommune])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [kommune, ['Vallensbæk Strand', 'vallensbaek-strand']]
+
+    def test_a_name_with_no_town_in_it_is_no_town(self):
+        s = street('Strandvejen', place=[AARHUS_KOMMUNE], lon=10.19, lat=56.15)
+        house(s, 'Sønder Stenderup', place=[AARHUS_KOMMUNE])
+        town('Sønder', 'sonder', 10.20, 56.16, place=[['Kolding Kommune', 'kolding-kommune']])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [AARHUS_KOMMUNE]
+
+
+class TestAHouseInItsStreetsTown:
+    """Frederiks Allé took Aarhus, and its houses were in Aarhus Kommune alone."""
+
+    def put(self):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_address_in_its_streets_town())
+
+    def test_the_house_takes_the_town(self):
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, ['Aarhus', 'aarhus']])
+        a = house(s, 'Aarhus C', place=[AARHUS_KOMMUNE])
+        Address.objects.filter(pk=a.pk).update(street=[[s.name, s.slug]])
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE, ['Aarhus', 'aarhus']]
+
+    def test_not_from_a_street_in_another_place(self):
+        """Nothing a house is in is taken from it."""
+        s = street('Frederiks Allé', place=[NEIGHBOUR, ['Norrköping', 'norrkoping']])
+        a = house(s, 'Norrköping', place=[KOMMUN])
+        Address.objects.filter(pk=a.pk).update(street=[[s.name, s.slug]])
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [KOMMUN]
+
+    def test_a_house_already_in_it_is_left(self):
+        s = street('Frederiks Allé', place=[AARHUS_KOMMUNE, ['Aarhus', 'aarhus']])
+        a = house(s, 'Aarhus C', place=[AARHUS_KOMMUNE, ['Aarhus', 'aarhus']])
+        Address.objects.filter(pk=a.pk).update(street=[[s.name, s.slug]])
+
+        self.put()
+
+        a.refresh_from_db()
+        assert a.place == [AARHUS_KOMMUNE, ['Aarhus', 'aarhus']]

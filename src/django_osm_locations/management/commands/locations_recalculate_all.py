@@ -237,6 +237,11 @@ class Command(BaseCommand):
         with self.timed('addresses to the street in their place') as run:
             if run:
                 RecalculateDenormalizedFields.link_addresses_to_streets_in_their_place()
+        # Once every house is linked: the town its street took from the
+        # houses, which a town drawn as a point gives no house by its border.
+        with self.timed('addresses in their street\'s town') as run:
+            if run:
+                RecalculateDenormalizedFields.place_addresses_in_their_streets_town()
         # Once the streets are linked, since a house is one by its street.
         with self.timed('one address for each house') as run:
             if run:
