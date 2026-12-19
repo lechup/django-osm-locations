@@ -636,8 +636,9 @@ class Command(BaseCommand):
                     ) near
                     WHERE {place_country} = c.slug
                       AND ST_DWithin(near.center::geography, a2.center::geography, %s)
-                    -- a town and its kommune can share a point: the town
-                    ORDER BY near.distance, near.bordered, near.id
+                    -- a town and its kommune can share a point: the kommune,
+                    -- which holds the town
+                    ORDER BY near.distance, NOT near.bordered, near.id
                     LIMIT 1
                 ) p ON true
             ) AS x
@@ -656,9 +657,10 @@ class Command(BaseCommand):
     #: postal district or a region, "Aarhus C", "Viby J", "Aalborg Øst",
     #: "Hurup Thy". A longer word is part of a name, and "Dąbrowa Górna" is
     #: no Dąbrowa; nor is "Brzeg Dln." Brzeg. A lookup takes a candidate
-    #: where the street is: the nearest of those cut short, and the place
-    #: without the word (``bare``) only failing them. A name a place has is
-    #: taken as it is: Vallensbæk Strand has its own place. Formatted with
+    #: where the street is: the place without the word (``bare``) first --
+    #: "Esbjerg Ø" is Esbjerg, not a hamlet Esbjerg Østerby -- and failing
+    #: it the nearest of those cut short. A name a place has is taken as it
+    #: is: Vallensbæk Strand has its own place. Formatted with
     #: ``address_scope``; it adds no parameter.
     POST_TOWNS = """
             -- the names the houses give that no place has, of more than one word
@@ -690,7 +692,7 @@ class Command(BaseCommand):
                        AS towns, bare
                 FROM (
                     SELECT u.said, c.towns,
-                           -- the place without a short last word, last
+                           -- the place without a short last word
                            -- ("Brzeg Dln." is no Brzeg: a dot cuts a word short)
                            CASE WHEN char_length(u.cut) <= 3 AND right(u.said, 1) <> '.'
                                  AND EXISTS (
@@ -867,8 +869,9 @@ class Command(BaseCommand):
                                    WHERE q.seat_osm_node_id = p.node_osm_id
                                      AND NOT q.is_merged)))
                     -- one where the street is before the seat of its region,
-                    -- and a post town's place without its last word last
-                    ORDER BY NOT here.holds, p.name IS NOT DISTINCT FROM ranked.bare,
+                    -- and a post town's place without its short last word
+                    -- before those whose last word only begins with it
+                    ORDER BY NOT here.holds, p.name IS DISTINCT FROM ranked.bare,
                              ST_Distance(p.center::geography, st2.center::geography), p.id
                     LIMIT 1
                 ) p
@@ -973,9 +976,11 @@ class Command(BaseCommand):
                     ORDER BY center <-> s2.center
                     LIMIT 1
                 ) nearest
-                -- A town and its kommune can share a point: the town, then
-                -- the first imported. Of those at that very point, as the
-                -- spatial index orders by the distance alone.
+                -- A town and its kommune can share a point: the kommune,
+                -- which holds the town, then the first imported -- taken
+                -- alone, the town would leave the kommune out. Of those at
+                -- that very point, as the spatial index orders by the
+                -- distance alone.
                 CROSS JOIN LATERAL (
                     SELECT name, slug, center
                     FROM "locations_place" pl
@@ -983,7 +988,7 @@ class Command(BaseCommand):
                       AND NOT is_merged
                       AND (array_length(s2.country, 1) IS NULL
                            OR pl.country[1][2] = s2.country[1][2])
-                    ORDER BY border IS NOT NULL, id
+                    ORDER BY border IS NULL, id
                     LIMIT 1
                 ) p
                 WHERE ST_DWithin(p.center::geography, s2.center::geography, %s)

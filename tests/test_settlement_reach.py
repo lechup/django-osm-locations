@@ -425,6 +425,19 @@ class TestAPostTown:
         s.refresh_from_db()
         assert s.place == [kommune, ['Nykøbing Falster', 'nykobing-falster']]
 
+    def test_a_whole_short_word_before_a_word_it_begins(self):
+        """"Esbjerg Ø" is Esbjerg, though a hamlet Esbjerg Østerby is nearer."""
+        kommune = ['Esbjerg Kommune', 'esbjerg-kommune']
+        s = street('Kongensgade', place=[kommune], lon=8.45, lat=55.47)
+        house(s, 'Esbjerg Ø', place=[kommune])
+        town('Esbjerg Østerby', 'esbjerg-osterby', 8.451, 55.471, place=[kommune])
+        town('Esbjerg', 'esbjerg', 8.46, 55.48, place=[kommune])
+
+        vote()
+
+        s.refresh_from_db()
+        assert s.place == [kommune, ['Esbjerg', 'esbjerg']]
+
     def test_of_two_cut_short_the_nearer(self):
         """"Wola W." is Wola Wysoka a kilometre off, not Wola Wielka first by its letters."""
         gmina = ['gmina Wola', 'gmina-wola']
@@ -648,3 +661,21 @@ def test_the_nearest_is_ordered_by_the_distance_alone_where_the_index_reads_it(s
             while re.search(r'\([^()]*\)', keys):
                 keys = re.sub(r'\([^()]*\)', '', keys)
             assert ',' not in keys, clause
+
+    def test_a_placeless_street_keeps_the_kommune(self):
+        """Taken alone, the town would leave the kommune out, as Linköping's streets once did."""
+        from django.contrib.gis.geos import MultiPolygon, Polygon
+        from django.db import connection
+
+        square = MultiPolygon(Polygon(((10.0, 56.0), (10.4, 56.0), (10.4, 56.3), (10.0, 56.3), (10.0, 56.0))))
+        Place.objects.create(name='Aarhus', slug='aarhus', center=Point(10.2, 56.15), population=290598,
+                             place=[AARHUS_KOMMUNE])
+        Place.objects.create(name='Aarhus Kommune', slug='aarhus-kommune', center=Point(10.2, 56.15),
+                             border=square, population=367095)
+        pier = street('Pier 1', place=(), lon=10.21, lat=56.15)
+
+        with connection.cursor() as cursor:
+            cursor.execute(Denorm.get_sql_for_street_place_field(), [Denorm.NEAREST_PLACE_KM * 1000])
+
+        pier.refresh_from_db()
+        assert pier.place == [AARHUS_KOMMUNE]

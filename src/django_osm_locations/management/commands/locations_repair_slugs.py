@@ -163,28 +163,45 @@ class Command(BaseCommand):
                 house['nearest'] = nearest
         return houses
 
-    def bordered(self, hits):
-        """The slugs, of the places ``hits`` are in, of those with a border."""
-        slugs = sorted({entry.get('slug') for hit in hits
-                        for entry in hit['_source'].get('ancestry') or []
-                        if entry.get('level') == 'place' and entry.get('slug')})
-        if not slugs:
-            return set()
-        response = self.client.search(index=self.places, body={
-            'size': len(slugs), '_source': ['slug'],
-            'query': {'bool': {'filter': [{'terms': {'slug': slugs}},
-                                          {'exists': {'field': 'geometry'}}]}}})
-        return {h['_source']['slug'] for h in response['hits']['hits']}
-
     @staticmethod
-    def own_place(ancestry, bordered):
+    def country_of(ancestry):
+        entry = first(ancestry, 'country')
+        return entry and entry.get('slug')
+
+    def bordered(self, hits):
+        """
+        ``{(country, slug)}`` of the places ``hits`` are in that have a
+        border: an area, which the recalculation gives every border and no
+        point -- the geometry may have been left out of a document OpenSearch
+        refused it in. A slug is a place's within its country.
+        """
+        wanted = defaultdict(set)
+        for hit in hits:
+            ancestry = hit['_source'].get('ancestry') or []
+            for entry in ancestry:
+                if entry.get('level') == 'place' and entry.get('slug'):
+                    wanted[self.country_of(ancestry)].add(entry['slug'])
+        found = set()
+        for country, slugs in wanted.items():
+            filters = [{'terms': {'slug': sorted(slugs)}}, {'range': {'area': {'gt': 0}}}]
+            if country:
+                filters.append({'nested': {'path': 'ancestry', 'query': {'bool': {'filter': [
+                    {'term': {'ancestry.level': 'country'}}, {'term': {'ancestry.slug': country}}]}}}})
+            response = self.client.search(index=self.places, body={
+                'size': 10000, '_source': ['slug'], 'query': {'bool': {'filter': filters}}})
+            found.update((country, h['_source']['slug']) for h in response['hits']['hits'])
+        return found
+
+    @classmethod
+    def own_place(cls, ancestry, bordered):
         """
         The smallest of a house's places with a border, or failing one its
         last, as the recalculation reads it: the town its street took is a
         point, with no place inside it.
         """
+        country = cls.country_of(ancestry)
         places = [entry for entry in ancestry or [] if entry.get('level') == 'place']
-        with_border = [entry for entry in places if entry.get('slug') in bordered]
+        with_border = [entry for entry in places if (country, entry.get('slug')) in bordered]
         return (with_border or places or [None])[-1]
 
     def nearest_places(self, hits):
