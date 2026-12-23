@@ -371,8 +371,9 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     responses = _ask(client.msearch, body=lines).get('responses') or []
     if len(responses) != 4:
         raise IndexFailed('{} answers to 4 searches'.format(len(responses)))
-    for response in responses:
-        _hits(response)
+    # each read as it is needed, so a part that failed fails only an answer
+    # it could have changed: a street found is the answer, whatever the
+    # places did
     streets, holding, places, land = responses
 
     for number, step in enumerate(steps):

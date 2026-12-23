@@ -378,15 +378,29 @@ class TestAFailedIndex:
 
     @pytest.mark.parametrize('failed', [0, 1, 2, 3])
     def test_a_part_of_the_msearch(self, failed):
-        client = FakeClient(holding=hit('Testowo', type='places'))
+        client = FakeClient(places=[hit('Kolonia', sort=700.0)])
         client.responses[failed] = {'error': {'type': 'es_rejected_execution_exception'}, 'status': 429}
         with pytest.raises(IndexFailed):
             look_up(client, ALIASES, 19.0, 50.0, 100)
 
+    @pytest.mark.parametrize('failed', [1, 2, 3])
+    def test_a_part_that_could_not_change_a_street(self, failed):
+        client = FakeClient(streets=[street('Bliska', [18.99, 50.0002], [19.01, 50.0002])])
+        client.responses[failed] = {'error': {'type': 'circuit_breaking_exception'}, 'status': 429}
+        [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert found['_source']['name'] == 'Bliska'
+
+    @pytest.mark.parametrize('failed', [2, 3])
+    def test_a_part_that_could_not_change_the_place_holding_it(self, failed):
+        client = FakeClient(holding=hit('Testowo', type='places'))
+        client.responses[failed] = {'error': {'type': 'circuit_breaking_exception'}, 'status': 429}
+        [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert found['_source']['name'] == 'Testowo'
+
     @pytest.mark.parametrize('failed', [0, 1, 2, 3])
     def test_a_shard_of_a_part(self, failed):
         # answered 200, with what the other shards found
-        client = FakeClient(holding=hit('Testowo', type='places'))
+        client = FakeClient(places=[hit('Kolonia', sort=700.0)])
         client.responses[failed]['_shards'] = {'total': 5, 'successful': 4, 'failed': 1}
         with pytest.raises(IndexFailed):
             look_up(client, ALIASES, 19.0, 50.0, 100)
@@ -400,7 +414,7 @@ class TestAFailedIndex:
             look_up(Client(holding=hit('Testowo', type='places')), ALIASES, 19.0, 50.0, 100)
 
     def test_out_of_time(self):
-        client = FakeClient(holding=hit('Testowo', type='places'))
+        client = FakeClient(places=[hit('Kolonia', sort=700.0)])
         client.responses[3]['timed_out'] = True
         with pytest.raises(IndexFailed):
             look_up(client, ALIASES, 19.0, 50.0, 100)
