@@ -40,15 +40,15 @@ MAX_RADIUS_M = 1000
 STREETS_READ = 100
 STREET_STEPS_M = (100, 300)
 #: The most read from one box, streets or places: a bound on one request,
-#: and far more than any box a radius allows holds.
-MOST_STREETS = 2000
+#: not a size a box is expected to reach. A box of streets is at most 2 km
+#: across; a box of places is as wide as the nearest place is far, which is
+#: wide only where places are few.
+MOST_READ = 2000
 #: The places read by their centre, where no border holds the point: the
 #: nearest of them measured -- a border by its outline, a point by itself --
 #: says how far to look for a border nearer still. A place's centre is
 #: inside its border, so its border is no farther than its centre.
 PLACES_READ = 10
-#: The most places with a border read from the box that finds them.
-MOST_PLACES = 200
 #: What ``accuracy_m`` is when there is no house to measure it by.
 UNKNOWN = 'Unknown'
 #: The mean radius of the Earth, the one OpenSearch measures an arc with, so
@@ -56,6 +56,15 @@ UNKNOWN = 'Unknown'
 EARTH_RADIUS_M = 6371008.7714
 
 _DISTANCE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(m|km)?\s*$', re.IGNORECASE)
+
+
+class IndexFailed(RuntimeError):
+    """
+    The index answered part of a look-up with an error: a shard that
+    failed, a search rejected under load. No answer is better than one that
+    reads the failed part as nothing there -- a point in a town as one at
+    sea.
+    """
 
 
 def parse_radius(value):
@@ -171,7 +180,8 @@ def holding_place_body(lon, lat, read):
 def nearest_places_body(lon, lat, read):
     """The places whose centres are nearest the point, to be measured."""
     return {
-        'query': {'match_all': {}},
+        # one without a centre sorts at an infinite distance
+        'query': {'bool': {'filter': [{'exists': {'field': 'center'}}]}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': PLACES_READ,
         '_source': read,
@@ -257,8 +267,10 @@ def distance_to_lines(lon, lat, lines):
 
 
 def _hits(answer):
-    if not answer or 'error' in answer:
+    if not answer:
         return []
+    if 'error' in answer:
+        raise IndexFailed(answer['error'])
     return (answer.get('hits') or {}).get('hits') or []
 
 
@@ -287,7 +299,11 @@ def distance_to(lon, lat, hit):
     geometry = (hit.get('_source') or {}).get('geometry')
     if geometry:
         return distance_to_lines(lon, lat, lines_of(geometry))
-    return (hit.get('sort') or [None])[0]
+    distance = (hit.get('sort') or [None])[0]
+    # a document with no centre sorts at "Infinity", which is no distance
+    if isinstance(distance, (int, float)) and not isinstance(distance, bool) and math.isfinite(distance):
+        return distance
+    return None
 
 
 def nearest(lon, lat, hits, within=None, include_geometry=False):
@@ -313,6 +329,7 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     """
     What is at (lon, lat): a list of one ``(hit, distance_m, accuracy_m)``,
     or an empty one. ``aliases``: the index alias of each type, by its name.
+    IndexFailed where a part of it was answered with an error.
 
     The house first, in a search of its own, as it is the answer nearly
     everywhere people live; the rest only where there is none, in one round
@@ -335,10 +352,15 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         (','.join([aliases['countries'], aliases['country-subareas']]), on_land_body(lon, lat)),
     ]:
         lines.extend([{'index': index, 'ignore_unavailable': True}, body])
-    streets, holding, places, land = client.msearch(body=lines).get('responses') or [None] * 4
+    responses = client.msearch(body=lines).get('responses') or []
+    if len(responses) != 4:
+        raise IndexFailed('{} answers to 4 searches'.format(len(responses)))
+    for response in responses:
+        _hits(response)
+    streets, holding, places, land = responses
 
     for number, step in enumerate(steps):
-        hits = read_all(client, aliases['streets'], street_body(lon, lat, step, measured), MOST_STREETS,
+        hits = read_all(client, aliases['streets'], street_body(lon, lat, step, measured), MOST_READ,
                         first=streets if number == 0 else None)
         found = nearest(lon, lat, hits, step, include_geometry)
         if found:
@@ -352,6 +374,6 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         return []
     # a border nearer than the nearest measured passes through the box of it
     bordered = read_all(client, aliases['places'], bordered_places_body(lon, lat, found[1], measured),
-                        MOST_PLACES)
+                        MOST_READ)
     found = nearest(lon, lat, [found[0]] + bordered, include_geometry=include_geometry)
     return [found + (UNKNOWN,)]

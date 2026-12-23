@@ -233,7 +233,9 @@ The result is a search result, without `score`, with two more fields:
 }
 ```
 
-`fields`, `geometry` and `lang` work as they do for search. Everything is
+`fields`, `geometry` and `lang` work as they do for search. A 503 says the
+index answered part of the look-up with an error, rather than reading that
+part as nothing there. Everything is
 read from the index, so any pack answers it: an address is a point there, the
 building it was drawn as averaged into one, and its distance is to that point.
 

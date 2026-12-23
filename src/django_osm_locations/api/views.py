@@ -18,7 +18,7 @@ from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
     parse_types, parse_within, read_query, without_addresses_too_early,
 )
-from .reverse import look_up, parse_radius, parse_reverse_point
+from .reverse import IndexFailed, look_up, parse_radius, parse_reverse_point
 from .street_words import asked_languages
 
 
@@ -338,6 +338,9 @@ class ReverseView(APIView):
     * ``radius`` -- ``radius=50m``: how far an address or a street may be,
       100m when not given, at most 1km; ``0.5km`` and ``250``, in metres, too
     * ``fields``, ``geometry``, ``lang`` -- as for search
+
+    503 where the index answered part of the look-up with an error: what
+    failed may have been what is there.
     """
 
     def get(self, request):
@@ -356,7 +359,12 @@ class ReverseView(APIView):
         prefix = get_index_prefix()
         aliases = {name: index.alias(prefix) for name, index in INDEXES.items()}
         client = get_client()
-        found = look_up(client, aliases, lon, lat, metres, fields, include_geometry)
+        try:
+            found = look_up(client, aliases, lon, lat, metres, fields, include_geometry)
+        except IndexFailed:
+            # what failed to answer may have been what is there
+            return Response({'detail': 'The index failed to answer part of the look-up; try again.'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
         results = []
         for hit, distance, accuracy in found:

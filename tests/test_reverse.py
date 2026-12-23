@@ -9,8 +9,9 @@ import pytest
 
 from django_osm_locations.api.queries import QueryError
 from django_osm_locations.api.reverse import (
-    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, boxes_around,
-    distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source, street_steps,
+    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, IndexFailed,
+    boxes_around, distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source,
+    street_steps,
 )
 
 #: Metres in a degree of latitude, and in one of longitude at 50°N.
@@ -370,3 +371,48 @@ class TestLookUp:
         look_up(client, ALIASES, 19.0, 50.0, 100)
         assert client.msearched[2]['index'] == 'test-places'
         assert client.msearched[3]['sort'][0] == {'area': {'order': 'asc', 'missing': '_last'}}
+
+
+class TestAFailedIndex:
+    """What failed to answer may have been what is there: no answer, rather than a wrong one."""
+
+    @pytest.mark.parametrize('failed', [0, 1, 2, 3])
+    def test_a_part_of_the_msearch(self, failed):
+        client = FakeClient(holding=hit('Testowo', type='places'))
+        client.responses[failed] = {'error': {'type': 'es_rejected_execution_exception'}, 'status': 429}
+        with pytest.raises(IndexFailed):
+            look_up(client, ALIASES, 19.0, 50.0, 100)
+
+    def test_answers_missing(self):
+        client = FakeClient()
+        client.responses = client.responses[:2]
+        with pytest.raises(IndexFailed):
+            look_up(client, ALIASES, 19.0, 50.0, 100)
+
+    def test_the_view_says_so(self, monkeypatch, settings):
+        from rest_framework.test import APIRequestFactory
+
+        from django_osm_locations.api import views
+
+        def failing(*args, **kwargs):
+            raise IndexFailed({'type': 'search_phase_execution_exception'})
+
+        monkeypatch.setattr(views, 'look_up', failing)
+        monkeypatch.setattr(views, 'get_client', lambda: None)
+        request = APIRequestFactory().get('/api/reverse/', {'point': '19.0,50.0'})
+        response = views.ReverseView.as_view()(request)
+        assert response.status_code == 503
+        assert response.data['detail']
+
+
+class TestAPlaceWithNoCentre:
+    def test_is_not_measured(self):
+        # OpenSearch sorts a document with no centre at "Infinity"
+        client = FakeClient(places=[hit('Nigdzie', sort='Infinity'), hit('Kolonia', sort=714.7)])
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert (found['_source']['name'], distance) == ('Kolonia', 714.7)
+
+    def test_nor_asked_for(self):
+        client = FakeClient()
+        look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert client.msearched[5]['query'] == {'bool': {'filter': [{'exists': {'field': 'center'}}]}}
