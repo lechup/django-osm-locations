@@ -18,6 +18,7 @@ from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
     parse_types, parse_within, read_query, without_addresses_too_early,
 )
+from .reverse import IndexFailed, TooMuchToRead, look_up, parse_radius, parse_reverse_point
 from .street_words import asked_languages
 
 
@@ -310,6 +311,88 @@ def type_view(name):
         (SearchView,),
         {'location_types': [name], '__doc__': SearchView.__doc__},
     )
+
+
+class ReverseView(APIView):
+    """
+    What is at a point: reverse geocoding.
+
+    The nearest address within ``radius``; where there is none, the nearest
+    street whose line passes within it; where there is none of those either,
+    the smallest place whose border holds the point, or the nearest place, by
+    its border or its point -- so long as the point is in a country, or a
+    division of one, at all. See ``reverse`` for why each.
+
+    The result is a search result, with two more fields:
+
+    * ``distance_m`` -- metres from the point to the address, to the nearest
+      point of the street's line, to the place's border, 0 inside it, or to
+      its centre where it is drawn as a point
+    * ``accuracy_m`` -- metres the answer is sure to: for an address its
+      distance, and ``"Unknown"`` for a street or a place
+
+    Parameters:
+
+    * ``point`` -- ``point=19.9420,50.0645``: lon,lat, as ``near`` and
+      ``prefer`` take it
+    * ``radius`` -- ``radius=50m``: how far an address or a street may be,
+      100m when not given, at most 1km; ``0.5km`` and ``250``, in metres, too
+    * ``fields``, ``geometry``, ``lang`` -- as for search
+
+    ``"partial": true`` where some shards failed: the answer is what the
+    others found. 503 where a search failed outright or ran out of time, or a
+    box held more than is read: what failed may have been what is there.
+    """
+
+    def get(self, request):
+        params = request.query_params
+        try:
+            lon, lat = parse_reverse_point(params.get('point'))
+            metres = parse_radius(params.get('radius'))
+            fields = parse_fields(params.get('fields'))
+        except QueryError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if fields is not None:
+            # sorted by distance, not scored: there is no score to answer with
+            fields = [name for name in fields if name != 'score']
+        include_geometry = str(params.get('geometry', '')).lower() in ('1', 'true', 'yes')
+
+        prefix = get_index_prefix()
+        aliases = {name: index.alias(prefix) for name, index in INDEXES.items()}
+        client = get_client()
+        partial = []
+        try:
+            found = look_up(client, aliases, lon, lat, metres, fields, include_geometry, partial=partial)
+        except TooMuchToRead as exc:
+            return Response({'detail': 'Too much to read for an answer: {}.'.format(exc)},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except IndexFailed:
+            # what failed to answer may have been what is there
+            return Response({'detail': 'The index failed to answer part of the look-up; try again.'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        results = []
+        for hit, distance, accuracy in found:
+            result = format_hit(hit)
+            result.pop('score', None)
+            results.append(result)
+        language = (params.get('lang') or '').strip()
+        if language:
+            apply_language(results, language,
+                           fetch_ancestor_names(client, ancestor_keys(results), language, prefix))
+        for result in results:
+            add_path(result)
+        if fields is not None:
+            results = [only_fields(add_country(result), fields) for result in results]
+        for result, (_, distance, accuracy) in zip(results, found):
+            result['distance_m'] = round(distance, 1)
+            result['accuracy_m'] = accuracy if isinstance(accuracy, str) else round(accuracy, 1)
+        payload = {'total': len(results), 'results': results}
+        if partial:
+            # what the shards that answered found: one of another country
+            # failing should not take this one's answer with it
+            payload['partial'] = True
+        return Response(payload)
 
 
 class DetailView(APIView):
