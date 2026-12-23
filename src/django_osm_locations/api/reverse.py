@@ -60,11 +60,21 @@ _DISTANCE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(m|km)?\s*$', re.IGNORECASE)
 
 class IndexFailed(RuntimeError):
     """
-    The index answered part of a look-up with an error: a shard that
-    failed, a search rejected under load. No answer is better than one that
-    reads the failed part as nothing there -- a point in a town as one at
-    sea.
+    The index answered part of a look-up with an error, or with less than
+    all it holds: a search rejected under load, a shard that failed, the
+    time running out. No answer is better than one that reads the failed
+    part as nothing there -- a point in a town as one at sea.
     """
+
+
+def _ask(call, **kwargs):
+    """``call(**kwargs)`` of the client, with its failure an IndexFailed."""
+    from opensearchpy.exceptions import TransportError
+
+    try:
+        return call(**kwargs)
+    except TransportError as exc:
+        raise IndexFailed(str(exc)) from exc
 
 
 def parse_radius(value):
@@ -271,6 +281,11 @@ def _hits(answer):
         return []
     if 'error' in answer:
         raise IndexFailed(answer['error'])
+    # a shard that failed or ran out of time answers 200, with what the others found
+    if (answer.get('_shards') or {}).get('failed') or answer.get('timed_out'):
+        raise IndexFailed('{} shards failed{}'.format(
+            (answer.get('_shards') or {}).get('failed') or 0,
+            ', timed out' if answer.get('timed_out') else ''))
     return (answer.get('hits') or {}).get('hits') or []
 
 
@@ -280,14 +295,15 @@ def read_all(client, alias, body, most, first=None):
     answer for its first page, where that was asked already.
     """
     hits = []
-    answer = first if first is not None else client.search(index=alias, body=body, ignore_unavailable=True)
+    answer = first if first is not None else _ask(client.search, index=alias, body=body,
+                                                  ignore_unavailable=True)
     while True:
         page = _hits(answer)
         hits.extend(page)
         if len(page) < body['size'] or len(hits) >= most:
             return hits
-        answer = client.search(index=alias, body=dict(body, search_after=page[-1]['sort']),
-                               ignore_unavailable=True)
+        answer = _ask(client.search, index=alias, body=dict(body, search_after=page[-1]['sort']),
+                      ignore_unavailable=True)
 
 
 def distance_to(lon, lat, hit):
@@ -329,7 +345,7 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     """
     What is at (lon, lat): a list of one ``(hit, distance_m, accuracy_m)``,
     or an empty one. ``aliases``: the index alias of each type, by its name.
-    IndexFailed where a part of it was answered with an error.
+    IndexFailed where a part of it failed, or answered for only some shards.
 
     The house first, in a search of its own, as it is the answer nearly
     everywhere people live; the rest only where there is none, in one round
@@ -337,8 +353,8 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     """
     read = source(fields, include_geometry)
     measured = source(fields, include_geometry, need_geometry=True)
-    answer = client.search(index=aliases['addresses'], body=address_body(lon, lat, metres, read),
-                           ignore_unavailable=True)
+    answer = _ask(client.search, index=aliases['addresses'], body=address_body(lon, lat, metres, read),
+                  ignore_unavailable=True)
     for hit in _hits(answer):
         distance = hit['sort'][0]
         return [(hit, distance, distance)]
@@ -352,7 +368,7 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         (','.join([aliases['countries'], aliases['country-subareas']]), on_land_body(lon, lat)),
     ]:
         lines.extend([{'index': index, 'ignore_unavailable': True}, body])
-    responses = client.msearch(body=lines).get('responses') or []
+    responses = _ask(client.msearch, body=lines).get('responses') or []
     if len(responses) != 4:
         raise IndexFailed('{} answers to 4 searches'.format(len(responses)))
     for response in responses:

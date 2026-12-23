@@ -339,8 +339,8 @@ class ReverseView(APIView):
       100m when not given, at most 1km; ``0.5km`` and ``250``, in metres, too
     * ``fields``, ``geometry``, ``lang`` -- as for search
 
-    503 where the index answered part of the look-up with an error: what
-    failed may have been what is there.
+    503 where the index failed part of the look-up -- a search rejected, a
+    shard failed, the time ran out: what failed may have been what is there.
     """
 
     def get(self, request):

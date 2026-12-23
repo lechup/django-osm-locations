@@ -383,6 +383,59 @@ class TestAFailedIndex:
         with pytest.raises(IndexFailed):
             look_up(client, ALIASES, 19.0, 50.0, 100)
 
+    @pytest.mark.parametrize('failed', [0, 1, 2, 3])
+    def test_a_shard_of_a_part(self, failed):
+        # answered 200, with what the other shards found
+        client = FakeClient(holding=hit('Testowo', type='places'))
+        client.responses[failed]['_shards'] = {'total': 5, 'successful': 4, 'failed': 1}
+        with pytest.raises(IndexFailed):
+            look_up(client, ALIASES, 19.0, 50.0, 100)
+
+    def test_a_shard_of_the_house_search(self):
+        class Client(FakeClient):
+            def search(self, index, body, ignore_unavailable):
+                return dict(super().search(index, body, ignore_unavailable),
+                            _shards={'total': 5, 'successful': 4, 'failed': 1})
+        with pytest.raises(IndexFailed):
+            look_up(Client(holding=hit('Testowo', type='places')), ALIASES, 19.0, 50.0, 100)
+
+    def test_out_of_time(self):
+        client = FakeClient(holding=hit('Testowo', type='places'))
+        client.responses[3]['timed_out'] = True
+        with pytest.raises(IndexFailed):
+            look_up(client, ALIASES, 19.0, 50.0, 100)
+
+    @pytest.mark.parametrize('call', ['search', 'msearch'])
+    def test_a_request_rejected(self, call):
+        from opensearchpy.exceptions import ConnectionError, TransportError
+
+        class Client(FakeClient):
+            def search(self, index, body, ignore_unavailable):
+                if call == 'search':
+                    raise TransportError(429, 'es_rejected_execution_exception')
+                return super().search(index, body, ignore_unavailable)
+
+            def msearch(self, body):
+                raise ConnectionError('N/A', 'connection refused', None)
+
+        with pytest.raises(IndexFailed):
+            look_up(Client(), ALIASES, 19.0, 50.0, 100)
+
+    def test_a_page_rejected(self):
+        from opensearchpy.exceptions import TransportError
+
+        full = [street('Narożna {}'.format(n), [19.0012, 50.0008], [19.0012, 50.00085])
+                for n in range(STREETS_READ)]
+
+        class Client(FakeClient):
+            def search(self, index, body, ignore_unavailable):
+                if 'search_after' in body:
+                    raise TransportError(503, 'unavailable')
+                return super().search(index, body, ignore_unavailable)
+
+        with pytest.raises(IndexFailed):
+            look_up(Client(streets=full), ALIASES, 19.0, 50.0, 100)
+
     def test_answers_missing(self):
         client = FakeClient()
         client.responses = client.responses[:2]
