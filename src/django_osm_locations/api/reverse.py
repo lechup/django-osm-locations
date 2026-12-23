@@ -54,6 +54,11 @@ MOST_READ = 2000
 #: says how far to look for a border nearer still. A place's centre is
 #: inside its border, so its border is no farther than its centre.
 PLACES_READ = 10
+#: How far the nearest places are looked for, a step at a time, the last
+#: without a bound: a distance the index answers from its tree, where a sort
+#: alone measures every place of every country loaded. The first step with
+#: any has the nearest by centre: a place not within it is farther.
+PLACE_STEPS_M = (5000, 50000, 500000, None)
 #: What ``accuracy_m`` is when there is no house to measure it by.
 UNKNOWN = 'Unknown'
 #: The mean radius of the Earth, the one OpenSearch measures an arc with, so
@@ -220,11 +225,14 @@ def holding_place_body(lon, lat, read):
     })
 
 
-def nearest_places_body(lon, lat, read):
-    """The places whose centres are nearest the point, to be measured."""
+def nearest_places_body(lon, lat, read, within=None):
+    """The places whose centres are nearest the point, within ``within`` metres if given, to be measured."""
+    # one without a centre sorts at an infinite distance
+    filters = [{'exists': {'field': 'center'}}]
+    if within is not None:
+        filters.append({'geo_distance': {'distance': '{}m'.format(within), 'center': {'lon': lon, 'lat': lat}}})
     return timed({
-        # one without a centre sorts at an infinite distance
-        'query': {'bool': {'filter': [{'exists': {'field': 'center'}}]}},
+        'query': {'bool': {'filter': filters}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': PLACES_READ,
         '_source': read,
@@ -389,8 +397,10 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     IndexFailed where a part of it failed, or answered for only some shards.
 
     The house first, in a search of its own, as it is the answer nearly
-    everywhere people live; the rest only where there is none, in one round
-    trip, and one more for each further step a street is looked for in.
+    everywhere people live; where there is none, the street, the place that
+    holds the point and whether it is on land in one round trip, and one
+    more for each further step a street is looked for in; the nearest
+    places last, only where none of those answered.
     """
     read = source(fields, include_geometry)
     measured = source(fields, include_geometry, need_geometry=True)
@@ -405,17 +415,16 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     for index, body in [
         (aliases['streets'], street_body(lon, lat, steps[0], measured)),
         (aliases['places'], holding_place_body(lon, lat, read)),
-        (aliases['places'], nearest_places_body(lon, lat, measured)),
         (','.join([aliases['countries'], aliases['country-subareas']]), on_land_body(lon, lat)),
     ]:
         lines.extend([{'index': index, 'ignore_unavailable': True}, body])
     responses = _ask(client.msearch, body=lines).get('responses') or []
-    if len(responses) != 4:
-        raise IndexFailed('{} answers to 4 searches'.format(len(responses)))
+    if len(responses) != 3:
+        raise IndexFailed('{} answers to 3 searches'.format(len(responses)))
     # each read as it is needed, so a part that failed fails only an answer
     # it could have changed: a street found is the answer, whatever the
-    # places did
-    streets, holding, places, land = responses
+    # rest did
+    streets, holding, land = responses
 
     for number, step in enumerate(steps):
         hits = read_all(client, aliases['streets'], street_body(lon, lat, step, measured), MOST_READ,
@@ -427,7 +436,12 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         return [(hit, 0.0, UNKNOWN)]
     if not _hits(land):
         return []
-    found = nearest(lon, lat, _hits(places), include_geometry=True)
+    for within in PLACE_STEPS_M:
+        places = _hits(_ask(client.search, index=aliases['places'],
+                            body=nearest_places_body(lon, lat, measured, within), ignore_unavailable=True))
+        if places:
+            break
+    found = nearest(lon, lat, places, include_geometry=True)
     if not found:
         return []
     # a border nearer than the nearest measured passes through the box of it

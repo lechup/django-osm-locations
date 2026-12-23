@@ -209,16 +209,20 @@ def answer(*hits):
 
 class FakeClient:
     """
-    An index that answers the house search, the msearch after it, and each
-    search after that with the next of ``later``: a page of streets, of a
-    further step, or the places with a border.
+    An index that answers the house search, the msearch after it (streets,
+    the place holding the point, land), the nearest places -- ``places``,
+    found by every step farther than ``places_beyond`` metres -- and each
+    search besides with the next of ``later``: a page of streets, a further
+    step, or the places with a border.
     """
 
-    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, later=()):
+    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, later=(), places_beyond=0):
         self.house = house
+        self.places = list(places)
+        self.places_beyond = places_beyond
         self.later = list(later)
         self.responses = [answer(*streets), answer(*([holding] if holding else [])),
-                          answer(*places), answer(*([hit('Polska')] if land else []))]
+                          answer(*([hit('Polska')] if land else []))]
         self.searched = []
         self.msearched = None
 
@@ -226,11 +230,30 @@ class FakeClient:
         self.searched.append((index, body))
         if index == ALIASES['addresses']:
             return answer(*([self.house] if self.house else []))
+        if index == ALIASES['places'] and nearest_within(body) is not False:
+            within = nearest_within(body)
+            return answer(*(self.places if within is None or within > self.places_beyond else []))
         return answer(*(self.later.pop(0) if self.later else []))
 
     def msearch(self, body):
         self.msearched = body
         return {'responses': self.responses}
+
+
+def nearest_within(body):
+    """The metres a nearest-places body looks within, None for no bound, False for another body."""
+    filters = body['query'].get('bool', {}).get('filter', [])
+    if {'exists': {'field': 'center'}} not in filters:
+        return False
+    for clause in filters:
+        if 'geo_distance' in clause:
+            return int(clause['geo_distance']['distance'].rstrip('m'))
+    return None
+
+
+def nearest_bodies(client):
+    return [body for index, body in client.searched
+            if index == ALIASES['places'] and nearest_within(body) is not False]
 
 
 def line(*coordinates):
@@ -359,9 +382,28 @@ class TestLookUp:
     def test_the_places_are_read_with_their_borders(self):
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
-        body = client.msearched[5]
+        body = nearest_bodies(client)[0]
         assert body['size'] == PLACES_READ
         assert body['_source'] is True
+
+    def test_the_nearest_places_a_step_at_a_time(self):
+        # nothing within 5 km nor 50 km: a hamlet 60 km off
+        client = FakeClient(places=[hit('Pustkowie', sort=60000.0)], places_beyond=50000)
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert (found['_source']['name'], distance) == ('Pustkowie', 60000.0)
+        assert [nearest_within(body) for body in nearest_bodies(client)] == [5000, 50000, 500000]
+
+    def test_the_last_step_unbounded(self):
+        client = FakeClient(places=[hit('Daleko', sort=900000.0)], places_beyond=10 ** 9)
+        [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert found['_source']['name'] == 'Daleko'
+        assert [nearest_within(body) for body in nearest_bodies(client)] == [5000, 50000, 500000, None]
+
+    def test_no_nearest_places_asked_where_a_street_or_a_border_answers(self):
+        for client in (FakeClient(streets=[street('Bliska', [18.99, 50.0002], [19.01, 50.0002])]),
+                       FakeClient(holding=hit('Testowo', type='places'))):
+            look_up(client, ALIASES, 19.0, 50.0, 100)
+            assert nearest_bodies(client) == []
 
     def test_at_sea_nothing(self):
         client = FakeClient(places=[hit('Kolonia', sort=50000.0)], land=False)
@@ -370,13 +412,13 @@ class TestLookUp:
     def test_on_land_of_a_country_or_a_division_of_one(self):
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
-        assert client.msearched[6]['index'] == 'test-countries,test-country-subareas'
+        assert client.msearched[4]['index'] == 'test-countries,test-country-subareas'
 
     def test_the_twin_of_a_district_is_a_place_here(self):
         # search leaves it out for its district, which is not asked here
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
-        for body in (client.msearched[3], client.msearched[5]):
+        for body in (client.msearched[3], nearest_bodies(client)[0]):
             assert 'must_not' not in body['query'].get('bool', {})
 
     def test_streets_are_read_a_page_at_a_time(self):
@@ -405,7 +447,7 @@ class TestLookUp:
         [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert found['_source']['name'] == 'Miasto'
         assert distance == pytest.approx(1000.0, abs=0.5)
-        [(index, body)] = client.searched[1:]
+        index, body = client.searched[-1]
         assert index == 'test-places'
         assert envelopes(body) == boxes_around(19.0, 50.0, 2500.0)
 
@@ -424,28 +466,28 @@ class TestLookUp:
 class TestAFailedIndex:
     """What failed to answer may have been what is there: no answer, rather than a wrong one."""
 
-    @pytest.mark.parametrize('failed', [0, 1, 2, 3])
+    @pytest.mark.parametrize('failed', [0, 1, 2])
     def test_a_part_of_the_msearch(self, failed):
         client = FakeClient(places=[hit('Kolonia', sort=700.0)])
         client.responses[failed] = {'error': {'type': 'es_rejected_execution_exception'}, 'status': 429}
         with pytest.raises(IndexFailed):
             look_up(client, ALIASES, 19.0, 50.0, 100)
 
-    @pytest.mark.parametrize('failed', [1, 2, 3])
+    @pytest.mark.parametrize('failed', [1, 2])
     def test_a_part_that_could_not_change_a_street(self, failed):
         client = FakeClient(streets=[street('Bliska', [18.99, 50.0002], [19.01, 50.0002])])
         client.responses[failed] = {'error': {'type': 'circuit_breaking_exception'}, 'status': 429}
         [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert found['_source']['name'] == 'Bliska'
 
-    @pytest.mark.parametrize('failed', [2, 3])
+    @pytest.mark.parametrize('failed', [2])
     def test_a_part_that_could_not_change_the_place_holding_it(self, failed):
         client = FakeClient(holding=hit('Testowo', type='places'))
         client.responses[failed] = {'error': {'type': 'circuit_breaking_exception'}, 'status': 429}
         [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert found['_source']['name'] == 'Testowo'
 
-    @pytest.mark.parametrize('failed', [0, 1, 2, 3])
+    @pytest.mark.parametrize('failed', [0, 1, 2])
     def test_a_shard_of_a_part(self, failed):
         # answered 200, with what the other shards found
         client = FakeClient(places=[hit('Kolonia', sort=700.0)])
@@ -463,7 +505,7 @@ class TestAFailedIndex:
 
     def test_out_of_time(self):
         client = FakeClient(places=[hit('Kolonia', sort=700.0)])
-        client.responses[3]['timed_out'] = True
+        client.responses[2]['timed_out'] = True
         with pytest.raises(IndexFailed):
             look_up(client, ALIASES, 19.0, 50.0, 100)
 
@@ -498,6 +540,16 @@ class TestAFailedIndex:
         with pytest.raises(IndexFailed):
             look_up(Client(streets=full), ALIASES, 19.0, 50.0, 100)
 
+    def test_a_shard_of_the_nearest_places(self):
+        class Client(FakeClient):
+            def search(self, index, body, ignore_unavailable):
+                found = super().search(index, body, ignore_unavailable)
+                if nearest_within(body) is not False:
+                    found['_shards'] = {'total': 5, 'successful': 4, 'failed': 1}
+                return found
+        with pytest.raises(IndexFailed):
+            look_up(Client(places=[hit('Kolonia', sort=700.0)]), ALIASES, 19.0, 50.0, 100)
+
     def test_answers_missing(self):
         client = FakeClient()
         client.responses = client.responses[:2]
@@ -530,7 +582,9 @@ class TestAPlaceWithNoCentre:
     def test_nor_asked_for(self):
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
-        assert client.msearched[5]['query'] == {'bool': {'filter': [{'exists': {'field': 'center'}}]}}
+        assert nearest_bodies(client)[0]['query'] == {'bool': {'filter': [
+            {'exists': {'field': 'center'}},
+            {'geo_distance': {'distance': '5000m', 'center': {'lon': 19.0, 'lat': 50.0}}}]}}
 
 
 class TestTime:
@@ -539,7 +593,8 @@ class TestTime:
         client = FakeClient(places=[hit('Kolonia', sort=700.0)])
         look_up(client, ALIASES, 19.0, 50.0, 1000)
         bodies = [body for _, body in client.searched] + client.msearched[1::2]
-        assert len(bodies) == 1 + 2 + 1 + 4  # house, two more street steps, bordered places, msearch
+        # the house, two more street steps, the nearest places, the bordered, and the msearch's three
+        assert len(bodies) == 1 + 2 + 1 + 1 + 3
         assert all(body['timeout'] == '1500ms' for body in bodies)
 
     def test_none_when_none_is_set(self, settings):
