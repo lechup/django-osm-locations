@@ -160,13 +160,14 @@ def answer(*hits):
 
 class FakeClient:
     """
-    An index that answers the house search, the msearch after it, and a
-    street search for each further step: ``steps``, the streets each finds.
+    An index that answers the house search, the msearch after it, and each
+    search after that with the next of ``later``: a page of streets, of a
+    further step, or the places with a border.
     """
 
-    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, steps=()):
+    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, later=()):
         self.house = house
-        self.steps = list(steps)
+        self.later = list(later)
         self.responses = [answer(*streets), answer(*([holding] if holding else [])),
                           answer(*places), answer(*([hit('Polska')] if land else []))]
         self.searched = []
@@ -176,7 +177,7 @@ class FakeClient:
         self.searched.append((index, body))
         if index == ALIASES['addresses']:
             return answer(*([self.house] if self.house else []))
-        return answer(*(self.steps.pop(0) if self.steps else []))
+        return answer(*(self.later.pop(0) if self.later else []))
 
     def msearch(self, body):
         self.msearched = body
@@ -263,7 +264,7 @@ class TestLookUp:
         # the 100 m box, and a lane in that box's corner, 124 m off
         avenue = street('Aleja', [18.9, 50.00099], [19.1, 50.00099])
         lane = street('Zaułek', [19.0012, 50.0008], [19.0012, 50.00085])
-        client = FakeClient(streets=[lane], steps=[[lane, avenue]])
+        client = FakeClient(streets=[lane], later=[[lane, avenue]])
         [(found, distance, accuracy)] = look_up(client, ALIASES, 19.0, 50.0, 1000)
         assert found['_source']['name'] == 'Aleja'
         assert distance == pytest.approx(0.00099 * NORTH, rel=1e-6)
@@ -273,7 +274,7 @@ class TestLookUp:
         assert envelopes(client.msearched[1]) == boxes_around(19.0, 50.0, 100)
 
     def test_no_street_in_any_step_the_place(self):
-        client = FakeClient(holding=hit('Testowo', type='places'), steps=[[], []])
+        client = FakeClient(holding=hit('Testowo', type='places'), later=[[], []])
         [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 1000)
         assert found['_source']['name'] == 'Testowo'
         assert [body['query']['bool']['filter'][0]['bool']['should'][0]['geo_shape']['geometry']['shape']
@@ -322,11 +323,47 @@ class TestLookUp:
         look_up(client, ALIASES, 19.0, 50.0, 100)
         assert client.msearched[6]['index'] == 'test-countries,test-country-subareas'
 
-    def test_the_places_leave_out_the_twins_of_districts(self):
+    def test_the_twin_of_a_district_is_a_place_here(self):
+        # search leaves it out for its district, which is not asked here
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
         for body in (client.msearched[3], client.msearched[5]):
-            assert body['query']['bool']['must_not'] == [{'exists': {'field': 'twin_of'}}]
+            assert 'must_not' not in body['query'].get('bool', {})
+
+    def test_streets_are_read_a_page_at_a_time(self):
+        # a full page of lanes in the corners of the box, and on the next
+        # page the street that passes 22 m off
+        corner = [street('Narożna {}'.format(n), [19.0012, 50.0008], [19.0012, 50.00085])
+                  for n in range(STREETS_READ)]
+        for n, lane in enumerate(corner):
+            lane['sort'] = [float(n), lane['_source']['name'], n]
+        client = FakeClient(streets=corner, later=[[street('Bliska', [18.99, 50.0002], [19.01, 50.0002])]])
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert found['_source']['name'] == 'Bliska'
+        [(index, body)] = client.searched[1:]
+        assert index == 'test-streets'
+        assert body['search_after'] == [99.0, 'Narożna 99', 99]
+
+    def test_a_border_nearer_than_the_ten_nearest_centres(self):
+        # ten hamlets 2.5 km and more; a town's border 1 km off, its centre
+        # too far to be among them
+        hamlets = [hit('Przysiółek {}'.format(n), sort=2500.0 + n) for n in range(PLACES_READ)]
+        town = bordered('Miasto', 6000.0, 0, 0, 0, 0)
+        town['_source']['geometry']['coordinates'][0][0] = [
+            [19.0 + 1000 / EAST_AT_50, 49.98], [19.2, 49.98], [19.2, 50.02],
+            [19.0 + 1000 / EAST_AT_50, 50.02], [19.0 + 1000 / EAST_AT_50, 49.98]]
+        client = FakeClient(places=hamlets, later=[[town]])
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert found['_source']['name'] == 'Miasto'
+        assert distance == pytest.approx(1000.0, abs=0.5)
+        [(index, body)] = client.searched[1:]
+        assert index == 'test-places'
+        assert envelopes(body) == boxes_around(19.0, 50.0, 2500.0)
+
+    def test_no_border_nearer_the_nearest_point(self):
+        client = FakeClient(places=[hit('Kolonia', sort=714.7)], later=[[]])
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert (found['_source']['name'], distance) == ('Kolonia', 714.7)
 
     def test_the_smallest_place_that_holds_it(self):
         client = FakeClient()

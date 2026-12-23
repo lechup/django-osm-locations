@@ -21,7 +21,6 @@ outline, which this measures, from the geometry the document carries.
 import math
 import re
 
-from ..utils.twins import TWIN_OF
 from .queries import LIST_EXCLUDES, QueryError, parse_point, source_fields
 
 #: How far a house may be and still be the one at the point, when the request
@@ -30,21 +29,26 @@ from .queries import LIST_EXCLUDES, QueryError, parse_point, source_fields
 DEFAULT_RADIUS_M = 100
 #: How far one may ask.
 MAX_RADIUS_M = 1000
-#: The streets read for the one nearest the point: those whose line passes
-#: within a step, by how near their centre is. The index sorts a street by
-#: its centre only, which says little of a long one running by; so the
-#: streets are looked for a step at a time -- 100 m, 300 m, then the radius
-#: -- and the first step with any finds the nearest of them all: a street
-#: not in a step's box is farther than the step. Within 100 m of a point
-#: there are never as many as this; within a kilometre of a town's centre
-#: there are hundreds, and a long avenue running by with its centre far
-#: off was one too many.
+#: The streets read in one page. The index sorts a street by its centre
+#: only, which says little of a long one running by; so every street whose
+#: line passes through a box round the point is read, a page at a time, and
+#: measured. The boxes grow a step at a time -- 100 m, 300 m, then the
+#: radius -- and the first step with a street within it has the nearest of
+#: them all: a street not in a step's box is farther than the step. Within
+#: 100 m there is one page; within a kilometre of a town's centre there are
+#: several.
 STREETS_READ = 100
 STREET_STEPS_M = (100, 300)
-#: The places read for the nearest, where no border holds the point: by how
-#: near their centre is, and then measured -- a town whose border is a
-#: kilometre off and its centre three is nearer than a village four away.
+#: The most read from one box, streets or places: a bound on one request,
+#: and far more than any box a radius allows holds.
+MOST_STREETS = 2000
+#: The places read by their centre, where no border holds the point: the
+#: nearest of them measured -- a border by its outline, a point by itself --
+#: says how far to look for a border nearer still. A place's centre is
+#: inside its border, so its border is no farther than its centre.
 PLACES_READ = 10
+#: The most places with a border read from the box that finds them.
+MOST_PLACES = 200
 #: What ``accuracy_m`` is when there is no house to measure it by.
 UNKNOWN = 'Unknown'
 #: The mean radius of the Earth, the one OpenSearch measures an arc with, so
@@ -141,21 +145,23 @@ def street_body(lon, lat, metres, read):
         'query': {'bool': {'filter': [{'bool': {'should': [
             {'geo_shape': {'geometry': {'shape': box, 'relation': 'intersects'}}}
             for box in boxes_around(lon, lat, metres)], 'minimum_should_match': 1}}]}},
-        'sort': [by_distance(lon, lat), {'slug': 'asc'}],
+        'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': STREETS_READ,
         '_source': read,
     }
 
 
 def holding_place_body(lon, lat, read):
-    """The smallest place whose border holds the point."""
+    """
+    The smallest place whose border holds the point.
+
+    A place that is the twin of a district (utils.twins) is a place here:
+    search leaves it out for the district, which answers for both, and no
+    district is asked here.
+    """
     return {
-        'query': {'bool': {
-            'filter': [{'geo_shape': {'geometry': {
-                'shape': {'type': 'point', 'coordinates': [lon, lat]}, 'relation': 'intersects'}}}],
-            # a district's twin is the district: see utils.twins
-            'must_not': [{'exists': {'field': TWIN_OF}}],
-        }},
+        'query': {'bool': {'filter': [{'geo_shape': {'geometry': {
+            'shape': {'type': 'point', 'coordinates': [lon, lat]}, 'relation': 'intersects'}}}]}},
         'sort': [{'area': {'order': 'asc', 'missing': '_last'}}, {'slug': 'asc'}],
         'size': 1,
         '_source': read,
@@ -165,9 +171,21 @@ def holding_place_body(lon, lat, read):
 def nearest_places_body(lon, lat, read):
     """The places whose centres are nearest the point, to be measured."""
     return {
-        'query': {'bool': {'must_not': [{'exists': {'field': TWIN_OF}}]}},
-        'sort': [by_distance(lon, lat), {'slug': 'asc'}],
+        'query': {'match_all': {}},
+        'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': PLACES_READ,
+        '_source': read,
+    }
+
+
+def bordered_places_body(lon, lat, metres, read):
+    """The places whose border passes within ``metres``, or the corners of the box round it."""
+    return {
+        'query': {'bool': {'filter': [{'bool': {'should': [
+            {'geo_shape': {'geometry': {'shape': box, 'relation': 'intersects'}}}
+            for box in boxes_around(lon, lat, metres)], 'minimum_should_match': 1}}]}},
+        'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
+        'size': STREETS_READ,
         '_source': read,
     }
 
@@ -244,6 +262,22 @@ def _hits(answer):
     return (answer.get('hits') or {}).get('hits') or []
 
 
+def read_all(client, alias, body, most, first=None):
+    """
+    The hits of ``body``, a page at a time, to ``most``. ``first``: the
+    answer for its first page, where that was asked already.
+    """
+    hits = []
+    answer = first if first is not None else client.search(index=alias, body=body, ignore_unavailable=True)
+    while True:
+        page = _hits(answer)
+        hits.extend(page)
+        if len(page) < body['size'] or len(hits) >= most:
+            return hits
+        answer = client.search(index=alias, body=dict(body, search_after=page[-1]['sort']),
+                               ignore_unavailable=True)
+
+
 def distance_to(lon, lat, hit):
     """
     Metres from (lon, lat) to ``hit``: to its geometry, its line or its
@@ -303,17 +337,21 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         lines.extend([{'index': index, 'ignore_unavailable': True}, body])
     streets, holding, places, land = client.msearch(body=lines).get('responses') or [None] * 4
 
-    for step in steps:
-        if step != steps[0]:
-            streets = client.search(index=aliases['streets'], body=street_body(lon, lat, step, measured),
-                                    ignore_unavailable=True)
-        found = nearest(lon, lat, _hits(streets), step, include_geometry)
+    for number, step in enumerate(steps):
+        hits = read_all(client, aliases['streets'], street_body(lon, lat, step, measured), MOST_STREETS,
+                        first=streets if number == 0 else None)
+        found = nearest(lon, lat, hits, step, include_geometry)
         if found:
             return [found + (UNKNOWN,)]
     for hit in _hits(holding):
         return [(hit, 0.0, UNKNOWN)]
-    if _hits(land):
-        found = nearest(lon, lat, _hits(places), include_geometry=include_geometry)
-        if found:
-            return [found + (UNKNOWN,)]
-    return []
+    if not _hits(land):
+        return []
+    found = nearest(lon, lat, _hits(places), include_geometry=True)
+    if not found:
+        return []
+    # a border nearer than the nearest measured passes through the box of it
+    bordered = read_all(client, aliases['places'], bordered_places_body(lon, lat, found[1], measured),
+                        MOST_PLACES)
+    found = nearest(lon, lat, [found[0]] + bordered, include_geometry=include_geometry)
+    return [found + (UNKNOWN,)]

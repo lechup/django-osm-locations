@@ -171,6 +171,14 @@ class TestAStreet:
         assert 'geometry' not in at(client, *self.POINT)
         assert at(client, *self.POINT, geometry='true')['geometry']['type'] == 'MultiLineString'
 
+    def test_a_page_at_a_time(self, client, monkeypatch):
+        # a page of one: the street is on the first, and the second is asked
+        # after it, by its distance, slug and id
+        from django_osm_locations.api import reverse as module
+        monkeypatch.setattr(module, 'STREETS_READ', 1)
+        result = at(client, *self.POINT)
+        assert (result['type'], result['name']) == ('streets', 'Długa')
+
     def test_beyond_the_radius_the_place(self, client):
         result = at(client, *self.POINT, radius='50m')
         assert (result['type'], result['name']) == ('places', 'Testowo')
