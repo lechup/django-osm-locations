@@ -412,7 +412,7 @@ class LocationIndex:
 
     def _ancestry(self, obj):
         """
-        Denormalised ancestry as ``[[slug, name], ...]`` per level, flattened
+        Denormalised ancestry as ``[[name, slug], ...]`` per level, flattened
         into something OpenSearch can filter and search.
         """
         entries = []
