@@ -1213,10 +1213,13 @@ draws the same curve, just later:
 | 12G | 32% | 8 min in | 0.25GB |
 
 The import's own memory never moved. There is nothing there to cap, so
-`import-guarded` asks for no `MemoryMax` by default. What bounds it instead is
+`import-guarded` asks for no `MemoryMax` by default where its watchdog runs.
+Where it cannot (below), nothing watches the pressure a cap makes and the cap
+is the only bound left, so there it is 8G (`UNWATCHED_LIMIT`). What bounds it instead is
 `MemorySwapMax=0` — runaway anonymous memory shows up as pressure at once
 instead of disappearing into swap — and the watchdog. Pass `LIMIT=16G` to ask
-for a cap anyway, keeping it well above the extract's node table.
+for a cap anyway, keeping it well above the extract's node table, or
+`LIMIT=infinity` for none.
 
 **Turn `DEBUG` off.** With it on, Django keeps the last 9000 statements it ran,
 fully interpolated, so that `connection.queries` can be inspected. One
@@ -1280,8 +1283,8 @@ systemctl --user show-environment         # is there a user manager to kill in?
 
 | Situation | What it uses |
 |---|---|
-| root on a systemd host | a **system scope**, in `system.slice` — outside the user manager oomd watches, which is the best place for an unattended import. No watchdog runs there, so `make import-guarded` caps it at `IMPORT_LIMIT` (8G) unless `LIMIT` is given |
-| ordinary login or SSH session | a **user scope** with the watchdog, uncapped unless `LIMIT` is given |
+| root on a systemd host | a **system scope**, in `system.slice` — outside the user manager oomd watches, which is the best place for an unattended import |
+| ordinary login or SSH session | a **user scope**, under the user manager, with the watchdog |
 | no systemd — container, CI | the command as it is, and a warning that there is no cap |
 
 oomd has a second rule, on swap usage, which kills the heaviest swap user in
@@ -1290,9 +1293,10 @@ the pressure rule is live out of the box, and the watchdog reports swap in its
 trace rather than acting on it. If you turned that rule on, watch swap too.
 
 The watchdog stands down rather than refusing when there is nothing to
-outrun: no `user@N.service` above the process, no readable `memory.pressure`
-(cgroup v1, or PSI off), or no `systemd-oomd`. It finds the user manager by
-walking up its own cgroup, so a uid other than 1000 is fine.
+outrun: no user manager, no readable `memory.pressure` (cgroup v1, or PSI
+off), or no `systemd-oomd`. It finds the user manager by walking up its own
+cgroup, or, from a session scope beside it (an SSH login), by asking
+`systemctl --user`, so a uid other than 1000 is fine.
 
 `make import` only wraps the command when `systemctl --user` answers, which
 over SSH as an ordinary user it does and as root it usually does not — so as

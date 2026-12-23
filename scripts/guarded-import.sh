@@ -48,8 +48,13 @@ fi
 # shows up as pressure immediately rather than disappearing into swap, and the
 # watchdog below, which stops it at THRESHOLD (30%) while oomd fires at 50%.
 #
-# Set LIMIT to ask for one anyway; keep it well above the extract's node table,
-# 16 bytes a node.
+# That is where the watchdog runs. Where it cannot (see below) nothing watches
+# the pressure a cap makes, and the cap is the only bound left past
+# MemorySwapMax=0, so there it is UNWATCHED_LIMIT, 8G.
+#
+# Set LIMIT to ask for one anyway -- keep it well above the extract's node
+# table, 16 bytes a node -- or LIMIT=infinity for none wherever it runs.
+LIMIT_GIVEN=${LIMIT+yes}
 LIMIT=${LIMIT:-}
 # oomd fires at 50%; stop well before it, and only on a sustained reading --
 # a single spike is what page cache filling looks like and is harmless.
@@ -75,20 +80,30 @@ manager_cgroup() {
         esac
         path=${path%/*}
     done
+    # An SSH login, or a terminal some desktops start, is a session scope
+    # beside the user manager, not under it -- but the user scope the import
+    # runs in is under it, and that is where oomd's rule bites. Ask it.
+    if [ "$(id -u)" != 0 ]; then
+        path=$(systemctl --user show -p ControlGroup --value 2>/dev/null)
+        case "${path##*/}" in
+            user@*.service) [ -d "/sys/fs/cgroup$path" ] && echo "/sys/fs/cgroup$path" && return 0 ;;
+        esac
+    fi
     return 1
 }
 
 # Three reasons there may be nothing to watch, and none of them is a reason to
 # refuse the import:
 #
-#   * no user@N.service above us -- a system service, a container, a server
-#     where root has no user manager: oomd's user-pressure rule cannot reach us
+#   * no user manager above us or answering -- a system service, a container,
+#     a server where root has no user manager: oomd's user-pressure rule
+#     cannot reach us
 #   * no memory.pressure -- cgroup v1, or PSI off in the kernel: oomd needs PSI
 #     to act on pressure, so it cannot fire this way either
 #   * systemd-oomd not installed or not running -- Ubuntu ships it in its own
 #     package, WantedBy=multi-user.target, so a server has it only if installed
 #
-# In each case the cap still applies and the watchdog simply has nothing to do.
+# In each case the watchdog has nothing to do, and the cap is what is left.
 MANAGER=$(manager_cgroup || true)
 PRESSURE=""
 if [ -n "$MANAGER" ] && [ -r "$MANAGER/memory.pressure" ]; then
@@ -133,6 +148,17 @@ sweep_index
 # and needs root; a user scope is what a desktop login has. With no systemd at
 # all -- a container, a CI runner -- run the command as it is and say so,
 # because a missing cap is worth knowing about.
+MODE=plain
+if [ "$(id -u)" = 0 ] && systemctl is-system-running >/dev/null 2>&1; then
+    MODE="system scope"
+elif systemctl --user show-environment >/dev/null 2>&1; then
+    MODE="user scope"
+fi
+# no watchdog, so the cap is the bound (see LIMIT above)
+if [ -z "$LIMIT_GIVEN" ] && [ -z "$PRESSURE" ] && [ "$MODE" != plain ]; then
+    LIMIT=${UNWATCHED_LIMIT:-8G}
+fi
+
 LIMITS=(-p MemorySwapMax=0)
 [ -n "$LIMIT" ] && LIMITS+=(-p MemoryMax="$LIMIT")
 # Behind the desktop for CPU and disk: an import runs for hours on a machine
@@ -142,14 +168,10 @@ LIMITS=(-p MemorySwapMax=0)
 LIMITS+=(-p CPUWeight="${CPU_WEIGHT:-20}" -p IOWeight="${IO_WEIGHT:-20}" --nice="${NICE:-19}")
 
 SCOPE=()
-MODE=plain
-if [ "$(id -u)" = 0 ] && systemctl is-system-running >/dev/null 2>&1; then
-    SCOPE=(systemd-run --scope "${LIMITS[@]}" --unit="$UNIT" --quiet --)
-    MODE="system scope"
-elif systemctl --user show-environment >/dev/null 2>&1; then
-    SCOPE=(systemd-run --user --scope "${LIMITS[@]}" --unit="$UNIT" --quiet --)
-    MODE="user scope"
-fi
+case "$MODE" in
+    "system scope") SCOPE=(systemd-run --scope "${LIMITS[@]}" --unit="$UNIT" --quiet --) ;;
+    "user scope")   SCOPE=(systemd-run --user --scope "${LIMITS[@]}" --unit="$UNIT" --quiet --) ;;
+esac
 
 # Say which guards are actually in force, in one place, because "cap only" and
 # "no cap" in the same breath is how you end up believing the wrong one.

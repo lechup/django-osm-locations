@@ -56,13 +56,11 @@ ISO           ?=
 IMPORT_LIMIT  ?= 8G
 CAPPED        := $(shell systemctl --user show-environment >/dev/null 2>&1 \
                    && echo systemd-run --user --scope -p MemoryMax=$(IMPORT_LIMIT) --quiet --)
-# import-guarded in a user scope asks for no cap unless LIMIT is given: the
-# page cache of the node index fills any cap, and the cap's own reclaim is the
-# pressure oomd kills on, which the watchdog outruns instead (see
-# scripts/guarded-import.sh). As root it runs in a system scope, where oomd
-# does not look and no watchdog runs: there the cap is the only bound, so it
-# keeps IMPORT_LIMIT. LIMIT=16G make import-guarded france asks for one either way.
-LIMIT         ?= $(if $(filter 0,$(shell id -u)),$(IMPORT_LIMIT),)
+# import-guarded passes LIMIT only where it is given, and leaves the default to
+# scripts/guarded-import.sh, which knows whether its watchdog can run: no cap
+# where it does (the node index's page cache fills any cap, and the cap's own
+# reclaim is the pressure oomd kills on), 8G where it cannot.
+# LIMIT=16G make import-guarded france asks for one, LIMIT=infinity for none.
 
 # GeoDjango needs GDAL and GEOS. Without the system packages (gdal-bin,
 # libgeos-c1v5) the copies bundled in the pyogrio and shapely wheels serve,
@@ -148,7 +146,7 @@ import: local-up  ## Import extracts: make import poland norway
 	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_import $(COUNTRY)
 
 import-guarded: local-up  ## Import unattended, watching oomd: make import-guarded france
-	$(LOCAL_ENV) PYTHON=$(PYTHON) LIMIT=$(LIMIT) ./scripts/guarded-import.sh $(COUNTRY)
+	$(LOCAL_ENV) PYTHON=$(PYTHON) $(if $(LIMIT),LIMIT=$(LIMIT)) ./scripts/guarded-import.sh $(COUNTRY)
 
 update: local-up  ## Fetch OSM diffs and reimport: make update poland
 	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_update $(COUNTRY)
