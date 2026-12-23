@@ -184,7 +184,7 @@ class TestAncestry:
         """Twenty streets in one town share its place, subarea and country."""
         hits = [self._hit(), self._hit()]
         assert ancestor_keys(hits) == {
-            ('countries', 'united-kingdom'), ('country-subareas', 'england'),
+            ('countries', None, 'united-kingdom'), ('country-subareas', 'united-kingdom', 'england'),
         }
 
     def test_every_level_maps_to_an_index(self):
@@ -194,19 +194,19 @@ class TestAncestry:
     def test_ancestry_is_translated(self):
         hits = [self._hit()]
         apply_language(hits, 'pl', {
-            ('countries', 'united-kingdom'): 'Wielka Brytania',
-            ('country-subareas', 'england'): 'Anglia',
+            ('countries', None, 'united-kingdom'): 'Wielka Brytania',
+            ('country-subareas', 'united-kingdom', 'england'): 'Anglia',
         })
         assert hits[0]['ancestry_names'] == ['Wielka Brytania', 'Anglia']
 
     def test_an_untranslated_ancestor_keeps_its_name(self):
         hits = [self._hit()]
-        apply_language(hits, 'pl', {('countries', 'united-kingdom'): 'Wielka Brytania'})
+        apply_language(hits, 'pl', {('countries', None, 'united-kingdom'): 'Wielka Brytania'})
         assert hits[0]['ancestry_names'] == ['Wielka Brytania', 'England']
 
     def test_slugs_are_identifiers_and_do_not_move(self):
         hits = [self._hit()]
-        apply_language(hits, 'pl', {('countries', 'united-kingdom'): 'Wielka Brytania'})
+        apply_language(hits, 'pl', {('countries', None, 'united-kingdom'): 'Wielka Brytania'})
         assert [e['slug'] for e in hits[0]['ancestry']] == ['united-kingdom', 'england']
 
     def test_without_a_language_nothing_is_touched(self):
@@ -233,7 +233,7 @@ class TestAnAddressKeepsItsName:
 
     def test_its_ancestry_is_still_translated(self):
         hit = self._address()
-        apply_language([hit], 'en', {('countries', 'polska'): 'Poland'})
+        apply_language([hit], 'en', {('countries', None, 'polska'): 'Poland'})
         assert hit['name'] == 'Marszałkowska 81'
         assert hit['ancestry_names'] == ['Poland']
 
@@ -243,20 +243,42 @@ class TestAnAddressKeepsItsName:
         assert hit['name'] == 'Marshal Street'
 
 
+def clauses_of(query):
+    """``[(country or None, slugs)]`` of an ancestor-names query."""
+    found = []
+    for clause in query.get('bool', {}).get('should') or [query]:
+        if 'terms' in clause:
+            found.append((None, clause['terms']['slug']))
+        else:
+            terms, term = clause['bool']['filter']
+            found.append((term['term']['ancestry_slugs'], terms['terms']['slug']))
+    return found
+
+
 class FakeSearch:
-    """Answers a slug query with the names it was given, and counts the asking."""
+    """
+    Answers a slug query with the names it was given -- ``{slug: names}``,
+    or ``{(country, slug): names}`` for a namesake -- and counts the asking.
+    """
 
     def __init__(self, names, fail=False):
         self.names, self.fail, self.asked = names, fail, []
 
     def search(self, index, body, ignore_unavailable):
-        slugs = body['query']['terms']['slug']
-        self.asked.append((index, sorted(slugs)))
+        clauses = clauses_of(body['query'])
+        self.asked.append((index, sorted(slug for _, slugs in clauses for slug in slugs)))
         if self.fail:
             raise RuntimeError('no such index')
-        return {'hits': {'hits': [
-            {'_source': {'slug': slug, 'names': self.names[slug]}}
-            for slug in slugs if slug in self.names]}}
+        hits = []
+        for key, names in self.names.items():
+            country, slug = key[:2] if isinstance(key, tuple) else (None, key)
+            # a name given by slug alone is in whichever country asks
+            matched = [wanted for wanted, slugs in clauses
+                       if slug in slugs and (wanted is None or country in (None, wanted))]
+            if matched:
+                within = [country] if country else [wanted for wanted in matched if wanted]
+                hits.append({'_source': {'slug': slug, 'names': names, 'ancestry_slugs': within}})
+        return {'hits': {'hits': hits[:body['size']]}}
 
 
 class TestAncestorNamesAreRemembered:
@@ -266,7 +288,7 @@ class TestAncestorNamesAreRemembered:
     suggestion from 10 ms to 190 ms.
     """
 
-    KEYS = {('countries', 'polska'), ('places', 'krakow')}
+    KEYS = {('countries', None, 'polska'), ('places', 'polska', 'krakow')}
     NAMES = {'polska': {'en': 'Poland', 'de': 'Polen'}, 'krakow': {'de': 'Krakau'}}
 
     @pytest.fixture(autouse=True)
@@ -281,41 +303,90 @@ class TestAncestorNamesAreRemembered:
         client = FakeSearch(self.NAMES)
         first = fetch_ancestor_names(client, self.KEYS, 'en', 'p')
         second = fetch_ancestor_names(client, self.KEYS, 'en', 'p')
-        assert first == second == {('countries', 'polska'): 'Poland'}
+        assert first == second == {('countries', None, 'polska'): 'Poland'}
         assert len(client.asked) == 2    # an index each, the first time only
 
     def test_an_ancestor_without_a_translation_is_remembered_as_that(self):
         client = FakeSearch(self.NAMES)
-        fetch_ancestor_names(client, {('places', 'krakow')}, 'en', 'p')
-        assert fetch_ancestor_names(client, {('places', 'krakow')}, 'en', 'p') == {}
+        fetch_ancestor_names(client, {('places', 'polska', 'krakow')}, 'en', 'p')
+        assert fetch_ancestor_names(client, {('places', 'polska', 'krakow')}, 'en', 'p') == {}
         assert len(client.asked) == 1
 
     def test_only_what_is_not_known_is_asked(self):
         client = FakeSearch(self.NAMES)
-        fetch_ancestor_names(client, {('countries', 'polska')}, 'de', 'p')
+        fetch_ancestor_names(client, {('countries', None, 'polska')}, 'de', 'p')
         found = fetch_ancestor_names(client, self.KEYS, 'de', 'p')
-        assert found == {('countries', 'polska'): 'Polen', ('places', 'krakow'): 'Krakau'}
+        assert found == {('countries', None, 'polska'): 'Polen', ('places', 'polska', 'krakow'): 'Krakau'}
         assert client.asked == [('p-countries', ['polska']), ('p-places', ['krakow'])]
 
     def test_each_language_and_each_prefix_on_its_own(self):
         client = FakeSearch(self.NAMES)
-        assert fetch_ancestor_names(client, {('countries', 'polska')}, 'en', 'p') == {
-            ('countries', 'polska'): 'Poland'}
-        assert fetch_ancestor_names(client, {('countries', 'polska')}, 'de', 'p') == {
-            ('countries', 'polska'): 'Polen'}
-        fetch_ancestor_names(client, {('countries', 'polska')}, 'de', 'other')
+        assert fetch_ancestor_names(client, {('countries', None, 'polska')}, 'en', 'p') == {
+            ('countries', None, 'polska'): 'Poland'}
+        assert fetch_ancestor_names(client, {('countries', None, 'polska')}, 'de', 'p') == {
+            ('countries', None, 'polska'): 'Polen'}
+        fetch_ancestor_names(client, {('countries', None, 'polska')}, 'de', 'other')
         assert len(client.asked) == 3
 
     def test_a_failure_is_not_remembered(self):
         broken = FakeSearch(self.NAMES, fail=True)
-        assert fetch_ancestor_names(broken, {('countries', 'polska')}, 'en', 'p') == {}
+        assert fetch_ancestor_names(broken, {('countries', None, 'polska')}, 'en', 'p') == {}
         working = FakeSearch(self.NAMES)
-        assert fetch_ancestor_names(working, {('countries', 'polska')}, 'en', 'p') == {
-            ('countries', 'polska'): 'Poland'}
+        assert fetch_ancestor_names(working, {('countries', None, 'polska')}, 'en', 'p') == {
+            ('countries', None, 'polska'): 'Poland'}
 
     def test_no_timeout_asks_each_time(self, settings):
         settings.LOCATIONS_ANCESTOR_NAMES_CACHE_TIMEOUT = 0
         client = FakeSearch(self.NAMES)
-        fetch_ancestor_names(client, {('countries', 'polska')}, 'en', 'p')
-        fetch_ancestor_names(client, {('countries', 'polska')}, 'en', 'p')
+        fetch_ancestor_names(client, {('countries', None, 'polska')}, 'en', 'p')
+        fetch_ancestor_names(client, {('countries', None, 'polska')}, 'en', 'p')
         assert len(client.asked) == 2
+
+
+class TestANamesakeInAnotherCountry:
+    """
+    A slug is a name, and one name is in many countries: looked up under the
+    alias of all of them, one country's namesake answered for another's.
+    """
+
+    @pytest.fixture(autouse=True)
+    def empty_cache(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        yield
+        cache.clear()
+
+    NAMES = {('united-kingdom', 'london'): {'pl': 'Londyn'},
+             ('canada', 'london'): {'fr': 'London (Ontario)'}}
+
+    def hit(self, country):
+        return {'type': 'streets', 'name': 'Oxford Street', 'ancestry': [
+            {'level': 'country', 'slug': country, 'name': country},
+            {'level': 'place', 'slug': 'london', 'name': 'London'}]}
+
+    def test_each_in_its_own_country(self):
+        hits = [self.hit('united-kingdom'), self.hit('canada')]
+        client = FakeSearch(self.NAMES)
+        found = fetch_ancestor_names(client, ancestor_keys(hits), 'pl', 'p')
+        assert found == {('places', 'united-kingdom', 'london'): 'Londyn'}
+        apply_language(hits, 'pl', found)
+        assert [hit['ancestry_names'][1] for hit in hits] == ['Londyn', 'London']
+
+    def test_one_query_for_both(self):
+        hits = [self.hit('united-kingdom'), self.hit('canada')]
+        client = FakeSearch(self.NAMES)
+        fetch_ancestor_names(client, ancestor_keys(hits), 'pl', 'p')
+        assert [asked for asked in client.asked if asked[0] == 'p-places'] == [('p-places', ['london', 'london'])]
+
+    def test_room_for_namesakes_in_one_country(self):
+        # asking for as many documents as slugs let two Londons of one
+        # country crowd out the slug asked beside them
+        names = {('united-kingdom', 'london', 1): {'pl': 'Londyn'},
+                 ('united-kingdom', 'london', 2): {'pl': 'Londyn'},
+                 ('united-kingdom', 'york'): {'pl': 'Jork'}}
+        hit = {'type': 'streets', 'ancestry': [{'level': 'country', 'slug': 'united-kingdom'},
+                                               {'level': 'place', 'slug': 'london'},
+                                               {'level': 'place', 'slug': 'york'}]}
+        found = fetch_ancestor_names(FakeSearch(names), ancestor_keys([hit]), 'pl', 'p')
+        assert found[('places', 'united-kingdom', 'york')] == 'Jork'

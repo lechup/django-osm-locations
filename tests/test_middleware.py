@@ -98,3 +98,50 @@ def test_foreign_host_redirects_to_root():
     response = middleware(request_for('evil.com'))
     assert response.status_code == 301
     assert response['Location'] == 'http://example.com'
+
+
+@pytest.mark.django_db
+class TestWhichPlaceAnswers:
+    """Only places not merged answer, as only those are searched."""
+
+    @pytest.fixture
+    def places(self):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Place
+
+        kept = Place.objects.create(name='Wieliczka', slug='wieliczka', center=Point(20.06, 49.98))
+        twin = Place.objects.create(name='Wieliczka', slug='wieliczka', center=Point(20.061, 49.981))
+        twin.mark_as_merged(kept)
+        old = Place.objects.create(name='Wieliczka Stara', slug='wieliczka-stara', center=Point(20.07, 49.99))
+        old.mark_as_merged(kept)
+        return kept
+
+    def answer(self, host):
+        captured = {}
+
+        def view(request):
+            from django.http import HttpResponse
+
+            captured['place'] = request.place
+            return HttpResponse('ok')
+
+        with override_settings(ROOT_URL='example.com'):
+            response = PlaceSubdomainMiddleware(view)(request_for(host))
+        return response, captured.get('place')
+
+    def test_a_merged_twin_is_not_a_500(self, places):
+        response, place = self.answer('wieliczka.example.com')
+        assert response.status_code == 200
+        assert place == places
+
+    def test_a_merged_place_redirects_to_where_it_went(self, places):
+        response, _ = self.answer('wieliczka-stara.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://wieliczka.example.com/'
+
+    def test_nothing_is_a_404(self, places):
+        from django.http import Http404
+
+        with pytest.raises(Http404):
+            self.answer('nigdzie.example.com')

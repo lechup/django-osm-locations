@@ -758,6 +758,7 @@ class TestMistakes:
         {'bbox': 'a,b,c,d'},
         {'near': '19.94'},
         {'page': '0'},
+        {'page': '501'},
         {'page_size': 'dużo'},
         {'admin_level': 'cztery'},
     ])

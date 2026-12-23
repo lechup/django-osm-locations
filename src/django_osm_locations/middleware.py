@@ -1,6 +1,5 @@
 from django.conf import settings
 from django.http import Http404, HttpResponsePermanentRedirect
-from django.shortcuts import get_object_or_404
 from django.utils.encoding import iri_to_uri
 
 from .conf import get_reserved_subdomains, old_slug_redirects
@@ -55,12 +54,27 @@ class PlaceSubdomainMiddleware:
         Attach the place for ``request.subdomain``.
 
         Returns a redirect response when the subdomain is a suffixed variant of
-        a real place (``krakow-2`` -> ``krakow``), otherwise ``None``. Raises
-        ``Http404`` when nothing matches.
+        a real place (``krakow-2`` -> ``krakow``), or the slug of a duplicate
+        merged into another, otherwise ``None``. Raises ``Http404`` when
+        nothing matches.
+
+        Only places not merged answer, as only those are searched: a merged
+        duplicate is the place it was merged into, and two rows with one slug
+        were a MultipleObjectsReturned, a 500. Of namesakes left with one slug
+        -- in two countries of one database -- the first by id answers.
         """
+        places = Place.objects.not_merged()
         try:
-            request.place = get_object_or_404(Place.objects.all(), slug=request.subdomain)
+            request.place = places.filter(slug=request.subdomain).order_by('pk').first()
+            if request.place is None:
+                raise Http404('No place {}'.format(request.subdomain))
         except Http404:
+            merged = Place.objects.merged().filter(slug=request.subdomain, merged_into__isnull=False) \
+                .select_related('merged_into').order_by('pk').first()
+            if merged is not None and merged.merged_into.slug != request.subdomain:
+                return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
+                    self.get_protocol(request), merged.merged_into.slug, settings.ROOT_URL,
+                    request.get_full_path()))
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
                 # cutting the id off finds whichever Wieliczka has the bare slug
@@ -73,7 +87,7 @@ class PlaceSubdomainMiddleware:
                         request.get_full_path()))
             parts = request.subdomain.split('-')
             if len(parts) == 2 and parts[0]:
-                place = Place.objects.filter(slug=parts[0]).first()
+                place = places.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
                     request.place = place
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
