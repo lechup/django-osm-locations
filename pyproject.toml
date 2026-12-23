@@ -71,6 +71,11 @@ dev = [
     "psycopg2-binary>=2.9",
     "pytest>=7.0",
     "pytest-django>=4.5",
+    # make build and make check
+    "build>=1.0",
+    # 6.1 reads Metadata-Version 2.4, which setuptools writes for a PEP 639 licence
+    "twine>=6.1",
+    "packaging>=24.2",
 ]
 
 [project.urls]

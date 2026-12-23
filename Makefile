@@ -56,6 +56,12 @@ ISO           ?=
 IMPORT_LIMIT  ?= 8G
 CAPPED        := $(shell systemctl --user show-environment >/dev/null 2>&1 \
                    && echo systemd-run --user --scope -p MemoryMax=$(IMPORT_LIMIT) --quiet --)
+# import-guarded caps at IMPORT_LIMIT unless LIMIT is given: LIMIT=16G for
+# more, LIMIT=infinity for none -- which, where the watchdog cannot run (over
+# SSH, as root), leaves nothing guarding the import; the script says so.
+# scripts/guarded-import.sh run on its own, as scripts/country-db.sh runs it,
+# asks for none, and says why.
+LIMIT         ?= $(IMPORT_LIMIT)
 
 # GeoDjango needs GDAL and GEOS. Without the system packages (gdal-bin,
 # libgeos-c1v5) the copies bundled in the pyogrio and shapely wheels serve,
@@ -141,7 +147,7 @@ import: local-up  ## Import extracts: make import poland norway
 	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_import $(COUNTRY)
 
 import-guarded: local-up  ## Import unattended, watching oomd: make import-guarded france
-	$(LOCAL_ENV) PYTHON=$(PYTHON) LIMIT=$(IMPORT_LIMIT) ./scripts/guarded-import.sh $(COUNTRY)
+	$(LOCAL_ENV) PYTHON=$(PYTHON) LIMIT=$(LIMIT) ./scripts/guarded-import.sh $(COUNTRY)
 
 update: local-up  ## Fetch OSM diffs and reimport: make update poland
 	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_update $(COUNTRY)
@@ -231,14 +237,19 @@ dbshell: local-up  ## psql against the persistent database
 bench:  ## Run the import hot-path benchmarks
 	DJANGO_SETTINGS_MODULE=tests.settings $(PYTHON) benchmarks/import_hotpaths.py
 
-build: clean  ## Build the wheel and sdist
+# dist/ also holds what is not rebuilt in seconds -- dist/snapshots, the packs,
+# and dist/slugs, the slugs each country was published with -- so only the
+# distributions themselves are removed, never the directory.
+DISTRIBUTIONS := dist/*.whl dist/*.tar.gz
+
+build: clean  ## Build the wheel and sdist (dist/snapshots and dist/slugs are kept)
 	$(PYTHON) -m build
 
 check: build  ## Verify the built distributions
-	$(PYTHON) -m twine check dist/*
+	$(PYTHON) -m twine check $(DISTRIBUTIONS)
 
-clean:  ## Remove build artefacts and caches
-	rm -rf build dist src/*.egg-info .pytest_cache
+clean:  ## Remove build artefacts and caches (dist/snapshots and dist/slugs are kept)
+	rm -rf build src/*.egg-info .pytest_cache $(DISTRIBUTIONS)
 	find . -name __pycache__ -type d -prune -not -path './.git/*' -exec rm -rf {} +
 
 

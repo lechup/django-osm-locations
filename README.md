@@ -1263,10 +1263,14 @@ draws the same curve, just later:
 | 12G | 32% | 8 min in | 0.25GB |
 
 The import's own memory never moved. There is nothing there to cap, so
-`import-guarded` asks for no `MemoryMax` by default. What bounds it instead is
+`scripts/guarded-import.sh` asks for no `MemoryMax` by default (and
+`scripts/country-db.sh` runs it so); `make import-guarded` keeps the
+`IMPORT_LIMIT` cap, 8G, unless `LIMIT` is given. What bounds it instead is
 `MemorySwapMax=0` — runaway anonymous memory shows up as pressure at once
-instead of disappearing into swap — and the watchdog. Pass `LIMIT=16G` to ask
-for a cap anyway, keeping it well above the extract's node table.
+instead of disappearing into swap — and the watchdog. Pass `LIMIT=16G` for another
+cap, keeping it well above the extract's node table, or `LIMIT=infinity` for
+none -- which, where the watchdog cannot run (below), leaves nothing guarding
+the import; the script warns when that is so.
 
 **Turn `DEBUG` off.** With it on, Django keeps the last 9000 statements it ran,
 fully interpolated, so that `connection.queries` can be inspected. One
@@ -1299,7 +1303,8 @@ choosing victims:
 ```bash
 make import-guarded france              # logs to local/import-<timestamp>.log
 THRESHOLD=20 make import-guarded france # stop earlier
-LIMIT=16G make import-guarded france    # ask for a cap as well
+LIMIT=16G make import-guarded france    # another cap than 8G
+LIMIT=infinity make import-guarded france  # no cap
 ```
 
 It exits 75 if it had to stop, so a wrapper can retry with a smaller limit.
