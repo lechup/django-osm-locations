@@ -126,6 +126,7 @@ LOCATIONS_OPENSEARCH_HOSTS = ["http://opensearch:9200"]
 | `/api/search/` | search across every location type |
 | `/api/places/`, `/api/streets/`, … | the same, restricted to one type |
 | `/api/<type>/<slug>/` | one location, with full geometry |
+| `/api/reverse/?point=lon,lat` | what is at a point: the nearest address, or street, or place (see [Reverse geocoding](#reverse-geocoding)) |
 
 Types are `countries`, `country-subareas`, `places`, `place-subareas`,
 `streets`, `addresses`.
@@ -193,6 +194,55 @@ lists by default because a country border per hit is a lot of JSON.
 
 Prefix matching is done with an edge n-gram analyser at index time, with
 `asciifolding`, so `munch` and `münch` both find *München*.
+
+### Reverse geocoding
+
+```
+GET /api/reverse/?point=19.9420,50.0645
+GET /api/reverse/?point=19.9420,50.0645&radius=50m&fields=suggest
+```
+
+`point` is `lon,lat`, as `near` and `prefer` take it. The answer is the
+nearest address within `radius` (100 m when not given, at most 1 km); where
+there is none, the nearest street whose line passes within it; where there is
+none of those either, the place the point is in — the smallest whose border
+holds it, unless a place drawn as a point inside that border, and in no
+other border that does not hold the point, is within 1 km (a village of a
+municipality drawn as one place: Bagenkop in Langeland), or,
+where no border does, the nearest place, by its border or, drawn as a point,
+by that point. A point that is in no country nor any division of
+one, out at sea, answers with nothing.
+
+The result is a search result, without `score`, with two more fields:
+
+| Field | Meaning |
+|---|---|
+| `distance_m` | metres from the point to the address; to the nearest point of the street's line; to a place's border, 0 inside it, or to its centre where it is drawn as a point |
+| `accuracy_m` | how sure the answer is, in metres: for an address its distance, and `"Unknown"` for a street or a place |
+
+```json
+{
+  "total": 1,
+  "results": [
+    {
+      "type": "addresses",
+      "name": "Floriańska 14",
+      "path": ["Polska", "województwo małopolskie", "Kraków", "Stare Miasto", "Floriańska", "Floriańska 14"],
+      "center": {"lon": 19.942, "lat": 50.0645},
+      "distance_m": 12.4,
+      "accuracy_m": 12.4
+    }
+  ]
+}
+```
+
+`fields`, `geometry` and `lang` work as they do for search. Where some
+shards failed, the answer is what the others found, with `"partial": true`.
+A 503 says a search was rejected outright or ran out of time, or the box
+round the point held more streets or places than are read (2000), rather
+than answering from part of it. Everything is
+read from the index, so any pack answers it: an address is a point there, the
+building it was drawn as averaged into one, and its distance is to that point.
 
 ### Relevance
 

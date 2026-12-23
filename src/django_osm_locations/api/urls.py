@@ -10,10 +10,11 @@ Wire into a project with::
 from django.urls import path
 
 from ..search.indexes import INDEXES
-from .views import DetailView, SearchView, type_view
+from .views import DetailView, ReverseView, SearchView, type_view
 
 urlpatterns = [
     path('search/', SearchView.as_view(), name='locations-search'),
+    path('reverse/', ReverseView.as_view(), name='locations-reverse'),
 ]
 
 # one listing endpoint per location type, e.g. /places/, /streets/
