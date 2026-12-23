@@ -71,6 +71,9 @@ dev = [
     "psycopg2-binary>=2.9",
     "pytest>=7.0",
     "pytest-django>=4.5",
+    # make build and make check
+    "build>=1.0",
+    "twine>=4.0",
 ]
 
 [project.urls]
