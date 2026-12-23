@@ -206,14 +206,15 @@ GET /api/reverse/?point=19.9420,50.0645&radius=50m&fields=suggest
 nearest address within `radius` (100 m when not given, at most 1 km); where
 there is none, the nearest street whose line passes within it; where there is
 none of those either, the place the point is in — the smallest whose border
-holds it, or, where no border does, the nearest place drawn as a point. A
-point that is in no country, out at sea, answers with nothing.
+holds it, or, where no border does, the nearest place, by its border or, drawn
+as a point, by that point. A point that is in no country nor any division of
+one, out at sea, answers with nothing.
 
 The result is a search result, without `score`, with two more fields:
 
 | Field | Meaning |
 |---|---|
-| `distance_m` | metres from the point to the address; to the nearest point of the street's line; to a place's centre where it is drawn as a point, and 0 inside its border |
+| `distance_m` | metres from the point to the address; to the nearest point of the street's line; to a place's border, 0 inside it, or to its centre where it is drawn as a point |
 | `accuracy_m` | how sure the answer is, in metres: for an address its distance, and `"Unknown"` for a street or a place |
 
 ```json

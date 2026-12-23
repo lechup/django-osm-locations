@@ -319,15 +319,15 @@ class ReverseView(APIView):
 
     The nearest address within ``radius``; where there is none, the nearest
     street whose line passes within it; where there is none of those either,
-    the smallest place whose border holds the point, or the nearest place
-    drawn as a point -- so long as the point is in a country at all. See
-    ``reverse`` for why each.
+    the smallest place whose border holds the point, or the nearest place, by
+    its border or its point -- so long as the point is in a country, or a
+    division of one, at all. See ``reverse`` for why each.
 
     The result is a search result, with two more fields:
 
     * ``distance_m`` -- metres from the point to the address, to the nearest
-      point of the street's line, to the place's centre where it is drawn as
-      a point, 0 inside its border
+      point of the street's line, to the place's border, 0 inside it, or to
+      its centre where it is drawn as a point
     * ``accuracy_m`` -- metres the answer is sure to: for an address its
       distance, and ``"Unknown"`` for a street or a place
 

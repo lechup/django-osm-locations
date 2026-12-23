@@ -4,8 +4,9 @@ Reverse geocoding: what is at a point.
 The nearest address within a radius; where there is none, the nearest
 street within it; where there is none of those either, the place the point
 is in -- the smallest whose border holds it, or, where no border does, the
-nearest place drawn as a point, so long as the point is in a country at
-all. A point out at sea is in nothing, and answers with nothing.
+nearest place, by its border or, drawn as a point, by that point -- so long
+as the point is in a country, or in a division of one, at all. A point out
+at sea is in nothing, and answers with nothing.
 
 Each answer says how far it is from the point, ``distance_m``, and how sure
 that is, ``accuracy_m``: for an address the distance itself -- the house
@@ -14,8 +15,8 @@ street or a place, which name where the point is and not what is there.
 
 Everything is read from the index, as the rest of the API is: an address and
 a place drawn as a point are a ``center`` there, which OpenSearch measures
-the distance to; a street is a line, which this measures, from the geometry
-its document carries.
+the distance to; a street is a line, and a place with a border is its
+outline, which this measures, from the geometry the document carries.
 """
 import math
 import re
@@ -27,13 +28,23 @@ from .queries import LIST_EXCLUDES, QueryError, parse_point, source_fields
 #: does not say. Enough for a house at the back of its plot, and not so far
 #: that a point in a field takes the farm across the road for its own.
 DEFAULT_RADIUS_M = 100
-#: How far one may ask. A street is chosen from those whose line passes
-#: within the radius, the ``STREETS_READ`` with their centres nearest; past
-#: a kilometre, in a town, a long street running by can be one too many.
+#: How far one may ask.
 MAX_RADIUS_M = 1000
 #: The streets read for the one nearest the point: those whose line passes
-#: within the radius, by how near their centre is.
+#: within a step, by how near their centre is. The index sorts a street by
+#: its centre only, which says little of a long one running by; so the
+#: streets are looked for a step at a time -- 100 m, 300 m, then the radius
+#: -- and the first step with any finds the nearest of them all: a street
+#: not in a step's box is farther than the step. Within 100 m of a point
+#: there are never as many as this; within a kilometre of a town's centre
+#: there are hundreds, and a long avenue running by with its centre far
+#: off was one too many.
 STREETS_READ = 100
+STREET_STEPS_M = (100, 300)
+#: The places read for the nearest, where no border holds the point: by how
+#: near their centre is, and then measured -- a town whose border is a
+#: kilometre off and its centre three is nearer than a village four away.
+PLACES_READ = 10
 #: What ``accuracy_m`` is when there is no house to measure it by.
 UNKNOWN = 'Unknown'
 #: The mean radius of the Earth, the one OpenSearch measures an arc with, so
@@ -87,13 +98,29 @@ def by_distance(lon, lat):
                               'unit': 'm', 'distance_type': 'arc'}}
 
 
-def box_around(lon, lat, metres):
-    """The envelope that holds every point within ``metres`` of (lon, lat)."""
+def street_steps(metres):
+    """How far to look for a street, a step at a time, to ``metres``."""
+    return [step for step in STREET_STEPS_M if step < metres] + [metres]
+
+
+def boxes_around(lon, lat, metres):
+    """
+    The envelopes that hold every point within ``metres`` of (lon, lat): one,
+    or two where it crosses the 180th meridian, one each side of it.
+    """
     dlat = math.degrees(metres / EARTH_RADIUS_M)
     dlon = min(180.0, dlat / max(math.cos(math.radians(lat)), 1e-6))
-    return {'type': 'envelope',
-            'coordinates': [[max(-180.0, lon - dlon), min(90.0, lat + dlat)],
-                            [min(180.0, lon + dlon), max(-90.0, lat - dlat)]]}
+    north, south = min(90.0, lat + dlat), max(-90.0, lat - dlat)
+    west, east = lon - dlon, lon + dlon
+    if dlon >= 180.0:
+        spans = [(-180.0, 180.0)]
+    elif west < -180.0:
+        spans = [(west + 360.0, 180.0), (-180.0, east)]
+    elif east > 180.0:
+        spans = [(west, 180.0), (-180.0, east - 360.0)]
+    else:
+        spans = [(west, east)]
+    return [{'type': 'envelope', 'coordinates': [[w, north], [e, south]]} for w, e in spans]
 
 
 def address_body(lon, lat, metres, read):
@@ -111,8 +138,9 @@ def address_body(lon, lat, metres, read):
 def street_body(lon, lat, metres, read):
     """The streets whose line passes within ``metres``, or the corners of the box round it."""
     return {
-        'query': {'bool': {'filter': [{'geo_shape': {'geometry': {
-            'shape': box_around(lon, lat, metres), 'relation': 'intersects'}}}]}},
+        'query': {'bool': {'filter': [{'bool': {'should': [
+            {'geo_shape': {'geometry': {'shape': box, 'relation': 'intersects'}}}
+            for box in boxes_around(lon, lat, metres)], 'minimum_should_match': 1}}]}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}],
         'size': STREETS_READ,
         '_source': read,
@@ -134,18 +162,23 @@ def holding_place_body(lon, lat, read):
     }
 
 
-def nearest_place_body(lon, lat, read):
-    """The place whose centre is nearest the point."""
+def nearest_places_body(lon, lat, read):
+    """The places whose centres are nearest the point, to be measured."""
     return {
         'query': {'bool': {'must_not': [{'exists': {'field': TWIN_OF}}]}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}],
-        'size': 1,
+        'size': PLACES_READ,
         '_source': read,
     }
 
 
-def holding_country_body(lon, lat):
-    """Any country whose border holds the point: whether it is on land of one at all."""
+def on_land_body(lon, lat):
+    """
+    Any country or division of one whose border holds the point: whether it
+    is on land of one at all. The divisions too, as a state of the United
+    States is packed without its country, and a country whose border the
+    index refused has none.
+    """
     return {
         'query': {'bool': {'filter': [{'geo_shape': {'geometry': {
             'shape': {'type': 'point', 'coordinates': [lon, lat]}, 'relation': 'intersects'}}}]}},
@@ -211,6 +244,37 @@ def _hits(answer):
     return (answer.get('hits') or {}).get('hits') or []
 
 
+def distance_to(lon, lat, hit):
+    """
+    Metres from (lon, lat) to ``hit``: to its geometry, its line or its
+    outline, where it has one, and to its ``center`` as the index sorted it
+    where it has not.
+    """
+    geometry = (hit.get('_source') or {}).get('geometry')
+    if geometry:
+        return distance_to_lines(lon, lat, lines_of(geometry))
+    return (hit.get('sort') or [None])[0]
+
+
+def nearest(lon, lat, hits, within=None, include_geometry=False):
+    """
+    ``(hit, distance)`` of ``hits`` nearest (lon, lat), and within ``within``
+    metres where that is given; None when there is none. Of two as near, the
+    first. The geometry it was measured by is dropped unless asked for.
+    """
+    measured = []
+    for order, hit in enumerate(hits):
+        distance = distance_to(lon, lat, hit)
+        if distance is not None and (within is None or distance <= within):
+            measured.append((distance, order, hit))
+    if not measured:
+        return None
+    distance, _, hit = min(measured)
+    if not include_geometry:
+        (hit.get('_source') or {}).pop('geometry', None)
+    return hit, distance
+
+
 def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=False):
     """
     What is at (lon, lat): a list of one ``(hit, distance_m, accuracy_m)``,
@@ -218,38 +282,38 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
 
     The house first, in a search of its own, as it is the answer nearly
     everywhere people live; the rest only where there is none, in one round
-    trip.
+    trip, and one more for each further step a street is looked for in.
     """
     read = source(fields, include_geometry)
+    measured = source(fields, include_geometry, need_geometry=True)
     answer = client.search(index=aliases['addresses'], body=address_body(lon, lat, metres, read),
                            ignore_unavailable=True)
     for hit in _hits(answer):
         distance = hit['sort'][0]
         return [(hit, distance, distance)]
 
+    steps = street_steps(metres)
     lines = []
-    for name, body in [
-        ('streets', street_body(lon, lat, metres, source(fields, include_geometry, need_geometry=True))),
-        ('places', holding_place_body(lon, lat, read)),
-        ('places', nearest_place_body(lon, lat, read)),
-        ('countries', holding_country_body(lon, lat)),
+    for index, body in [
+        (aliases['streets'], street_body(lon, lat, steps[0], measured)),
+        (aliases['places'], holding_place_body(lon, lat, read)),
+        (aliases['places'], nearest_places_body(lon, lat, measured)),
+        (','.join([aliases['countries'], aliases['country-subareas']]), on_land_body(lon, lat)),
     ]:
-        lines.extend([{'index': aliases[name], 'ignore_unavailable': True}, body])
-    streets, holding, nearest, country = (client.msearch(body=lines).get('responses') or [None] * 4)
+        lines.extend([{'index': index, 'ignore_unavailable': True}, body])
+    streets, holding, places, land = client.msearch(body=lines).get('responses') or [None] * 4
 
-    measured = []
-    for hit in _hits(streets):
-        distance = distance_to_lines(lon, lat, lines_of((hit.get('_source') or {}).get('geometry')))
-        if distance is not None and distance <= metres:
-            measured.append((distance, len(measured), hit))
-    if measured:
-        distance, _, hit = min(measured)
-        if not include_geometry:
-            (hit.get('_source') or {}).pop('geometry', None)
-        return [(hit, distance, UNKNOWN)]
+    for step in steps:
+        if step != steps[0]:
+            streets = client.search(index=aliases['streets'], body=street_body(lon, lat, step, measured),
+                                    ignore_unavailable=True)
+        found = nearest(lon, lat, _hits(streets), step, include_geometry)
+        if found:
+            return [found + (UNKNOWN,)]
     for hit in _hits(holding):
         return [(hit, 0.0, UNKNOWN)]
-    if _hits(country):
-        for hit in _hits(nearest):
-            return [(hit, hit['sort'][0], UNKNOWN)]
+    if _hits(land):
+        found = nearest(lon, lat, _hits(places), include_geometry=include_geometry)
+        if found:
+            return [found + (UNKNOWN,)]
     return []

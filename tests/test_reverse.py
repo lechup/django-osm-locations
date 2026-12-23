@@ -9,8 +9,8 @@ import pytest
 
 from django_osm_locations.api.queries import QueryError
 from django_osm_locations.api.reverse import (
-    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, STREETS_READ, UNKNOWN, box_around,
-    distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source,
+    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, boxes_around,
+    distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source, street_steps,
 )
 
 #: Metres in a degree of latitude, and in one of longitude at 50°N.
@@ -103,16 +103,34 @@ class TestLinesOf:
 
 class TestBox:
     def test_holds_the_circle(self):
-        box = box_around(19.0, 50.0, 100)
+        [box] = boxes_around(19.0, 50.0, 100)
         (west, north), (east, south) = box['coordinates']
         assert box['type'] == 'envelope'
         assert (north - 50.0) * NORTH == pytest.approx(100, rel=1e-6)
         assert (east - 19.0) * EAST_AT_50 == pytest.approx(100, rel=1e-6)
         assert west < 19.0 < east and south < 50.0 < north
 
-    def test_within_the_world(self):
-        (west, north), (east, south) = box_around(179.9999, 89.9999, 1000)['coordinates']
-        assert -180 <= west <= east <= 180 and -90 <= south <= north <= 90
+    def test_within_the_poles(self):
+        [box] = boxes_around(19.0, 89.9999, 1000)
+        (west, north), (east, south) = box['coordinates']
+        assert (west, east) == (-180.0, 180.0) and north == 90.0
+
+    def test_across_the_180th_meridian_one_each_side(self):
+        # Taveuni, Fiji: a road 30 m east of the point is at -179.9998
+        east_side, west_side = [box['coordinates'] for box in boxes_around(179.9995, -16.8, 100)]
+        assert east_side[0][0] < 179.9995 and east_side[1][0] == 180.0
+        assert west_side[0][0] == -180.0 and -180.0 < west_side[1][0] < -179.9990
+        west_side, east_side = [box['coordinates'] for box in boxes_around(-179.9995, -16.8, 100)]
+        assert west_side[0][0] < 180.0 and west_side[1][0] == 180.0
+        assert east_side[0][0] == -180.0 and east_side[1][0] > -179.9995
+
+
+class TestSteps:
+    @pytest.mark.parametrize('metres, steps', [
+        (50, [50]), (100, [100]), (250, [100, 250]), (300, [100, 300]), (1000, [100, 300, 1000]),
+    ])
+    def test_a_step_at_a_time_to_the_radius(self, metres, steps):
+        assert street_steps(metres) == steps
 
 
 class TestSource:
@@ -141,28 +159,46 @@ def answer(*hits):
 
 
 class FakeClient:
-    """An index that answers the house search and the msearch after it."""
+    """
+    An index that answers the house search, the msearch after it, and a
+    street search for each further step: ``steps``, the streets each finds.
+    """
 
-    def __init__(self, house=None, streets=(), holding=None, nearest=None, country=True):
+    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, steps=()):
         self.house = house
+        self.steps = list(steps)
         self.responses = [answer(*streets), answer(*([holding] if holding else [])),
-                          answer(*([nearest] if nearest else [])),
-                          answer(*([hit('Polska')] if country else []))]
+                          answer(*places), answer(*([hit('Polska')] if land else []))]
         self.searched = []
         self.msearched = None
 
     def search(self, index, body, ignore_unavailable):
         self.searched.append((index, body))
-        return answer(*([self.house] if self.house else []))
+        if index == ALIASES['addresses']:
+            return answer(*([self.house] if self.house else []))
+        return answer(*(self.steps.pop(0) if self.steps else []))
 
     def msearch(self, body):
         self.msearched = body
         return {'responses': self.responses}
 
 
+def line(*coordinates):
+    return {'type': 'MultiLineString', 'coordinates': [list(coordinates)]}
+
+
 def street(name, *coordinates):
-    return hit(name, sort=0.0, type='streets',
-               geometry={'type': 'MultiLineString', 'coordinates': [list(coordinates)]})
+    return hit(name, sort=0.0, type='streets', geometry=line(*coordinates))
+
+
+def bordered(name, sort, west, south, east, north):
+    ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+    return hit(name, sort=sort, type='places', geometry={'type': 'MultiPolygon', 'coordinates': [[ring]]})
+
+
+def envelopes(body):
+    return [clause['geo_shape']['geometry']['shape']
+            for clause in body['query']['bool']['filter'][0]['bool']['should']]
 
 
 class TestLookUp:
@@ -176,7 +212,7 @@ class TestLookUp:
     def test_the_house_within_the_radius_nearest_first(self):
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 40)
-        [(index, body)] = client.searched
+        index, body = client.searched[0]
         assert index == 'test-addresses'
         assert body['query']['bool']['filter'][0]['geo_distance']['distance'] == '40m'
         assert body['sort'][0]['_geo_distance']['center'] == {'lon': 19.0, 'lat': 50.0}
@@ -207,7 +243,12 @@ class TestLookUp:
         assert header['index'] == 'test-streets'
         assert 'geometry' in body['_source']['includes']
         assert body['size'] == STREETS_READ
-        assert body['query']['bool']['filter'][0]['geo_shape']['geometry']['shape']['type'] == 'envelope'
+        assert [box['type'] for box in envelopes(body)] == ['envelope']
+
+    def test_across_the_180th_meridian_both_sides_are_asked(self):
+        client = FakeClient()
+        look_up(client, ALIASES, 179.9995, -16.8, 100)
+        assert len(envelopes(client.msearched[1])) == 2
 
     def test_a_street_in_the_corner_of_the_box_is_too_far(self):
         # within the envelope, 0.0012° east and 0.0008° north: 86 m across and
@@ -217,23 +258,69 @@ class TestLookUp:
         [(found, distance, accuracy)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert found['_source']['name'] == 'Testowo'
 
+    def test_a_step_at_a_time(self):
+        # nothing within 100 m; within 300 m an avenue 110 m north, out of
+        # the 100 m box, and a lane in that box's corner, 124 m off
+        avenue = street('Aleja', [18.9, 50.00099], [19.1, 50.00099])
+        lane = street('Zaułek', [19.0012, 50.0008], [19.0012, 50.00085])
+        client = FakeClient(streets=[lane], steps=[[lane, avenue]])
+        [(found, distance, accuracy)] = look_up(client, ALIASES, 19.0, 50.0, 1000)
+        assert found['_source']['name'] == 'Aleja'
+        assert distance == pytest.approx(0.00099 * NORTH, rel=1e-6)
+        [(index, body)] = client.searched[1:]
+        assert index == 'test-streets'
+        assert envelopes(body) == boxes_around(19.0, 50.0, 300)
+        assert envelopes(client.msearched[1]) == boxes_around(19.0, 50.0, 100)
+
+    def test_no_street_in_any_step_the_place(self):
+        client = FakeClient(holding=hit('Testowo', type='places'), steps=[[], []])
+        [(found, _, _)] = look_up(client, ALIASES, 19.0, 50.0, 1000)
+        assert found['_source']['name'] == 'Testowo'
+        assert [body['query']['bool']['filter'][0]['bool']['should'][0]['geo_shape']['geometry']['shape']
+                for _, body in client.searched[1:]] == [boxes_around(19.0, 50.0, 300)[0],
+                                                        boxes_around(19.0, 50.0, 1000)[0]]
+
     def test_no_street_the_place_that_holds_the_point(self):
-        client = FakeClient(holding=hit('Testowo', type='places'), nearest=hit('Kolonia', sort=700.0))
+        client = FakeClient(holding=hit('Testowo', type='places'), places=[hit('Kolonia', sort=700.0)])
         [(found, distance, accuracy)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert found['_source']['name'] == 'Testowo'
         assert distance == 0.0
         assert accuracy == UNKNOWN
 
     def test_no_border_holds_it_the_nearest_place(self):
-        client = FakeClient(nearest=hit('Kolonia', sort=714.7))
+        client = FakeClient(places=[hit('Kolonia', sort=714.7)])
         [(found, distance, accuracy)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert found['_source']['name'] == 'Kolonia'
         assert distance == 714.7
         assert accuracy == UNKNOWN
 
+    def test_a_town_by_its_border_before_a_village_by_its_point(self):
+        # the town's centre is 3 km off, its border 1 km: nearer than the village
+        town = bordered('Miasto', 3000.0, 19.01 + 1000 / EAST_AT_50, 49.98, 19.1, 50.02)
+        town['_source']['geometry']['coordinates'][0][0] = [
+            [19.0 + 1000 / EAST_AT_50, 49.98], [19.1, 49.98], [19.1, 50.02],
+            [19.0 + 1000 / EAST_AT_50, 50.02], [19.0 + 1000 / EAST_AT_50, 49.98]]
+        client = FakeClient(places=[town, hit('Wieś', sort=4000.0)])
+        [(found, distance, accuracy)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert found['_source']['name'] == 'Miasto'
+        assert distance == pytest.approx(1000.0, abs=0.5)
+        assert 'geometry' not in found['_source']
+
+    def test_the_places_are_read_with_their_borders(self):
+        client = FakeClient()
+        look_up(client, ALIASES, 19.0, 50.0, 100)
+        body = client.msearched[5]
+        assert body['size'] == PLACES_READ
+        assert body['_source'] is True
+
     def test_at_sea_nothing(self):
-        client = FakeClient(nearest=hit('Kolonia', sort=50000.0), country=False)
+        client = FakeClient(places=[hit('Kolonia', sort=50000.0)], land=False)
         assert look_up(client, ALIASES, 19.0, 50.0, 100) == []
+
+    def test_on_land_of_a_country_or_a_division_of_one(self):
+        client = FakeClient()
+        look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert client.msearched[6]['index'] == 'test-countries,test-country-subareas'
 
     def test_the_places_leave_out_the_twins_of_districts(self):
         client = FakeClient()
@@ -246,4 +333,3 @@ class TestLookUp:
         look_up(client, ALIASES, 19.0, 50.0, 100)
         assert client.msearched[2]['index'] == 'test-places'
         assert client.msearched[3]['sort'][0] == {'area': {'order': 'asc', 'missing': '_last'}}
-        assert client.msearched[6]['index'] == 'test-countries'

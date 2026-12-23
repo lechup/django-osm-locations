@@ -21,7 +21,7 @@ from django.db import transaction
 from django_osm_locations.api.queries import SUGGEST_FIELDS
 from django_osm_locations.api.reverse import EARTH_RADIUS_M
 from django_osm_locations.management.commands.importers.base import BaseImporter
-from django_osm_locations.models import Address, Country, Place, Street
+from django_osm_locations.models import Address, Country, CountrySubarea, Place, Street
 from django_osm_locations.search.indexer import Reindexer
 from django_osm_locations.search.indexes import INDEXES
 
@@ -44,6 +44,12 @@ EAST = NORTH * math.cos(math.radians(50))
 DLUGA_1 = (19.0060, 50.0051)
 DLUGA_3 = (19.0070, 50.0051)
 KOLONIA = (19.10, 50.10)
+#: A county with no country document around it, as a state of the United
+#: States is packed, and a hamlet in it
+HRABSTWO = ['Hrabstwo', 'hrabstwo']
+PUSTKOWIE = (30.6, 40.5)
+#: A road on Taveuni, Fiji, east of the 180th meridian
+DROGA_LON = -179.9998
 
 
 @pytest.fixture(scope='module')
@@ -79,6 +85,15 @@ def build():
             house_number_sort=BaseImporter._house_number_sort_key(number),
             street_name='Długa', settlement_name='Testowo', center=Point(lon, lat),
             street=[[dluga.name, dluga.slug]], **IN_TESTOWO)
+
+    CountrySubarea.objects.create(name=HRABSTWO[0], slug=HRABSTWO[1], border=MultiPolygon(square(30.0, 40.0, 1.0)),
+                                  admin_level=6, area=9400.0)
+    Place.objects.create(name='Pustkowie', slug='pustkowie', center=Point(*PUSTKOWIE),
+                         countrysubarea=[HRABSTWO])
+    CountrySubarea.objects.create(name='Taveuni', slug='taveuni', border=MultiPolygon(square(-180.0, -17.0, 0.5)),
+                                  admin_level=6, area=400.0)
+    Street.objects.create(name='Droga', slug='droga-taveuni', length=222.0,
+                          lines=MultiLineString(LineString((DROGA_LON, -16.801), (DROGA_LON, -16.799))))
 
 
 @pytest.fixture(scope='module')
@@ -179,8 +194,29 @@ class TestAPlace:
         assert result['distance_m'] == pytest.approx(0.01 * NORTH * math.cos(math.radians(KOLONIA[1])), abs=0.1)
         assert result['accuracy_m'] == 'Unknown'
 
+    def test_a_town_by_its_border_before_a_hamlet_by_its_point(self, client):
+        # 0.01° east of Duże Miasto's border, 4 km from its centre and 11 km
+        # from Kolonia
+        result = at(client, 19.06, 50.0)
+        assert (result['type'], result['name']) == ('places', 'Duże Miasto')
+        assert result['distance_m'] == pytest.approx(0.01 * EAST, abs=0.1)
+        assert 'geometry' not in result
+
+    def test_on_land_of_a_county_with_no_country(self, client):
+        result = at(client, 30.5, 40.5)
+        assert result['name'] == 'Pustkowie'
+        assert result['distance_m'] == pytest.approx(0.1 * NORTH * math.cos(math.radians(40.5)), abs=0.5)
+
     def test_out_of_the_country_nothing(self, client):
         assert reverse(client, 5.0, 40.0) == {'total': 0, 'results': []}
+
+
+class TestThe180thMeridian:
+    def test_a_road_across_it(self, client):
+        # 0.0007° west of Droga, across the meridian
+        result = at(client, 179.9995, -16.8)
+        assert (result['type'], result['name']) == ('streets', 'Droga')
+        assert result['distance_m'] == pytest.approx(0.0007 * NORTH * math.cos(math.radians(16.8)), abs=0.1)
 
 
 class TestFields:
