@@ -1219,7 +1219,8 @@ The import's own memory never moved. There is nothing there to cap, so
 `MemorySwapMax=0` — runaway anonymous memory shows up as pressure at once
 instead of disappearing into swap — and the watchdog. Pass `LIMIT=16G` for another
 cap, keeping it well above the extract's node table, or `LIMIT=infinity` for
-none.
+none -- which, where the watchdog cannot run (below), leaves nothing guarding
+the import; the script warns when that is so.
 
 **Turn `DEBUG` off.** With it on, Django keeps the last 9000 statements it ran,
 fully interpolated, so that `connection.queries` can be inspected. One

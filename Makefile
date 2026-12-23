@@ -57,8 +57,10 @@ IMPORT_LIMIT  ?= 8G
 CAPPED        := $(shell systemctl --user show-environment >/dev/null 2>&1 \
                    && echo systemd-run --user --scope -p MemoryMax=$(IMPORT_LIMIT) --quiet --)
 # import-guarded caps at IMPORT_LIMIT unless LIMIT is given: LIMIT=16G for
-# more, LIMIT=infinity for none. scripts/guarded-import.sh run on its own, as
-# scripts/country-db.sh runs it, asks for none, and says why.
+# more, LIMIT=infinity for none -- which, where the watchdog cannot run (over
+# SSH, as root), leaves nothing guarding the import; the script says so.
+# scripts/guarded-import.sh run on its own, as scripts/country-db.sh runs it,
+# asks for none, and says why.
 LIMIT         ?= $(IMPORT_LIMIT)
 
 # GeoDjango needs GDAL and GEOS. Without the system packages (gdal-bin,

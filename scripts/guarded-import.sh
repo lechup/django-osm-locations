@@ -51,6 +51,8 @@ fi
 # Set LIMIT to ask for one anyway; keep it well above the extract's node table,
 # 16 bytes a node.
 LIMIT=${LIMIT:-}
+# what make passes for none: the same as none, and said as none below
+[ "$LIMIT" = infinity ] && LIMIT=""
 # oomd fires at 50%; stop well before it, and only on a sustained reading --
 # a single spike is what page cache filling looks like and is harmless.
 THRESHOLD=${THRESHOLD:-30}
@@ -159,7 +161,8 @@ if [ "$MODE" = plain ]; then
 elif [ -z "$PRESSURE" ] && [ "$OOMD" = yes ]; then
     echo "warning: systemd-oomd is running but its trigger is not readable" >&2
     echo "         ($([ -n "$MANAGER" ] && echo "no memory.pressure under $MANAGER" \
-        || echo 'no user manager above this process')). Cap only." >&2
+        || echo 'no user manager above this process')). $([ -n "$LIMIT" ] && echo 'Cap only.' \
+        || echo 'No cap either: nothing guards this import.')" >&2
 fi
 if [ -z "$PRESSURE" ] && [ "$OOMD" = no ]; then
     echo "systemd-oomd is not running here, so there is no pressure kill to"
