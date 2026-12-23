@@ -1280,8 +1280,8 @@ systemctl --user show-environment         # is there a user manager to kill in?
 
 | Situation | What it uses |
 |---|---|
-| root on a systemd host | a **system scope**, in `system.slice` — outside the user manager oomd watches, which is the best place for an unattended import |
-| ordinary login or SSH session | a **user scope**, capped, with the watchdog |
+| root on a systemd host | a **system scope**, in `system.slice` — outside the user manager oomd watches, which is the best place for an unattended import. No watchdog runs there, so `make import-guarded` caps it at `IMPORT_LIMIT` (8G) unless `LIMIT` is given |
+| ordinary login or SSH session | a **user scope** with the watchdog, uncapped unless `LIMIT` is given |
 | no systemd — container, CI | the command as it is, and a warning that there is no cap |
 
 oomd has a second rule, on swap usage, which kills the heaviest swap user in

@@ -56,10 +56,13 @@ ISO           ?=
 IMPORT_LIMIT  ?= 8G
 CAPPED        := $(shell systemctl --user show-environment >/dev/null 2>&1 \
                    && echo systemd-run --user --scope -p MemoryMax=$(IMPORT_LIMIT) --quiet --)
-# import-guarded asks for no cap unless LIMIT is given: the page cache of the
-# node index fills any cap and the cap's own reclaim is the pressure (see
-# scripts/guarded-import.sh). LIMIT=16G make import-guarded france asks for one.
-LIMIT         ?=
+# import-guarded in a user scope asks for no cap unless LIMIT is given: the
+# page cache of the node index fills any cap, and the cap's own reclaim is the
+# pressure oomd kills on, which the watchdog outruns instead (see
+# scripts/guarded-import.sh). As root it runs in a system scope, where oomd
+# does not look and no watchdog runs: there the cap is the only bound, so it
+# keeps IMPORT_LIMIT. LIMIT=16G make import-guarded france asks for one either way.
+LIMIT         ?= $(if $(filter 0,$(shell id -u)),$(IMPORT_LIMIT),)
 
 # GeoDjango needs GDAL and GEOS. Without the system packages (gdal-bin,
 # libgeos-c1v5) the copies bundled in the pyogrio and shapely wheels serve,
