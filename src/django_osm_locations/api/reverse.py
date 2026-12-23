@@ -17,11 +17,16 @@ Everything is read from the index, as the rest of the API is: an address and
 a place drawn as a point are a ``center`` there, which OpenSearch measures
 the distance to; a street is a line, and a place with a border is its
 outline, which this measures, from the geometry the document carries.
+
+A document whose geometry the index refused (``Reindexer._index_without_
+geometry``) has only its centre: a street of those is measured by its
+centre, and a place by its centre too -- no border of it can hold the
+point, which is a gap this cannot close.
 """
 import math
 import re
 
-from .queries import LIST_EXCLUDES, QueryError, parse_point, source_fields
+from .queries import LIST_EXCLUDES, QueryError, parse_point, search_timeout, source_fields
 
 #: How far a house may be and still be the one at the point, when the request
 #: does not say. Enough for a house at the back of its plot, and not so far
@@ -115,6 +120,13 @@ def source(fields, include_geometry, need_geometry=False):
     return {'excludes': LIST_EXCLUDES}
 
 
+def timed(body):
+    """``body`` with the time a search is given, as search gives it: see LOCATIONS_SEARCH_TIMEOUT."""
+    if search_timeout():
+        body['timeout'] = search_timeout()
+    return body
+
+
 def by_distance(lon, lat):
     """Nearest ``center`` first, in metres along the arc."""
     return {'_geo_distance': {'center': {'lon': lon, 'lat': lat}, 'order': 'asc',
@@ -148,26 +160,34 @@ def boxes_around(lon, lat, metres):
 
 def address_body(lon, lat, metres, read):
     """The nearest house within ``metres``; of two at one point, the lower number."""
-    return {
+    return timed({
         'query': {'bool': {'filter': [{'geo_distance': {
             'distance': '{}m'.format(metres), 'center': {'lon': lon, 'lat': lat}}}]}},
         'sort': [by_distance(lon, lat), {'house_number_sort': {'order': 'asc', 'missing': '_last'}},
                  {'slug': 'asc'}],
         'size': 1,
         '_source': read,
-    }
+    })
 
 
 def street_body(lon, lat, metres, read):
-    """The streets whose line passes within ``metres``, or the corners of the box round it."""
-    return {
+    """
+    The streets whose line passes within ``metres``, or the corners of the
+    box round it; and those the index holds no line of, whose centre is
+    within ``metres``.
+    """
+    return timed({
         'query': {'bool': {'filter': [{'bool': {'should': [
             {'geo_shape': {'geometry': {'shape': box, 'relation': 'intersects'}}}
-            for box in boxes_around(lon, lat, metres)], 'minimum_should_match': 1}}]}},
+            for box in boxes_around(lon, lat, metres)] + [
+            {'bool': {'must_not': [{'exists': {'field': 'geometry'}}],
+                      'filter': [{'geo_distance': {'distance': '{}m'.format(metres),
+                                                   'center': {'lon': lon, 'lat': lat}}}]}}],
+            'minimum_should_match': 1}}]}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': STREETS_READ,
         '_source': read,
-    }
+    })
 
 
 def holding_place_body(lon, lat, read):
@@ -178,36 +198,36 @@ def holding_place_body(lon, lat, read):
     search leaves it out for the district, which answers for both, and no
     district is asked here.
     """
-    return {
+    return timed({
         'query': {'bool': {'filter': [{'geo_shape': {'geometry': {
             'shape': {'type': 'point', 'coordinates': [lon, lat]}, 'relation': 'intersects'}}}]}},
         'sort': [{'area': {'order': 'asc', 'missing': '_last'}}, {'slug': 'asc'}],
         'size': 1,
         '_source': read,
-    }
+    })
 
 
 def nearest_places_body(lon, lat, read):
     """The places whose centres are nearest the point, to be measured."""
-    return {
+    return timed({
         # one without a centre sorts at an infinite distance
         'query': {'bool': {'filter': [{'exists': {'field': 'center'}}]}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': PLACES_READ,
         '_source': read,
-    }
+    })
 
 
 def bordered_places_body(lon, lat, metres, read):
     """The places whose border passes within ``metres``, or the corners of the box round it."""
-    return {
+    return timed({
         'query': {'bool': {'filter': [{'bool': {'should': [
             {'geo_shape': {'geometry': {'shape': box, 'relation': 'intersects'}}}
             for box in boxes_around(lon, lat, metres)], 'minimum_should_match': 1}}]}},
         'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
         'size': STREETS_READ,
         '_source': read,
-    }
+    })
 
 
 def on_land_body(lon, lat):
@@ -217,12 +237,12 @@ def on_land_body(lon, lat):
     States is packed without its country, and a country whose border the
     index refused has none.
     """
-    return {
+    return timed({
         'query': {'bool': {'filter': [{'geo_shape': {'geometry': {
             'shape': {'type': 'point', 'coordinates': [lon, lat]}, 'relation': 'intersects'}}}]}},
         'size': 1,
         '_source': ['slug'],
-    }
+    })
 
 
 def lines_of(geometry):
@@ -244,35 +264,43 @@ def lines_of(geometry):
     return []
 
 
+def arc(lat1, lat2, dlon):
+    """Metres along the arc between two points ``dlon`` degrees apart: haversine, as OpenSearch measures."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = (math.sin((p2 - p1) / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(dlon) / 2) ** 2)
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
 def distance_to_lines(lon, lat, lines):
     """
     Metres from (lon, lat) to the nearest point of ``lines``, or None when
     there are none.
 
-    On a plane laid at the point, a degree of longitude as long as it is at
-    that latitude: within the kilometre a radius may be, that is the arc to
-    a fraction of a metre.
+    A segment is straight in longitude and latitude, as OSM draws it and the
+    index holds it. Its point nearest (lon, lat) is found on a plane laid
+    there, a degree of longitude as long as it is at that latitude, and the
+    distance to that point is measured along the arc, as OpenSearch measures
+    the one to a centre. A border tens of kilometres off is as far as it is,
+    then, and the two compare alike; the plane only chooses which point of a
+    segment is nearest, and an error there moves the distance by its square.
     """
-    metres_per_degree = math.radians(1) * EARTH_RADIUS_M
-    across = metres_per_degree * math.cos(math.radians(lat))
-
-    def plane(coordinate):
-        dlon = (coordinate[0] - lon + 180.0) % 360.0 - 180.0
-        return dlon * across, (coordinate[1] - lat) * metres_per_degree
-
+    across = math.cos(math.radians(lat))
     best = None
     for line in lines:
-        points = [plane(coordinate) for coordinate in line if len(coordinate) >= 2]
-        if not points:
-            continue
-        nearest = min(math.hypot(x, y) for x, y in points)
+        points = [((coordinate[0] - lon + 180.0) % 360.0 - 180.0, coordinate[1] - lat)
+                  for coordinate in line if len(coordinate) >= 2]
+        feet = points[:1]
         for (ax, ay), (bx, by) in zip(points, points[1:]):
             dx, dy = bx - ax, by - ay
-            length = dx * dx + dy * dy
+            length = (dx * across) ** 2 + dy * dy
+            along = 0.0
             if length:
-                along = max(0.0, min(1.0, -(ax * dx + ay * dy) / length))
-                nearest = min(nearest, math.hypot(ax + along * dx, ay + along * dy))
-        best = nearest if best is None else min(best, nearest)
+                along = max(0.0, min(1.0, -(ax * dx * across * across + ay * dy) / length))
+            feet.append((ax + along * dx, ay + along * dy))
+        for fx, fy in feet:
+            distance = arc(lat, lat + fy, fx)
+            best = distance if best is None else min(best, distance)
     return best
 
 

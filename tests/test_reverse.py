@@ -79,6 +79,21 @@ class TestDistanceToLines:
         line = [[179.999, -16.0], [-179.999, -16.0]]
         assert distance_to_lines(-179.9995, -16.001, [line]) == pytest.approx(0.001 * NORTH, rel=1e-3)
 
+    def test_far_along_the_arc(self):
+        # a border 0.5° north and east at 68°N: as far as the arc, not the
+        # plane laid at the point, which is 2% out there
+        lon1, lat1, lon2, lat2 = map(math.radians, (20.0, 68.0, 20.5, 68.5))
+        a = (math.sin((lat2 - lat1) / 2) ** 2
+             + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
+        arc = 2 * EARTH_RADIUS_M * math.asin(math.sqrt(a))
+        assert distance_to_lines(20.0, 68.0, [[[20.5, 68.5]]]) == pytest.approx(arc, abs=0.01)
+
+    def test_far_to_a_meridian(self):
+        # 0.5° west of a border along a meridian at 68°N: the cross-track
+        # distance, to within the square of the plane's error
+        expected = EARTH_RADIUS_M * math.asin(math.cos(math.radians(68)) * math.sin(math.radians(0.5)))
+        assert distance_to_lines(20.0, 68.0, [[[20.5, 60.0], [20.5, 75.0]]]) == pytest.approx(expected, abs=1.0)
+
     def test_nothing_to_measure(self):
         assert distance_to_lines(19.0, 50.0, []) is None
         assert distance_to_lines(19.0, 50.0, [[]]) is None
@@ -200,7 +215,7 @@ def bordered(name, sort, west, south, east, north):
 
 def envelopes(body):
     return [clause['geo_shape']['geometry']['shape']
-            for clause in body['query']['bool']['filter'][0]['bool']['should']]
+            for clause in body['query']['bool']['filter'][0]['bool']['should'] if 'geo_shape' in clause]
 
 
 class TestLookUp:
@@ -483,3 +498,37 @@ class TestAPlaceWithNoCentre:
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
         assert client.msearched[5]['query'] == {'bool': {'filter': [{'exists': {'field': 'center'}}]}}
+
+
+class TestTime:
+    def test_every_search_is_given_the_time_search_is(self, settings):
+        settings.LOCATIONS_SEARCH_TIMEOUT = '1500ms'
+        client = FakeClient(places=[hit('Kolonia', sort=700.0)])
+        look_up(client, ALIASES, 19.0, 50.0, 1000)
+        bodies = [body for _, body in client.searched] + client.msearched[1::2]
+        assert len(bodies) == 1 + 2 + 1 + 4  # house, two more street steps, bordered places, msearch
+        assert all(body['timeout'] == '1500ms' for body in bodies)
+
+    def test_none_when_none_is_set(self, settings):
+        settings.LOCATIONS_SEARCH_TIMEOUT = None
+        client = FakeClient()
+        look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert 'timeout' not in client.searched[0][1]
+
+
+class TestAStreetWithNoLine:
+    """Its geometry refused by the index: only its centre is there to find it by."""
+
+    def test_asked_for_by_its_centre(self):
+        client = FakeClient()
+        look_up(client, ALIASES, 19.0, 50.0, 100)
+        [unshaped] = [clause for clause in client.msearched[1]['query']['bool']['filter'][0]['bool']['should']
+                      if 'bool' in clause]
+        assert unshaped['bool']['must_not'] == [{'exists': {'field': 'geometry'}}]
+        assert unshaped['bool']['filter'][0]['geo_distance']['distance'] == '100m'
+
+    def test_measured_by_its_centre(self):
+        client = FakeClient(streets=[hit('Bez Linii', sort=40.0, type='streets'),
+                                     street('Daleka', [18.99, 50.0006], [19.01, 50.0006])])
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert (found['_source']['name'], distance) == ('Bez Linii', 40.0)
