@@ -60,7 +60,12 @@ UNKNOWN = 'Unknown'
 #: that a street's distance and a house's are measured alike.
 EARTH_RADIUS_M = 6371008.7714
 
-_DISTANCE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(m|km)?\s*$', re.IGNORECASE)
+#: Read from the value stripped, with one run of spaces: two runs on either
+#: side of an optional unit backtrack in the square of their length, and a
+#: radius of "1", 16,000 spaces and an "x" took seconds to refuse.
+_DISTANCE = re.compile(r'^(\d+(?:\.\d+)?)\s*(m|km)?$', re.IGNORECASE)
+#: Longer than any distance written: refused before it is read.
+_LONGEST_DISTANCE = 32
 
 
 class IndexFailed(RuntimeError):
@@ -86,7 +91,8 @@ def parse_radius(value):
     """``?radius=100m`` (or ``0.1km``, or ``100``, in metres) -> metres."""
     if value in (None, ''):
         return float(DEFAULT_RADIUS_M)
-    match = _DISTANCE.match(str(value))
+    value = str(value)
+    match = _DISTANCE.match(value.strip()) if len(value) <= _LONGEST_DISTANCE else None
     if not match:
         raise QueryError('radius is a distance such as 100m or 0.5km')
     metres = float(match.group(1)) * (1000 if (match.group(2) or '').lower() == 'km' else 1)
@@ -142,10 +148,17 @@ def boxes_around(lon, lat, metres):
     """
     The envelopes that hold every point within ``metres`` of (lon, lat): one,
     or two where it crosses the 180th meridian, one each side of it.
+
+    The circle reaches its farthest east and west poleward of the point, and
+    as far as asin(sin d / cos lat) in longitude, not d / cos lat: 64° and
+    not 52° for a kilometre at 89.99°N. One that holds a pole holds every
+    longitude.
     """
-    dlat = math.degrees(metres / EARTH_RADIUS_M)
-    dlon = min(180.0, dlat / max(math.cos(math.radians(lat)), 1e-6))
+    angle = metres / EARTH_RADIUS_M
+    dlat = math.degrees(angle)
     north, south = min(90.0, lat + dlat), max(-90.0, lat - dlat)
+    reach = math.sin(angle) / max(math.cos(math.radians(lat)), 1e-12)
+    dlon = 180.0 if north >= 90.0 or south <= -90.0 or reach >= 1.0 else math.degrees(math.asin(reach))
     west, east = lon - dlon, lon + dlon
     if dlon >= 180.0:
         spans = [(-180.0, 180.0)]

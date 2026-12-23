@@ -30,10 +30,20 @@ class TestRadius:
     def test_read_in_metres(self, value, metres):
         assert parse_radius(value) == metres
 
-    @pytest.mark.parametrize('value', ['far', '-5m', '5 miles', '1e3', '0', '0m', '1.5km', '1001'])
+    @pytest.mark.parametrize('value', ['far', '-5m', '5 miles', '1e3', '0', '0m', '1.5km', '1001',
+                                       '1' + ' ' * 40 + 'm'])
     def test_a_mistake_is_said(self, value):
         with pytest.raises(QueryError):
             parse_radius(value)
+
+    def test_a_long_one_is_refused_at_once(self):
+        import time
+        start = time.monotonic()
+        with pytest.raises(QueryError):
+            parse_radius('1' + ' ' * 16000 + 'x')
+        with pytest.raises(QueryError):
+            parse_radius('1' + ' ' * 20 + 'x')
+        assert time.monotonic() - start < 0.05
 
     def test_at_most_a_kilometre(self):
         assert parse_radius('{}m'.format(MAX_RADIUS_M)) == MAX_RADIUS_M
@@ -125,6 +135,29 @@ class TestBox:
         assert (north - 50.0) * NORTH == pytest.approx(100, rel=1e-6)
         assert (east - 19.0) * EAST_AT_50 == pytest.approx(100, rel=1e-6)
         assert west < 19.0 < east and south < 50.0 < north
+
+    @pytest.mark.parametrize('lat, metres', [(60.0, 1000), (70.0, 300000), (82.0, 400000), (89.0, 1000)])
+    def test_as_wide_as_the_circle_reaches(self, lat, metres):
+        # the farthest east the circle reaches, found by walking its edge
+        angle = metres / EARTH_RADIUS_M
+        phi = math.radians(lat)
+        farthest = 0.0
+        for step in range(3600):
+            bearing = math.radians(step / 10)
+            phi2 = math.asin(math.sin(phi) * math.cos(angle) + math.cos(phi) * math.sin(angle) * math.cos(bearing))
+            dlon = math.atan2(math.sin(bearing) * math.sin(angle) * math.cos(phi),
+                              math.cos(angle) - math.sin(phi) * math.sin(phi2))
+            farthest = max(farthest, math.degrees(dlon))
+        [box] = boxes_around(10.0, lat, metres)
+        (west, _), (east, _) = box['coordinates']
+        assert east - 10.0 >= farthest - 1e-9
+        assert east - 10.0 == pytest.approx(farthest, rel=1e-4)
+        assert 10.0 - west == pytest.approx(east - 10.0)
+
+    def test_a_pole_inside_every_longitude(self):
+        [box] = boxes_around(19.0, 89.995, 1000)
+        (west, north), (east, _) = box['coordinates']
+        assert (west, east, north) == (-180.0, 180.0, 90.0)
 
     def test_within_the_poles(self):
         [box] = boxes_around(19.0, 89.9999, 1000)
