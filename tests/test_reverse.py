@@ -9,7 +9,8 @@ import pytest
 
 from django_osm_locations.api.queries import QueryError
 from django_osm_locations.api.reverse import (
-    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, IndexFailed, TooMuchToRead,
+    DEFAULT_RADIUS_M, EARTH_RADIUS_M, HOLDING_READ, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, IndexFailed,
+    TooMuchToRead,
     boxes_around, distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source,
     street_steps,
 )
@@ -467,11 +468,24 @@ class TestLookUp:
         [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert (found['_source']['name'], distance) == ('Kolonia', 714.7)
 
+    @pytest.mark.parametrize('areas, name', [
+        ([('Miasto', 0.0), ('Wieś', 3.0)], 'Wieś'),            # 0: a border that would not project
+        ([('Miasto', 'Infinity'), ('Wieś', 3.0)], 'Wieś'),     # no area, sorted last
+        ([('Wieś', 3.0), ('Miasto', 80.0)], 'Wieś'),
+        ([('Miasto', 0.0), ('Gmina', 0.0)], 'Miasto'),         # none known: the first
+    ])
+    def test_the_smallest_whose_area_is_known(self, areas, name):
+        client = FakeClient()
+        client.responses[1] = answer(*[hit(place, sort=area, type='places') for place, area in areas])
+        [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
+        assert (found['_source']['name'], distance) == (name, 0.0)
+
     def test_the_smallest_place_that_holds_it(self):
         client = FakeClient()
         look_up(client, ALIASES, 19.0, 50.0, 100)
         assert client.msearched[2]['index'] == 'test-places'
         assert client.msearched[3]['sort'][0] == {'area': {'order': 'asc', 'missing': '_last'}}
+        assert client.msearched[3]['size'] == HOLDING_READ
 
 
 class TestAFailedIndex:

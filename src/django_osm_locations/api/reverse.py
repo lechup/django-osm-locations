@@ -54,6 +54,9 @@ MOST_READ = 2000
 #: says how far to look for a border nearer still. A place's centre is
 #: inside its border, so its border is no farther than its centre.
 PLACES_READ = 10
+#: The places read whose border holds the point, for the smallest: a town,
+#: the village in it, a quarter of it drawn as a place -- a few at most.
+HOLDING_READ = 20
 #: How far the nearest places are looked for, a step at a time, the last
 #: without a bound: a distance the index answers from its tree, where a sort
 #: alone measures every place of every country loaded. The first step with
@@ -228,7 +231,7 @@ def holding_place_body(lon, lat, read):
         'query': {'bool': {'filter': [{'geo_shape': {'geometry': {
             'shape': {'type': 'point', 'coordinates': [lon, lat]}, 'relation': 'intersects'}}}]}},
         'sort': [{'area': {'order': 'asc', 'missing': '_last'}}, {'slug': 'asc'}],
-        'size': 1,
+        'size': HOLDING_READ,
         '_source': read,
     })
 
@@ -392,6 +395,22 @@ def distance_to(lon, lat, hit):
     return None
 
 
+def smallest(hits):
+    """
+    Of the places that hold the point, the smallest by the ``area`` they
+    were sorted by. An area of 0 is one the border would not project to,
+    not a place of no size: those, and any with no area, come after every
+    place whose area is known.
+    """
+    def size(item):
+        order, hit = item
+        area = (hit.get('sort') or [None])[0]
+        known = (isinstance(area, (int, float)) and not isinstance(area, bool)
+                 and math.isfinite(area) and area > 0)
+        return (0, area, order) if known else (1, 0.0, order)
+    return min(enumerate(hits), key=size)[1] if hits else None
+
+
 def nearest(lon, lat, hits, within=None, include_geometry=False):
     """
     ``(hit, distance)`` of ``hits`` nearest (lon, lat), and within ``within``
@@ -453,8 +472,9 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         found = nearest(lon, lat, hits, step, include_geometry)
         if found:
             return [found + (UNKNOWN,)]
-    for hit in _hits(holding):
-        return [(hit, 0.0, UNKNOWN)]
+    held = smallest(_hits(holding))
+    if held:
+        return [(held, 0.0, UNKNOWN)]
     if not _hits(land):
         return []
     for within in PLACE_STEPS_M:
