@@ -3,7 +3,9 @@ Reverse geocoding: what is at a point.
 
 The nearest address within a radius; where there is none, the nearest
 street within it; where there is none of those either, the place the point
-is in -- the smallest whose border holds it, or, where no border does, the
+is in -- the smallest whose border holds it, unless a place drawn as a point
+inside that border is within a kilometre: a village of a municipality drawn
+as one place, Bagenkop in Langeland. Where no border holds the point, the
 nearest place, by its border or, drawn as a point, by that point -- so long
 as the point is in a country, or in a division of one, at all. A point out
 at sea is in nothing, and answers with nothing.
@@ -57,6 +59,13 @@ PLACES_READ = 10
 #: The places read whose border holds the point, for the smallest: a town,
 #: the village in it, a quarter of it drawn as a place -- a few at most.
 HOLDING_READ = 20
+#: A place drawn as a point this near, inside the border that holds the
+#: point, is the answer before that border: a village of a municipality
+#: drawn as one place, Bagenkop in Langeland, or a quarter drawn as a point
+#: in a town. A kilometre, as the maintainer chose.
+VILLAGE_NEAR_M = 1000
+#: The places drawn as points read within it.
+VILLAGES_READ = 20
 #: How far the nearest places are looked for, a step at a time, the last
 #: without a bound: a distance the index answers from its tree, where a sort
 #: alone measures every place of every country loaded. The first step with
@@ -262,6 +271,26 @@ def bordered_places_body(lon, lat, metres, read):
     })
 
 
+def villages_body(lon, lat, read):
+    """The places drawn as points within ``VILLAGE_NEAR_M``, nearest first."""
+    return timed({
+        'query': {'bool': {
+            'filter': [{'exists': {'field': 'center'}},
+                       {'geo_distance': {'distance': '{}m'.format(VILLAGE_NEAR_M),
+                                         'center': {'lon': lon, 'lat': lat}}}],
+            'must_not': [{'exists': {'field': 'geometry'}}],
+        }},
+        'sort': [by_distance(lon, lat), {'slug': 'asc'}, {'id': 'asc'}],
+        'size': VILLAGES_READ,
+        '_source': read,
+    })
+
+
+def border_body(hit):
+    """The border of the place ``hit``, alone."""
+    return timed({'query': {'ids': {'values': [hit['_id']]}}, 'size': 1, '_source': ['geometry']})
+
+
 def on_land_body(lon, lat):
     """
     Any country or division of one whose border holds the point: whether it
@@ -296,6 +325,48 @@ def lines_of(geometry):
     return []
 
 
+def _relative(ring, lon, lat):
+    """``ring`` as degrees east and north of (lon, lat), each vertex wound from the one before."""
+    points = []
+    for coordinate in ring:
+        if len(coordinate) < 2:
+            continue
+        if points:
+            x = points[-1][0] + (coordinate[0] - previous + 180.0) % 360.0 - 180.0
+        else:
+            x = (coordinate[0] - lon + 180.0) % 360.0 - 180.0
+        previous = coordinate[0]
+        points.append((x, coordinate[1] - lat))
+    return points
+
+
+def rings_of(geometry):
+    """The rings of the polygons of a GeoJSON geometry: none of a line or a point."""
+    kind = (geometry or {}).get('type')
+    coordinates = (geometry or {}).get('coordinates') or []
+    if kind == 'Polygon':
+        return list(coordinates)
+    if kind == 'MultiPolygon':
+        return [ring for polygon in coordinates for ring in polygon]
+    if kind == 'GeometryCollection':
+        return [ring for part in geometry.get('geometries') or [] for ring in rings_of(part)]
+    return []
+
+
+def inside(lon, lat, geometry):
+    """
+    Whether (lon, lat) is inside the polygons of a GeoJSON geometry: a ray
+    east from it crosses their rings, holes and all, an odd number of times.
+    """
+    crossings = 0
+    for ring in rings_of(geometry):
+        points = _relative(ring, lon, lat)
+        for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+            if (ay > 0) != (by > 0) and ax + (0 - ay) * (bx - ax) / (by - ay) > 0:
+                crossings += 1
+    return crossings % 2 == 1
+
+
 def arc(lat1, lat2, dlon):
     """Metres along the arc between two points ``dlon`` degrees apart: haversine, as OpenSearch measures."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
@@ -323,16 +394,7 @@ def distance_to_lines(lon, lat, lines):
         # each vertex from the one before, so a segment is as long as it is
         # wherever it lies: from the point, one across the meridian opposite
         # it was 360° long and ran by the point
-        points = []
-        for coordinate in line:
-            if len(coordinate) < 2:
-                continue
-            if points:
-                x = points[-1][0] + (coordinate[0] - previous + 180.0) % 360.0 - 180.0
-            else:
-                x = (coordinate[0] - lon + 180.0) % 360.0 - 180.0
-            previous = coordinate[0]
-            points.append((x, coordinate[1] - lat))
+        points = _relative(line, lon, lat)
         feet = points[:1]
         for (ax, ay), (bx, by) in zip(points, points[1:]):
             dx, dy = bx - ax, by - ay
@@ -347,29 +409,39 @@ def distance_to_lines(lon, lat, lines):
     return best
 
 
-def _hits(answer):
+def _hits(answer, partial=None):
+    """
+    The hits of ``answer``. One with an error is IndexFailed. One from
+    shards some of which failed or ran out of time is what the others
+    found: said in ``partial``, where a list is given to say it in, and
+    IndexFailed where none is -- one shard of one country of a hundred
+    under an alias should not take every country's answer with it.
+    """
     if not answer:
         return []
     if 'error' in answer:
         raise IndexFailed(answer['error'])
     # a shard that failed or ran out of time answers 200, with what the others found
     if (answer.get('_shards') or {}).get('failed') or answer.get('timed_out'):
-        raise IndexFailed('{} shards failed{}'.format(
-            (answer.get('_shards') or {}).get('failed') or 0,
-            ', timed out' if answer.get('timed_out') else ''))
+        reason = '{} shards failed{}'.format((answer.get('_shards') or {}).get('failed') or 0,
+                                              ', timed out' if answer.get('timed_out') else '')
+        if partial is None:
+            raise IndexFailed(reason)
+        partial.append(reason)
     return (answer.get('hits') or {}).get('hits') or []
 
 
-def read_all(client, alias, body, most, first=None):
+def read_all(client, alias, body, most, first=None, partial=None):
     """
     The hits of ``body``, a page at a time, to ``most``. ``first``: the
-    answer for its first page, where that was asked already.
+    answer for its first page, where that was asked already; ``partial`` as
+    for _hits.
     """
     hits = []
     answer = first if first is not None else _ask(client.search, index=alias, body=body,
                                                   ignore_unavailable=True)
     while True:
-        page = _hits(answer)
+        page = _hits(answer, partial)
         hits.extend(page)
         if len(page) < body['size']:
             return hits
@@ -430,11 +502,37 @@ def nearest(lon, lat, hits, within=None, include_geometry=False):
     return hit, distance
 
 
-def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=False):
+def village_in(client, aliases, lon, lat, held, read, partial=None):
+    """
+    ``(hit, distance)`` of the place drawn as a point nearest (lon, lat),
+    within ``VILLAGE_NEAR_M`` and inside the border of ``held``; None where
+    there is none.
+    """
+    if '_id' not in held:
+        return None
+    if isinstance(read, dict) and 'includes' in read and 'center' not in read['includes']:
+        read = {'includes': read['includes'] + ['center']}
+    near = _hits(_ask(client.search, index=aliases['places'], body=villages_body(lon, lat, read),
+                      ignore_unavailable=True), partial)
+    if not near:
+        return None
+    border = _hits(_ask(client.search, index=held.get('_index') or aliases['places'], body=border_body(held),
+                        ignore_unavailable=True), partial)
+    shape = next(((hit.get('_source') or {}).get('geometry') for hit in border), None)
+    within = []
+    for hit in near:
+        center = (hit.get('_source') or {}).get('center')
+        if center and inside(center['lon'], center['lat'], shape):
+            within.append(hit)
+    return nearest(lon, lat, within)
+
+
+def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=False, partial=None):
     """
     What is at (lon, lat): a list of one ``(hit, distance_m, accuracy_m)``,
     or an empty one. ``aliases``: the index alias of each type, by its name.
-    IndexFailed where a part of it failed, or answered for only some shards.
+    IndexFailed where a part of it failed; where some shards of a part
+    failed, the same unless ``partial`` is a list, which is then told so.
 
     The house first, in a search of its own, as it is the answer nearly
     everywhere people live; where there is none, the street, the place that
@@ -446,7 +544,7 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
     measured = source(fields, include_geometry, need_geometry=True)
     answer = _ask(client.search, index=aliases['addresses'], body=address_body(lon, lat, metres, read),
                   ignore_unavailable=True)
-    for hit in _hits(answer):
+    for hit in _hits(answer, partial):
         distance = hit['sort'][0]
         return [(hit, distance, distance)]
 
@@ -468,18 +566,22 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
 
     for number, step in enumerate(steps):
         hits = read_all(client, aliases['streets'], street_body(lon, lat, step, measured), MOST_READ,
-                        first=streets if number == 0 else None)
+                        first=streets if number == 0 else None, partial=partial)
         found = nearest(lon, lat, hits, step, include_geometry)
         if found:
             return [found + (UNKNOWN,)]
-    held = smallest(_hits(holding))
+    held = smallest(_hits(holding, partial))
     if held:
+        village = village_in(client, aliases, lon, lat, held, read, partial)
+        if village:
+            return [village + (UNKNOWN,)]
         return [(held, 0.0, UNKNOWN)]
-    if not _hits(land):
+    if not _hits(land, partial):
         return []
     for within in PLACE_STEPS_M:
         places = _hits(_ask(client.search, index=aliases['places'],
-                            body=nearest_places_body(lon, lat, measured, within), ignore_unavailable=True))
+                            body=nearest_places_body(lon, lat, measured, within), ignore_unavailable=True),
+                       partial)
         if places:
             break
     found = nearest(lon, lat, places, include_geometry=True)
@@ -487,6 +589,6 @@ def look_up(client, aliases, lon, lat, metres, fields=None, include_geometry=Fal
         return []
     # a border nearer than the nearest measured passes through the box of it
     bordered = read_all(client, aliases['places'], bordered_places_body(lon, lat, found[1], measured),
-                        MOST_READ)
+                        MOST_READ, partial=partial)
     found = nearest(lon, lat, [found[0]] + bordered, include_geometry=include_geometry)
     return [found + (UNKNOWN,)]

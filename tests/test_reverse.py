@@ -10,7 +10,7 @@ import pytest
 from django_osm_locations.api.queries import QueryError
 from django_osm_locations.api.reverse import (
     DEFAULT_RADIUS_M, EARTH_RADIUS_M, HOLDING_READ, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, IndexFailed,
-    TooMuchToRead,
+    TooMuchToRead, VILLAGE_NEAR_M, inside,
     boxes_around, distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source,
     street_steps,
 )
@@ -228,8 +228,11 @@ class FakeClient:
     step, or the places with a border.
     """
 
-    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, later=(), places_beyond=0):
+    def __init__(self, house=None, streets=(), holding=None, places=(), land=True, later=(), places_beyond=0,
+                 villages=(), border=None):
         self.house = house
+        self.villages = list(villages)
+        self.border = border
         self.places = list(places)
         self.places_beyond = places_beyond
         self.later = list(later)
@@ -242,6 +245,11 @@ class FakeClient:
         self.searched.append((index, body))
         if index == ALIASES['addresses']:
             return answer(*([self.house] if self.house else []))
+        if 'ids' in body['query']:
+            return answer(*([{'_source': {'geometry': self.border}}] if self.border else []))
+        if body['query'].get('bool', {}).get('must_not') == [{'exists': {'field': 'geometry'}}] \
+                and index == ALIASES['places']:
+            return answer(*self.villages)
         if index == ALIASES['places'] and nearest_within(body) is not False:
             within = nearest_within(body)
             return answer(*(self.places if within is None or within > self.places_beyond else []))
@@ -255,7 +263,7 @@ class FakeClient:
 def nearest_within(body):
     """The metres a nearest-places body looks within, None for no bound, False for another body."""
     filters = body['query'].get('bool', {}).get('filter', [])
-    if {'exists': {'field': 'center'}} not in filters:
+    if {'exists': {'field': 'center'}} not in filters or body['query']['bool'].get('must_not'):
         return False
     for clause in filters:
         if 'geo_distance' in clause:
@@ -668,3 +676,159 @@ class TestAStreetWithNoLine:
                                      street('Daleka', [18.99, 50.0006], [19.01, 50.0006])])
         [(found, distance, _)] = look_up(client, ALIASES, 19.0, 50.0, 100)
         assert (found['_source']['name'], distance) == ('Bez Linii', 40.0)
+
+
+def square_border(west, south, east, north, hole=None):
+    rings = [[[west, south], [east, south], [east, north], [west, north], [west, south]]]
+    if hole:
+        w, so, e, n = hole
+        rings.append([[w, so], [w, n], [e, n], [e, so], [w, so]])
+    return {'type': 'Polygon', 'coordinates': rings}
+
+
+class TestInside:
+    def test_a_square(self):
+        border = square_border(19.0, 50.0, 19.1, 50.1)
+        assert inside(19.05, 50.05, border)
+        assert not inside(19.15, 50.05, border)
+        assert not inside(19.05, 49.95, border)
+
+    def test_a_hole(self):
+        border = square_border(19.0, 50.0, 19.1, 50.1, hole=(19.04, 50.04, 19.06, 50.06))
+        assert not inside(19.05, 50.05, border)
+        assert inside(19.02, 50.02, border)
+
+    def test_of_several(self):
+        border = {'type': 'MultiPolygon', 'coordinates': [square_border(19.0, 50.0, 19.1, 50.1)['coordinates'],
+                                                          square_border(20.0, 50.0, 20.1, 50.1)['coordinates']]}
+        assert inside(20.05, 50.05, border) and inside(19.05, 50.05, border)
+        assert not inside(19.5, 50.05, border)
+
+    def test_across_the_180th_meridian(self):
+        border = square_border(179.9, -17.0, 180.0, -16.5)
+        border['coordinates'][0][1:3] = [[-179.9, -17.0], [-179.9, -16.5]]
+        assert inside(-179.95, -16.8, border) and inside(179.95, -16.8, border)
+        assert not inside(179.8, -16.8, border)
+
+    def test_not_a_polygon(self):
+        assert not inside(19.0, 50.0, None)
+        assert not inside(19.0, 50.0, {'type': 'LineString', 'coordinates': [[18, 50], [20, 50]]})
+
+
+def langeland():
+    held = hit('Langeland', sort=284.0, type='places')
+    held.update({'_id': '17', '_index': 'test-places-dk-1'})
+    return held
+
+
+def village(name, sort, lon, lat):
+    return hit(name, sort=sort, type='places', center={'lon': lon, 'lat': lat})
+
+
+class TestAVillageInTheBorder:
+    """A municipality drawn as one place, and its villages as points: Bagenkop in Langeland."""
+
+    BORDER = square_border(10.6, 54.7, 10.9, 55.1)
+
+    def test_within_a_kilometre_the_village(self):
+        client = FakeClient(holding=langeland(), villages=[village('Bagenkop', 150.0, 10.67, 54.75)],
+                            border=self.BORDER)
+        [(found, distance, accuracy)] = look_up(client, ALIASES, 10.668, 54.75, 100)
+        assert (found['_source']['name'], distance, accuracy) == ('Bagenkop', 150.0, UNKNOWN)
+
+    def test_none_near_the_border(self):
+        client = FakeClient(holding=langeland(), border=self.BORDER)
+        [(found, distance, _)] = look_up(client, ALIASES, 10.668, 54.75, 100)
+        assert (found['_source']['name'], distance) == ('Langeland', 0.0)
+        # the border is read only for a village to test
+        assert not any('ids' in body['query'] for _, body in client.searched)
+
+    def test_one_outside_the_border_does_not_count(self):
+        # across the water, in the next municipality
+        client = FakeClient(holding=langeland(), villages=[village('Marstal', 900.0, 10.55, 54.75)],
+                            border=self.BORDER)
+        [(found, _, _)] = look_up(client, ALIASES, 10.605, 54.75, 100)
+        assert found['_source']['name'] == 'Langeland'
+
+    def test_the_nearest_inside(self):
+        client = FakeClient(holding=langeland(), border=self.BORDER, villages=[
+            village('Marstal', 300.0, 10.55, 54.75), village('Bagenkop', 700.0, 10.62, 54.75)])
+        [(found, distance, _)] = look_up(client, ALIASES, 10.605, 54.75, 100)
+        assert (found['_source']['name'], distance) == ('Bagenkop', 700.0)
+
+    def test_asked_within_a_kilometre_drawn_as_points(self):
+        client = FakeClient(holding=langeland(), border=self.BORDER)
+        look_up(client, ALIASES, 10.668, 54.75, 100)
+        [body] = [body for index, body in client.searched
+                  if body['query'].get('bool', {}).get('must_not') == [{'exists': {'field': 'geometry'}}]]
+        assert {'geo_distance': {'distance': '{}m'.format(VILLAGE_NEAR_M),
+                                 'center': {'lon': 10.668, 'lat': 54.75}}} in body['query']['bool']['filter']
+
+    def test_the_border_of_that_place_alone(self):
+        client = FakeClient(holding=langeland(), villages=[village('Bagenkop', 150.0, 10.67, 54.75)],
+                            border=self.BORDER)
+        look_up(client, ALIASES, 10.668, 54.75, 100)
+        [(index, body)] = [(index, body) for index, body in client.searched if 'ids' in body['query']]
+        assert (index, body['query']) == ('test-places-dk-1', {'ids': {'values': ['17']}})
+
+    def test_its_centre_read_whatever_fields_are_asked(self):
+        client = FakeClient(holding=langeland(), border=self.BORDER)
+        look_up(client, ALIASES, 10.668, 54.75, 100, fields=['name'])
+        [body] = [body for index, body in client.searched
+                  if body['query'].get('bool', {}).get('must_not') == [{'exists': {'field': 'geometry'}}]]
+        assert 'center' in body['_source']['includes']
+
+
+class TestPartial:
+    """Some shards failed: the answer is what the others found, and says so."""
+
+    def test_the_house_and_a_word(self):
+        class Client(FakeClient):
+            def search(self, index, body, ignore_unavailable):
+                return dict(super().search(index, body, ignore_unavailable),
+                            _shards={'total': 5, 'successful': 4, 'failed': 1})
+        partial = []
+        [(found, _, _)] = look_up(Client(house=hit('Długa 1', sort=5.0)), ALIASES, 19.0, 50.0, 100,
+                                  partial=partial)
+        assert found['_source']['name'] == 'Długa 1'
+        assert partial == ['1 shards failed']
+
+    @pytest.mark.parametrize('failed', [0, 1, 2])
+    def test_a_part_of_the_msearch(self, failed):
+        client = FakeClient(places=[hit('Kolonia', sort=700.0)])
+        client.responses[failed]['_shards'] = {'total': 5, 'successful': 4, 'failed': 1}
+        partial = []
+        look_up(client, ALIASES, 19.0, 50.0, 100, partial=partial)
+        assert partial
+
+    def test_an_error_still_fails(self):
+        client = FakeClient()
+        client.responses[2] = {'error': {'type': 'es_rejected_execution_exception'}, 'status': 429}
+        with pytest.raises(IndexFailed):
+            look_up(client, ALIASES, 19.0, 50.0, 100, partial=[])
+
+    def test_the_view_says_so(self, monkeypatch):
+        from rest_framework.test import APIRequestFactory
+
+        from django_osm_locations.api import views
+
+        def some_shards(client, aliases, lon, lat, metres, fields, include_geometry, partial):
+            partial.append('1 shards failed')
+            return [(hit('Długa 1', sort=5.0), 5.0, 5.0)]
+
+        monkeypatch.setattr(views, 'look_up', some_shards)
+        monkeypatch.setattr(views, 'get_client', lambda: None)
+        response = views.ReverseView.as_view()(APIRequestFactory().get('/api/reverse/', {'point': '19.0,50.0'}))
+        assert response.status_code == 200
+        assert response.data['partial'] is True
+        assert response.data['results'][0]['name'] == 'Długa 1'
+
+    def test_no_word_when_all_answered(self, monkeypatch):
+        from rest_framework.test import APIRequestFactory
+
+        from django_osm_locations.api import views
+
+        monkeypatch.setattr(views, 'look_up', lambda *args, **kwargs: [])
+        monkeypatch.setattr(views, 'get_client', lambda: None)
+        response = views.ReverseView.as_view()(APIRequestFactory().get('/api/reverse/', {'point': '19.0,50.0'}))
+        assert response.data == {'total': 0, 'results': []}

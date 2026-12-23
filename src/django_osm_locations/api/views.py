@@ -339,8 +339,9 @@ class ReverseView(APIView):
       100m when not given, at most 1km; ``0.5km`` and ``250``, in metres, too
     * ``fields``, ``geometry``, ``lang`` -- as for search
 
-    503 where the index failed part of the look-up -- a search rejected, a
-    shard failed, the time ran out: what failed may have been what is there.
+    ``"partial": true`` where some shards failed or ran out of time: the
+    answer is what the others found. 503 where a search failed outright, or
+    a box held more than is read: what failed may have been what is there.
     """
 
     def get(self, request):
@@ -359,8 +360,9 @@ class ReverseView(APIView):
         prefix = get_index_prefix()
         aliases = {name: index.alias(prefix) for name, index in INDEXES.items()}
         client = get_client()
+        partial = []
         try:
-            found = look_up(client, aliases, lon, lat, metres, fields, include_geometry)
+            found = look_up(client, aliases, lon, lat, metres, fields, include_geometry, partial=partial)
         except TooMuchToRead as exc:
             return Response({'detail': 'Too much to read for an answer: {}.'.format(exc)},
                             status=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -385,7 +387,12 @@ class ReverseView(APIView):
         for result, (_, distance, accuracy) in zip(results, found):
             result['distance_m'] = round(distance, 1)
             result['accuracy_m'] = accuracy if isinstance(accuracy, str) else round(accuracy, 1)
-        return Response({'total': len(results), 'results': results})
+        payload = {'total': len(results), 'results': results}
+        if partial:
+            # what the shards that answered found: one of another country
+            # failing should not take this one's answer with it
+            payload['partial'] = True
+        return Response(payload)
 
 
 class DetailView(APIView):

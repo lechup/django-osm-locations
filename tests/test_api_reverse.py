@@ -44,6 +44,8 @@ EAST = NORTH * math.cos(math.radians(50))
 DLUGA_1 = (19.0060, 50.0051)
 DLUGA_3 = (19.0070, 50.0051)
 KOLONIA = (19.10, 50.10)
+#: A hamlet drawn as a point in Duże Miasto, 0.002° west of Testowo's border
+ZAGRODA = (18.998, 50.005)
 #: A county with no country document around it, as a state of the United
 #: States is packed, and a hamlet in it
 HRABSTWO = ['Hrabstwo', 'hrabstwo']
@@ -75,6 +77,7 @@ def build():
     Place.objects.create(name='Testowo', slug='testowo', border=MultiPolygon(square(19.0, 50.0, 0.02)),
                          area=3.0, population=900, names={'en': 'Testville'}, country=[POLSKA])
     Place.objects.create(name='Kolonia', slug='kolonia', center=Point(*KOLONIA), country=[POLSKA])
+    Place.objects.create(name='Zagroda', slug='zagroda', center=Point(*ZAGRODA), country=[POLSKA])
 
     dluga = Street.objects.create(name='Długa', slug='dluga-testowo',
                                   lines=MultiLineString(LineString((19.005, 50.005), (19.010, 50.005))),
@@ -191,6 +194,18 @@ class TestAPlace:
         assert (result['type'], result['name']) == ('places', 'Testowo')
         assert result['distance_m'] == 0.0
         assert result['accuracy_m'] == 'Unknown'
+
+    def test_a_hamlet_within_a_kilometre_in_that_border(self, client):
+        # in Duże Miasto only, 0.008° west of Zagroda
+        result = at(client, ZAGRODA[0] - 0.008, ZAGRODA[1])
+        assert (result['type'], result['name']) == ('places', 'Zagroda')
+        assert result['distance_m'] == pytest.approx(0.008 * EAST, rel=1e-3)
+        assert result['accuracy_m'] == 'Unknown'
+
+    def test_a_hamlet_outside_that_border_does_not_count(self, client):
+        # in Testowo, 214 m from Zagroda across its border
+        result = at(client, 19.001, ZAGRODA[1])
+        assert (result['type'], result['name'], result['distance_m']) == ('places', 'Testowo', 0.0)
 
     def test_in_its_language(self, client):
         assert at(client, 19.015, 50.015, lang='en')['name'] == 'Testville'
