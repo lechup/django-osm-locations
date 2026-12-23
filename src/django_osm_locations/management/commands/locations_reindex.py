@@ -1,8 +1,6 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from ...search.indexer import (
-    BULK_THREADS, country_indexes_in_the_way, in_the_way_message, new_index_suffix, reindexers,
-)
+from ...search.indexer import BULK_THREADS, evictions, evictions_message, new_index_suffix, reindexers
 
 
 class Command(BaseCommand):
@@ -29,10 +27,12 @@ class Command(BaseCommand):
         parser.add_argument(
             '--replace-all',
             action='store_true',
-            help='With no --country, replace the country indexes under the aliases '
-                 '(packs loaded, countries built with --country) as well. Without it '
-                 'a rebuild of everything stops where there are any, as it would '
-                 'take those countries out of search.',
+            help='Promote even where that takes out of search what this database does '
+                 'not hold: country indexes under the aliases, for a rebuild of '
+                 'everything (packs loaded, countries built with --country), or an index '
+                 'with more than twice the documents of the build replacing it. Without '
+                 'it the rebuild stops, before building where the database already says '
+                 'so, and leaves what it built out of search otherwise.',
         )
         parser.add_argument(
             '-n', '--dry-run',
@@ -155,18 +155,21 @@ class Command(BaseCommand):
         except ValueError as exc:
             raise CommandError(str(exc))
 
-        if not country and not options.get('replace_all'):
-            found = country_indexes_in_the_way(targets)
+        guarded = not options.get('replace_all') and not options['no_promote']
+        if guarded:
+            # before hours of building, where the database says it already
+            found = evictions(targets)
             if found:
                 if options['dry_run']:
-                    self.stdout.write(in_the_way_message(found, 'pass --replace-all'))
+                    self.stdout.write(evictions_message(found, 'pass --replace-all'))
                 else:
-                    raise CommandError(in_the_way_message(found, 'pass --replace-all'))
+                    raise CommandError(evictions_message(found, 'pass --replace-all'))
 
         if options['dry_run']:
             return self._report(targets)
 
         failures = []
+        ready = []
         for reindexer in targets:
             name = reindexer.index.name
             expected = reindexer.database_count()
@@ -201,10 +204,19 @@ class Command(BaseCommand):
             if options['no_promote']:
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue
+            ready.append(reindexer)
 
+        # once more with what was built, and what is served now -- a pack may
+        # have been loaded meanwhile -- and for every type before any: a
+        # search with streets of one build and places of another is worse
+        found = evictions(ready, built=True) if guarded else {}
+        if found:
+            raise CommandError(evictions_message(
+                found, 'run it again with --replace-all', [r.index_name for r in ready]))
+        for reindexer in ready:
             replaced = reindexer.promote()
-            self.stdout.write('  alias {} -> {}'.format(
-                reindexer.alias, reindexer.index_name
+            self.stdout.write('{}: alias {} -> {}'.format(
+                reindexer.index.name, reindexer.alias, reindexer.index_name
             ))
             for old in replaced:
                 if old != reindexer.index_name:

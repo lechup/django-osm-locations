@@ -183,20 +183,7 @@ class Command(BaseCommand):
         if rename:
             self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
         if all(client.indices.exists(index=i) for i in indexes):
-            # restored before, and maybe taken out of search since: a rebuild
-            # of everything replaces every country index under the aliases
-            # and leaves them in the cluster
-            away = [i for i in indexes if not self._under_its_alias(client, i, prefix)]
-            if not away:
-                self.stdout.write('{}: already loaded'.format(name))
-                return
-            point_aliases(away, client=client, prefix=prefix)
-            self.stdout.write('{}: already restored; put back under the aliases:'.format(name))
-            for index in away:
-                self.stdout.write('  {}'.format(index))
-            for index in retire_older(indexes, client=client, prefix=prefix):
-                self.stdout.write('  replaces {}'.format(index))
-            return
+            return self._put_back(client, prefix, name, indexes)
         clashes = [i for i in indexes if client.indices.exists(index=i)]
         if clashes:
             raise CommandError(
@@ -220,13 +207,56 @@ class Command(BaseCommand):
             self.stdout.write('  replaces {}'.format(index))
         self.stdout.write('aliases now serving: {}'.format(', '.join(sorted(set(aliased)))))
 
-    @staticmethod
-    def _under_its_alias(client, index, prefix):
+    def _put_back(self, client, prefix, name, indexes):
+        """
+        A pack restored before, and maybe taken out of search since -- a
+        rebuild of everything with --replace-all leaves what it replaced in
+        the cluster: put back under its aliases what has no other version of
+        its part there. Where one is -- a newer pack, or a rollback chosen --
+        that is left as it is, and so is anything not yet searchable.
+        """
         from ...search.snapshots import _alias_for
 
-        alias = _alias_for(index, prefix)
-        return bool(alias) and client.indices.exists_alias(name=alias) and \
-            index in client.indices.get_alias(name=alias)
+        def token(index, alias):
+            # us-ca of <alias>-us-ca-<stamp>; '' of an index of everything
+            rest = index[len(alias) + 1:]
+            return rest.rsplit('-', 1)[0] if '-' in rest else ''
+
+        away, chosen, beside = [], [], set()
+        for index in indexes:
+            alias = _alias_for(index, prefix)
+            if not alias:
+                continue
+            served = sorted(client.indices.get_alias(name=alias)) if \
+                client.indices.exists_alias(name=alias) else []
+            if index in served:
+                continue
+            others = [other for other in served if token(other, alias) == token(index, alias)]
+            if others:
+                chosen.extend(others)
+            else:
+                away.append(index)
+            beside.update(other for other in served if not token(other, alias))
+        if not away:
+            self.stdout.write('{}: already loaded{}'.format(name, '; another version of it is under '
+                              'the aliases, left as it is: {}'.format(', '.join(chosen)) if chosen else ''))
+            return
+        try:
+            wait_for_restore(away, client=client, on_progress=self._progress())
+        except RuntimeError as error:
+            raise CommandError(
+                '{} is in the cluster but not searchable, so it was not put under the '
+                'aliases: {}. Delete {} and load it again.'.format(name, error, ', '.join(away)))
+        point_aliases(away, client=client, prefix=prefix)
+        self.stdout.write('{}: already restored; put back under the aliases:'.format(name))
+        for index in away:
+            self.stdout.write('  {}'.format(index))
+        if chosen:
+            self.stdout.write('  left as they are, another version under the aliases: {}'.format(
+                ', '.join(chosen)))
+        if beside:
+            self.stdout.write('  beside an index of everything, which answers for the countries its '
+                              'database held: {}'.format(', '.join(sorted(beside))))
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

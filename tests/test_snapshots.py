@@ -1108,6 +1108,39 @@ class TestASiteOfItsOwnPrefix:
         assert client.indices.alias_actions == [
             {'add': {'index': self.LOADED[0], 'alias': 'locations-de-place-subareas'}},
             {'add': {'index': self.LOADED[2], 'alias': 'locations-de-streets'}}]
+        assert client.indices.deleted == []
+
+    def test_another_version_under_the_aliases_is_left_as_it_is(self, monkeypatch):
+        # a rollback chosen, or a newer pack: loading this one again does not
+        # undo it, nor delete what it rolled back to
+        newer = [index.replace('20261214000000', '20261222000000') for index in self.LOADED]
+        aliases = {'locations-de-place-subareas': [newer[0]], 'locations-de-places': [newer[1]],
+                   'locations-de-streets': [newer[2]]}
+        client = FakeClient(aliases=aliases, existing=self.LOADED + newer)
+        out = self._load(monkeypatch, client)
+        assert 'de-2026-12-14: already loaded; another version of it is under the aliases' in out
+        assert client.indices.alias_actions == []
+        assert client.indices.deleted == []
+
+    def test_not_put_back_until_searchable(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        def never(*args, **kwargs):
+            raise RuntimeError('a primary unassigned')
+
+        monkeypatch.setattr(command, 'wait_for_restore', never)
+        client = FakeClient(existing=self.LOADED)
+        with pytest.raises(CommandError, match='not searchable'):
+            self._load(monkeypatch, client)
+        assert client.indices.alias_actions == []
+
+    def test_an_index_of_everything_beside_it_is_said(self, monkeypatch):
+        client = FakeClient(aliases={'locations-de-places': ['locations-de-places-20261224000000']},
+                            existing=self.LOADED)
+        out = self._load(monkeypatch, client)
+        assert 'beside an index of everything' in out
 
     def test_a_clash_is_found_among_the_new_names(self, monkeypatch):
         from django.core.management.base import CommandError

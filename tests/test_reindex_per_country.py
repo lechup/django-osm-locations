@@ -162,16 +162,18 @@ class TestTheCountryOfItsParts:
         assert doc['ancestry'] == []
 
 
-class TestARebuildOfEverythingStops:
+class TestARebuildStopsBeforeItEmptiesTheSearch:
     """
-    A rebuild of everything replaces every country index under the alias,
-    and brings back only what the database holds: in a database that serves
-    packs, nothing. So it stops where there are any, unless --replace-all.
+    A rebuild replaces the indexes under the alias and brings back only what
+    the database holds: in a database that serves packs, nothing. So it stops
+    where that would take what is served out of search, unless --replace-all:
+    by name, a rebuild of everything and the country indexes; by content, any
+    rebuild whose build has fewer than half the documents of what it replaces.
     """
 
     class Indices:
-        def __init__(self, aliases):
-            self.aliases = aliases
+        def __init__(self, aliases, counts):
+            self.aliases, self.counts = aliases, counts
 
         def exists_alias(self, name):
             return name in self.aliases
@@ -179,18 +181,29 @@ class TestARebuildOfEverythingStops:
         def get_alias(self, name):
             return {index: {} for index in self.aliases.get(name, [])}
 
+        def exists(self, index):
+            return index in self.counts
+
+        def refresh(self, index):
+            pass
+
     class Client:
-        def __init__(self, aliases):
-            self.indices = TestARebuildOfEverythingStops.Indices(aliases)
+        def __init__(self, aliases, counts):
+            self.indices = TestARebuildStopsBeforeItEmptiesTheSearch.Indices(aliases, counts)
+
+        def count(self, index):
+            return {'count': self.indices.counts[index]}
 
     ALIASES = {'locations-streets': ['locations-streets-20261201000000',
                                      'locations-streets-pl-20261217000000',
                                      'locations-streets-us-ca-20261018000000'],
                'locations-places': ['locations-places-20261201000000']}
+    COUNTS = {'locations-streets-20261201000000': 10, 'locations-streets-pl-20261217000000': 1000,
+              'locations-streets-us-ca-20261018000000': 500, 'locations-places-20261201000000': 40}
 
-    def reindexer(self, country=None, index='streets'):
-        return Reindexer(INDEXES[index], client=self.Client(self.ALIASES), prefix='locations',
-                         suffix='20261224000000', country=country, show_progress=False)
+    def reindexer(self, country=None, index='streets', aliases=None, counts=None):
+        return Reindexer(INDEXES[index], client=self.Client(aliases or self.ALIASES, counts or self.COUNTS),
+                         prefix='locations', suffix='20261224000000', country=country, show_progress=False)
 
     def test_the_country_indexes_under_the_alias(self):
         assert self.reindexer().country_indexes_under_alias() == [
@@ -199,49 +212,142 @@ class TestARebuildOfEverythingStops:
     def test_none_for_a_country_rebuild(self, poland):
         assert self.reindexer(poland).country_indexes_under_alias() == []
 
-    def test_none_where_only_an_index_of_everything_is_there(self):
-        assert self.reindexer(index='places').country_indexes_under_alias() == []
+    def test_by_name_for_a_rebuild_of_everything(self):
+        why = self.reindexer().evictions(10 ** 6)
+        assert why == [
+            'locations-streets-pl-20261217000000: a country index, which a rebuild of everything '
+            'does not bring back',
+            'locations-streets-us-ca-20261018000000: a country index, which a rebuild of everything '
+            'does not bring back']
 
-    def test_by_country(self):
-        from django_osm_locations.search.indexer import country_indexes_in_the_way
+    def test_by_content_for_a_country_with_none_of_its_data(self, poland):
+        # the migrations seed Polska in every database, so --country poland
+        # resolves where nothing of Poland was imported
+        assert self.reindexer(poland).evictions(0) == [
+            'locations-streets-pl-20261217000000: 1000 documents served, 0 from this database']
 
-        assert country_indexes_in_the_way([self.reindexer(), self.reindexer(index='places')]) == {
-            'pl': ['locations-streets-pl-20261217000000'],
-            'us-ca': ['locations-streets-us-ca-20261018000000']}
+    def test_a_country_with_its_data_goes_on(self, poland):
+        assert self.reindexer(poland).evictions(960) == []
+
+    def test_by_content_for_an_index_of_everything_from_a_pack(self):
+        # a pack with no country in its names, loaded into a fresh database
+        aliases = {'locations-places': ['locations-places-20261201000000']}
+        counts = {'locations-places-20261201000000': 40000}
+        assert self.reindexer(index='places', aliases=aliases, counts=counts).evictions(3) == [
+            'locations-places-20261201000000: 40000 documents served, 3 from this database']
+
+    def test_some_rows_fewer_is_a_rebuild(self):
+        assert self.reindexer(index='places').evictions(25) == []
+
+    def test_nothing_served_nothing_in_the_way(self):
+        assert self.reindexer(aliases={'locations-x': []}).evictions(0) == []
 
     @pytest.fixture
-    def targets(self, monkeypatch):
+    def command(self, monkeypatch):
         from django_osm_locations.management.commands import locations_reindex as command
 
-        built = []
+        state = {'rows': 0, 'built': 0}
 
         def reindexers(names=None, **kwargs):
             found = [self.reindexer(country=kwargs.get('country'))]
             for reindexer in found:
-                reindexer.database_count = lambda: built.append('built') or 0
+                reindexer.database_count = lambda: state['rows']
                 reindexer.create = lambda: (_ for _ in ()).throw(RuntimeError('building'))
             return found
 
         monkeypatch.setattr(command, 'reindexers', reindexers)
-        return built
+        return state
 
-    def test_the_command_stops(self, targets):
+    def test_the_command_stops_before_building(self, command):
         from django.core.management import CommandError, call_command
 
-        with pytest.raises(CommandError, match='pl: locations-streets-pl-20261217000000'):
+        with pytest.raises(CommandError, match='locations-streets-pl-20261217000000: a country index'):
             call_command('locations_reindex')
-        assert targets == []
 
-    def test_replace_all_builds(self, targets):
+    def test_replace_all_builds(self, command):
         from django.core.management import call_command
 
         with pytest.raises(RuntimeError, match='building'):
             call_command('locations_reindex', '--replace-all')
-        assert targets == ['built']
 
-    def test_a_country_builds(self, targets):
+    def test_no_promote_builds(self, command):
         from django.core.management import call_command
 
         with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--no-promote')
+
+    def test_a_country_with_none_of_its_data_stops(self, command):
+        from django.core.management import CommandError, call_command
+
+        with pytest.raises(CommandError, match='1000 documents served, 0 from this database'):
             call_command('locations_reindex', '--country', 'poland')
-        assert targets == ['built']
+
+    def test_a_country_with_its_data_builds(self, command):
+        from django.core.management import call_command
+
+        command['rows'] = 1000
+        with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--country', 'poland')
+
+
+class TestTheLastCheckIsOfWhatWasBuilt:
+    """
+    Checked again once built, against what is served then -- a pack may have
+    been loaded in the hours between -- and for every type before any is
+    promoted.
+    """
+
+    @pytest.fixture
+    def run(self, monkeypatch):
+        from django_osm_locations.management.commands import locations_reindex as command
+
+        promoted = []
+        checks = []
+
+        class Built:
+            def __init__(self, name, problem):
+                self.index = type('Index', (), {'name': name})
+                self.index_name = 'locations-{}-20261224000000'.format(name)
+                self.alias = 'locations-{}'.format(name)
+                self.without_geometry = []
+                self.problem = problem
+
+            def database_count(self):
+                return 5
+
+            def create(self):
+                pass
+
+            def populate(self, total=None):
+                pass
+
+            def indexed_count(self):
+                return 5
+
+            def evictions(self, documents):
+                checks.append(documents)
+                # nothing before the build; a pack loaded by the end of it
+                return [self.problem] if self.problem and len(checks) > 2 else []
+
+            def promote(self):
+                promoted.append(self.index.name)
+                return []
+
+        def go(problem=None, *args):
+            monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: [
+                Built('streets', None), Built('places', problem)])
+            from django.core.management import call_command
+
+            call_command('locations_reindex', *args)
+            return promoted
+        return go
+
+    def test_nothing_promoted_where_one_type_would_evict(self, run):
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError, match='Built and left out of search: locations-streets-'):
+            run('locations-places-pl-20261224000000: a country index')
+        # neither, not streets alone
+
+    def test_all_promoted_where_none_would(self, run):
+        assert run() == ['streets', 'places']

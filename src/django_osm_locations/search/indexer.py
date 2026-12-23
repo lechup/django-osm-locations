@@ -398,6 +398,28 @@ class Reindexer:
                 found.append(name)
         return found
 
+    def evictions(self, documents):
+        """
+        Why promoting this build, with ``documents`` in it, would take what is
+        served out of search; empty where it would not.
+
+        By name, a rebuild of everything and the country indexes under the
+        alias (see country_indexes_under_alias). By what is in them, any
+        rebuild and the indexes it replaces: a build may drop rows -- merged
+        duplicates, what was deleted upstream -- but not half of them. Fewer
+        than that is a database that does not hold what is served: a pack,
+        with or without a country in its name, or a country whose row the
+        migrations seed in every database, rebuilt from none of its data.
+        """
+        found = ['{}: a country index, which a rebuild of everything does not bring back'.format(name)
+                 for name in self.country_indexes_under_alias()]
+        replaced = [name for name in self.aliased_indexes() if self.replaces(name)]
+        served = sum(self.indexed_count(name) for name in replaced)
+        if replaced and documents * 2 < served:
+            found.append('{}: {} documents served, {} from this database'.format(
+                ', '.join(replaced), served, documents))
+        return found
+
     def promote(self):
         """
         Move the alias onto the new index, atomically.
@@ -426,31 +448,37 @@ class Reindexer:
         return sorted(self.client.indices.get(index=pattern))
 
 
-def country_indexes_in_the_way(targets):
+def evictions(targets, built=False):
     """
-    ``{token: [index, ...]}`` of the country indexes the rebuilds ``targets``
-    would take out of search: see Reindexer.country_indexes_under_alias.
+    ``{type: [why, ...]}`` of what promoting the rebuilds ``targets`` would
+    take out of search (see Reindexer.evictions): with the rows the database
+    holds, before a build, or with what was ``built``.
     """
     found = {}
-    stems = {}
     for reindexer in targets:
-        stems[reindexer] = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
-        for name in reindexer.country_indexes_under_alias():
-            token = name[len(stems[reindexer]):].rpartition('-')[0]
-            found.setdefault(token, []).append(name)
+        why = reindexer.evictions(reindexer.indexed_count() if built else reindexer.database_count())
+        if why:
+            found[reindexer.index.name] = why
     return found
 
 
-def in_the_way_message(found, how):
-    """Why a rebuild of everything stops, and what to do instead: ``how`` to replace them anyway."""
-    lines = ['A rebuild of everything from this database would take these countries out of '
-             'search -- packs loaded, or countries built with --country -- and the database '
-             'does not bring them back unless it holds them:']
-    for token in sorted(found):
-        lines.append('  {}: {}'.format(token, ', '.join(sorted(found[token]))))
-    lines.append('Rebuild one country with --country <importer name> (poland, united-kingdom), '
-                 'or {} to replace them anyway; they stay in the cluster, and '
-                 'locations_import_snapshot puts a pack back.'.format(how))
+def evictions_message(found, how, pending=()):
+    """
+    Why a rebuild stops before the aliases are touched, and what to do: ``how``
+    to replace them anyway; ``pending``, the indexes built and left out of
+    search.
+    """
+    lines = ['This rebuild would take what is served out of search, which this database '
+             'does not hold -- packs loaded, countries built with --country, or a country '
+             'rebuilt from none of its data:']
+    for name in sorted(found):
+        lines.extend('  {}: {}'.format(name, why) for why in found[name])
+    if pending:
+        lines.append('Built and left out of search: {}. locations_index_cleanup --forward '
+                     '--country all puts an index of everything beside the countries.'.format(
+                         ', '.join(pending)))
+    lines.append('Rebuild a country this database holds with --country <importer name>, '
+                 'or {} to replace them anyway.'.format(how))
     return '\n'.join(lines)
 
 

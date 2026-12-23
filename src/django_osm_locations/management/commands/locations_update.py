@@ -71,10 +71,10 @@ class Command(BaseCommand):
         parser.add_argument(
             '--replace-all',
             action='store_true',
-            help='Rebuild the index of everything even where country indexes -- packs '
-                 'loaded, countries built with --country -- are under the aliases, '
-                 'which takes them out of search. Without it the update stops before '
-                 'downloading anything where there are any.',
+            help='Rebuild the index of everything even where that takes out of search '
+                 'what this database does not hold (see locations_reindex --replace-all). '
+                 'Without it the update stops before downloading anything where '
+                 'country indexes are under the aliases.',
         )
 
     def handle(self, *args, **options):
@@ -168,11 +168,18 @@ class Command(BaseCommand):
         Stop before hours of download and import where the rebuild of
         everything at the end of them would take countries out of search.
         """
-        from ...search.indexer import country_indexes_in_the_way, in_the_way_message, reindexers
+        from ...search.indexer import evictions_message, reindexers
 
-        found = country_indexes_in_the_way(reindexers(show_progress=False))
+        # by name only: the counts are of the database before the update
+        found = {}
+        for reindexer in reindexers(show_progress=False):
+            names = reindexer.country_indexes_under_alias()
+            if names:
+                found[reindexer.index.name] = [
+                    '{}: a country index, which a rebuild of everything does not bring back'.format(name)
+                    for name in names]
         if found:
-            raise CommandError(in_the_way_message(
+            raise CommandError(evictions_message(
                 found, 'pass --replace-all (or --no-reindex, and rebuild by country)'))
 
     def _reimport(self, country, path, show_progress=None):

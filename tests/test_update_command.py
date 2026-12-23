@@ -287,7 +287,7 @@ class TestTheRebuildIsChecked:
 
     def test_it_stops_before_downloading(self, extract, replication, in_the_way):
         server, _ = replication
-        with pytest.raises(CommandError, match='pl: locations-streets-pl-20261217000000'):
+        with pytest.raises(CommandError, match='locations-streets-pl-20261217000000: a country index'):
             run('isle-of-man')
         server.apply_diffs_to_file.assert_not_called()
 
