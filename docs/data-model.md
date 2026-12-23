@@ -1,0 +1,426 @@
+# The data model
+
+The import writes a country into six GeoDjango models in PostGIS; the
+recalculation derives slugs and ancestry there; the reindex turns every row
+into an OpenSearch document, which is what the [API](api.md) and the
+[packs](packs.md) carry. The API reads only the indexes, so a site that serves
+only packs leaves the tables empty; the one thing that reads them there is the
+[subdomain middleware](#subdomain-middleware).
+
+The Django app label is `locations`, so the tables are `locations_*`. It
+predates the package's name and is kept so that databases made before it
+keep their tables and migration history.
+
+## Models
+
+| Model | Geometry | Notes |
+|---|---|---|
+| `Country` | `MultiPolygon` | ISO alpha-2/alpha-3 and UN codes |
+| `CountrySubarea` | `MultiPolygon` | regions, voivodeships, counties |
+| `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets; a village mapped as a node has a centre and no border |
+| `PlaceSubarea` | `MultiPolygon`, or a point | districts, with a border or drawn as a `place=suburb` / `quarter` node |
+| `Street` | `MultiLineString` | ordered by length |
+| `Address` | `Point` | house number, its street and its settlement |
+
+Every model has `name`, `slug`, `names` (the translations), `center` (a point
+inside the border, for anything with one) and `bbox`. The bordered ones have
+`area` in km², `population`, and `seat` and `seat_name`, where the
+administration sits, which for a ring-shaped county is outside the county.
+All but `Country` carry their OSM ids (`node_osm_id`, `way_osm_id`,
+`relation_osm_id`) and the `admin_level` they came from; country subareas,
+places and place subareas also their `wikidata` item and `population_source`.
+
+The level is kept on the row and indexed, because once several countries
+share an index the model alone stops being enough to say what something is:
+country subareas then hold English constituent countries, English counties,
+Danish regions and Polish gminy all at once. `?admin_level=4` separates
+them.
+
+The `search_vector` and `search_vector_name` columns are left from before the
+search moved to OpenSearch. Nothing in the package reads them, and
+`locations_recalculate_all` no longer fills them;
+`locations_recalculate_denormalized_fields` still does, for anything
+downstream that reads them.
+
+### Merged rows
+
+All but `Country` carry an `is_merged` flag: OSM frequently represents one
+real-world place as several relations, ways and nodes, and the import pipeline
+marks the redundant copies rather than deleting them. `merged_into` names the
+row a copy went into. Use the manager helpers `Model.objects.not_merged()` /
+`.merged()` to filter.
+
+Nothing in this package deletes rows. Merged rows stay in PostGIS and are left
+out of the index; the location they went into carries their OSM ids in
+`osm.merged_node_ids`, `merged_way_ids` and `merged_relation_ids`, which is
+how a link to a merged row's old slug is still followed (see
+[Old slugs](#old-slugs)).
+
+## Ancestry
+
+Ancestry is denormalised onto each row as arrays of `[name, slug]` pairs, one
+array per level above it: `country`, `countrysubarea`, `place`,
+`placesubarea`, and `street` for addresses. A street row knows its city and
+region without a join, and an address can print its whole parent path,
+`Polska › pomorskie › Gdańsk › Łąkowa › Łąkowa 5`. A level can hold several
+pairs: a place lies in a voivodeship, a powiat and a gmina, all country
+subareas.
+
+```mermaid
+flowchart TD
+    C["Country, index countries"] --> CS["CountrySubarea, index country-subareas"]
+    CS --> P["Place, index places"]
+    C -.-> P
+    P --> PS["PlaceSubarea, index place-subareas"]
+    PS --> S["Street, index streets"]
+    P -.-> S
+    S --> A["Address, index addresses"]
+    P -.-> A
+```
+
+A dashed line is a level that can be missing: a place in a country without
+divisions, a street in no district, a house numbered on a place rather than
+a street.
+
+The index flattens the arrays: `ancestry` is a list of `{"level", "slug",
+"name"}`, and `ancestry_slugs`, `ancestry_names`, `place_names` (the places
+alone) and `ancestry_latin` (the names in Latin letters) are copies a query
+can filter and search without a nested query. The `within` parameter filters
+on `ancestry_slugs`, or on `ancestry` for `within=places:antwerpen`.
+
+A row in a place is in that place's country and country subarea by
+construction, so streets and addresses inherit those from their place rather
+than being tested against every ancestor's border; the recalculation walks
+the hierarchy from the top down, settling each level's slugs before pushing
+them below. `locations_recalculate_all` prints each phase, and what it cost.
+
+### Why the big tables have fillfactor 70
+
+Pushing ancestry down rewrites rows, and a rewrite in PostgreSQL is a new row
+version; the tables used to end up mostly dead rows (the costs are in
+[Measurements](development.md#recalculation)). Those rewrites touch only the
+denormalised arrays, which no index covers, so they can be HOT updates: the
+new version goes on the same page and none of the indexes on
+`locations_address` is touched. HOT needs free space on the page, so the two
+big tables, streets and addresses, are created with `fillfactor = 70`
+(migration 0039). An existing database needs a rewrite before that takes
+effect:
+
+```bash
+make dbshell
+=> VACUUM FULL locations_street;
+=> VACUUM FULL locations_address;
+```
+
+Do not add an index over `country`, `countrysubarea`, `place`, `placesubarea` or
+`street` on those tables without measuring a recalculation afterwards: it makes
+every one of those rewrites non-HOT again, whatever the fillfactor. There is a
+test that fails if one appears.
+
+## Districts without a border
+
+A district need not have a border. Dortmund's Dorstfeld, Dresden's Löbtau and
+Łódź's Bałuty are `place=suburb` nodes -- Bałuty's border is named
+"Łódź-Bałuty" -- and a district people name that the data lacks is worse than
+one without an outline. `place=suburb` and `place=quarter` nodes are place
+subareas with a centre and no geometry, as a village mapped as a node is a
+place. One that lies inside a district border of its own name is that
+district mapped twice and is merged into it; `place=neighbourhood` is left
+out, being estates, many to a district.
+
+A place drawn as a point inside a district of its name in the same city --
+Deurne in Antwerpen -- is kept as a place, and marked in the index as the
+district's twin (`twin_of`): search leaves it out and the district answers for
+both, ranked by the point's population when it has none of its own.
+
+## Addresses
+
+An address is a house number and what it is a house number on. They are the
+one thing here that knows where a street is rather than inferring it: 64% of
+Poland's addressed features and 80% of Britain's name both their street and
+their settlement, against 0.6% of roads carrying `addr:city` themselves
+(counted in September 2026).
+
+An address is named for what its number hangs on: the street, or without one
+the `addr:place` — a village, or an estate numbered without streets, as much
+of Nowa Huta is: `Osiedle Urocze 1`. The town in `addr:city` is its
+settlement, not its name. It carries no translations: the `name:*` tags of
+what is mapped at an address belong to the shop or the hotel.
+
+A street is in the settlement its addresses name, and in the places that one
+is in, so a street in Linköping is in Linköpings kommun too. The settlement
+has to be where the street is: inside the smallest place whose border holds
+the street, or that place itself. A street no border holds takes the nearest
+place of that name within 25 km. Anywhere else, the name is another town's,
+and the street stays in the place its position puts it in.
+
+Except for a city whose body is a region. London is a point in the City of
+Westminster and the seat of Greater London, whose boroughs are the places,
+and every borough's addresses name London. A street in a place also takes
+the seat of the smallest region that place is in, when the seat is a point
+inside the region and no place's seat, and keeps its own places before it:
+Barry Road is in the London Borough of Southwark and in London. Stockholm is
+the seat of Stockholms kommun, so a street of Huddinge naming its post town
+Stockholm stays in Huddinge.
+
+It is found by its post town all the same. America addresses by post office:
+Lehigh Avenue is in Lackawanna and its houses say Buffalo. A street keeps the
+three settlements its houses name most, each named by at least two of them,
+and the index searches those its ancestry does not have as `postal_names`; an
+address its own `addr:city`. "Lehigh Avenue Buffalo" finds it in Lackawanna,
+and "Elm Street Buffalo" the Elm Street in Buffalo first: the post town counts
+for half of what the ancestry does. The path is unchanged.
+
+An address is on the street it names: the nearest of that name within 100 m,
+or failing that the one of that name in its own place, however far — a block
+set back across a courtyard is still on its street. One name in one place is
+one street, its pieces joined, so there is only ever one to choose. And a
+house is one address however many times the extract has it — a building, the
+shops in it, an address point beside it: one number on one street within
+100 m. It stands where its building outlines are, or its points where it has
+none.
+
+Addresses are read in a pass of their own rather than cached with everything
+else: 62.6% of them are building outlines, whose node references come to 43.9
+million for Poland, more than the import can afford to hold. The pass re-reads
+the extract once the country border is known, so each address is filtered as
+it arrives and nothing is kept.
+
+How addresses are searched and ordered is in the [API](api.md#addresses).
+
+## Population
+
+Where neither the border nor its point has a population, the place takes its
+Wikidata item's. OSM's own figure is never replaced. A third of Belgium's
+municipalities have no population in OSM, and so do 234 of Britain's 564 towns
+of 20,000 and 174 of Germany's 671. Sized by area alone, Tielt (20,500 people)
+came after Tielt-Winge (11,568) when "Tielt" was typed.
+
+The item comes from the `wikidata` tag: the border's own, or its point's when
+the point is the same place. `locations_recalculate_all` asks Wikidata for the
+items of the places and districts that have no population, in its first steps,
+before any slug is given, because a slug goes to the larger of the namesakes.
+
+The figure taken is the item's preferred one, or its latest. Divisions keep
+what OSM gives them. An item named by several rows counts only for the one
+bordered place among them: the municipality, when its village carries the same
+item. Otherwise a hamlet tagged with its commune's item would take the whole
+commune's people. `population_source` says `wikidata` where a figure came from
+there.
+
+The answers are kept for a month in `wikidata-population.json` under
+`LOCATIONS_CACHE_DIR`. With no answer at all, offline or with the service down,
+the step leaves population as OSM has it. `LOCATIONS_WIKIDATA_POPULATION =
+False` turns the step off.
+
+A population OSM writes in groups of three, "253 314" or "1,234,567", is read
+as the number; anything else that is not a number is no population at all.
+
+## Localized names
+
+OSM carries translations as `name:<lang>`, and this package keeps them in
+`names`, a JSON object keyed by language: `{"pl": "Niemcy", "en": "Germany"}`.
+Anything without a translation keeps the name OSM stored, which is most
+things: coverage runs opposite to row count. A country relation carries
+200–270 translations and a voivodeship about 95, while 7–10% of places and
+0.5% of streets have any at all — so the rows people most want translated are
+the ones that carry translations.
+
+`name:genitive` is not a language. It is the most common `name:*` tag in the
+Polish extract at 49,118 occurrences, ahead of every real one, and
+`name:prefix`, `name:adjective` and `name:etymology` sit in the same
+namespace; they are filtered out before anything is stored.
+
+A town's border often names a node as its label or seat, and for a town that
+node is the town, with the names mappers gave it: München's point has 95, its
+border 28, and `name:pl` only on the point. The border takes the translations
+it lacks, so "Monachium" finds München. Where the point's own name is written
+otherwise -- "Schwarzenbach an der Saale" on the border "Schwarzenbach
+a.d.Saale" -- it is kept as `names['und']`: a name and no translation, found
+like the others and never shown for a language. A node that is another place
+-- Raisdorf, the seat of Schwentinental -- is not folded in at all; it stays a
+place of its own (`utils/same_place.py`). A border with no population of its
+own still takes its seat's, when the seat is inside it: a municipality has at
+least the people of the town it sits in. Greece's dimoi are named in the
+genitive, "Δήμος Θεσσαλονίκης" for Θεσσαλονίκη, and without it they had none.
+
+Translations are stored but not indexed field-by-field — a mapping field per
+language would be 375 of them — and one `names_all` field makes them all
+searchable, so "niemcy" finds Deutschland. Where a name is written in another
+script the index adds it in Latin letters as `names['und-Latn']` (see
+[Latin letters](api.md#latin-letters)). Slugs stay monolingual: they are
+identifiers, not labels.
+
+## Slugs
+
+Slugs are public — places are served as subdomains — so duplicates are resolved
+by *where a thing is* rather than by appending an opaque OSM id:
+
+```
+station-road-ramsey        street, qualified by its place
+station-road-port-erin
+church-street-peel
+nowa-wies-krakow           place, qualified by the nearest larger place
+```
+
+The largest of a set keeps the bare slug, so `douglas` stays `douglas` and only
+its namesakes are qualified. "Largest" means population where OSM provides it
+(it rarely does — 6 of 90 places on the Isle of Man, in September 2026) or its
+Wikidata item does, and area otherwise. Rows flagged as merged always rank
+last: they are duplicates the import already resolved, and they are not in the
+search index, so they never take a readable slug from a live row.
+
+The qualifier is appended with a plain hyphen and no connector word, because
+"near", "bei" and "koło" would each be right in only one language, while the
+qualifier itself is a local name.
+
+The cascade differs by type — streets and place subareas use their parent place,
+places use the nearest larger place within about 110 km, country subareas use
+their country. A row in several places tries each, the largest first: a street
+in Löberöd is `nygatan-eslovs-kommun`, or `nygatan-loberod` when another Nygatan
+of Eslövs kommun took that. The OSM id remains as a last resort for what
+geography cannot separate, such as two streets of the same name in the same
+town. On the Isle of Man extract it was never needed: all 2008 streets got a
+readable slug.
+
+An address's slug is derived from its street's slug and its number, or its
+settlement's where it has no street; houses that come out with the same one
+are told apart [below](#houses-that-shared-a-slug).
+
+Slugs are made by `locations_recalculate_slugs`, which `locations_recalculate_all`
+runs a level at a time, from the country down.
+
+### A slug is unique within a country, not across them
+
+This is deliberate, and it is what lets each country's index be built,
+published and replaced on its own: importing Denmark cannot rename a Polish
+street and break a URL somebody has already published.
+
+The price is that a slug does not identify a row globally. With several
+countries loaded together, one can name more than one place. They are mostly
+not real names: cycle trails called `jurassic-park` and `drop-zone`, and short
+Danish-English villages like `dale` and `aller` (counts in
+[Measurements](development.md#slugs)). Collisions grow with the square of the
+country count and with linguistic proximity, so a Scandinavian set will see
+more. The detail endpoint answers such a slug with 409 and the candidates
+(see [the API](api.md#slugs)).
+
+Within a country a slug is unique per type, not across types: the city of
+Antwerpen and the province around it are both `antwerpen`.
+
+### Houses that shared a slug
+
+Houses that shared a slug — the same number twice on a street that runs
+through two villages, or in a village numbered without streets — each have
+one of their own, the slug they shared and something that tells them apart:
+`ostergade-12-rudkobing`, `ostergade-12-bagenkop`. The index keeps the slug
+they shared as `shared_slug`, and the detail endpoint answers it with 409 and
+the houses as candidates.
+
+### Slugs that move between packs
+
+A namesake is qualified by where it is — a place by the nearest larger place —
+and that moves when the places around it do: between two builds of Poland a
+fortnight apart 15,715 of 105,194 places changed slug (December 2026),
+`boza-wola-bramki` to `boza-wola` among them. A build given the slugs of the
+pack it replaces keeps on every document, in `former_slugs`, each slug an
+earlier pack gave the same OSM object — an address, the same object and house
+number — and carries the ones before forward, so a link is followed however
+many packs ago it was made:
+
+```bash
+python manage.py locations_dump_slugs dist/slugs/pl-2026-12-12.jsonl.gz   # the pack loaded now
+python manage.py locations_reindex --country poland --former-slugs dist/slugs/pl-2026-12-12.jsonl.gz
+```
+
+`scripts/country-db.sh` gives each build the latest dump of its country in
+`dist/slugs` and writes the new one there. `locations_dump_pack`'s files hold
+the places' and divisions' slugs too, and can be given as well. Packs built
+before 0.4.22 have no `former_slugs`.
+
+## Subdomain middleware
+
+Optional. Resolves `<place-slug>.example.com` to a `Place`:
+
+```python
+MIDDLEWARE = ["django_osm_locations.middleware.PlaceSubdomainMiddleware", ...]
+ROOT_URL = "example.com"
+```
+
+It looks the place up in PostGIS (`Place.objects`), so it needs the places'
+rows in the database: on a site that serves only packs every place subdomain
+is a 404.
+
+It sets two attributes on every request:
+
+- `request.subdomain` — the slug, `None` on the apex domain and on reserved
+  subdomains, or `False` for a host that is not under `ROOT_URL`
+- `request.place` — the matching `Place`, or `None`. Always set, so views can
+  read it unconditionally.
+
+Host parsing is driven by `ROOT_URL` rather than by counting dots, so
+multi-part TLDs (`example.co.uk`), ports and reserved names all behave:
+
+| Host (`ROOT_URL = example.com`) | Result |
+|---|---|
+| `krakow.example.com` | place `krakow` |
+| `example.com` | apex, no place |
+| `www.example.com` | apex (reserved) |
+| `a.b.example.com` | not a place: 301 to `ROOT_URL` |
+| `evil.com` | 301 to `ROOT_URL` |
+
+A subdomain that is no place's slug but two words joined by a hyphen, the
+first of them a place's slug, is redirected to that place's subdomain
+(`krakow-2` to `krakow`); anything else is a 404.
+
+For local development point `ROOT_URL` at the dev host — `ROOT_URL =
+"localhost:8000"` makes both `localhost:8000` and `krakow.localhost:8000` work.
+
+Reserved subdomains default to `www`, `api`, `admin`, `static`, `media`,
+`mail`; override with `LOCATIONS_RESERVED_SUBDOMAINS`.
+
+### Old slugs
+
+Slugs used to tell duplicates apart by their OSM id — `station-road-25986049`,
+`wieliczka-1234567` — and links to those are in search engines. Optional, and
+placed before the subdomain middleware so the 404 it raises reaches it:
+
+```python
+MIDDLEWARE = [
+    "django_osm_locations.middleware.OldSlugRedirectMiddleware",
+    "django_osm_locations.middleware.PlaceSubdomainMiddleware",
+    ...
+]
+```
+
+On a 404 it looks at every segment of the path shaped like a slug that is no
+slug of today's, whatever the project's URLs are, and answers 301 with the
+slugs the locations have now. A slug an earlier pack gave is followed by
+`former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed
+by the number: it is still on the location, or on the one it was merged into,
+and the name in front of it says which object of that number it is. When the
+object is gone from OSM, the name alone is looked for under the place of the
+subdomain, and followed when one location fits. An old place slug as a
+subdomain is resolved the same way, before the subdomain middleware falls
+back to cutting the number off.
+
+```python
+from django_osm_locations.search.old_slugs import resolve_old_slug
+
+resolve_old_slug("station-road-25986049")       # "station-road-ramsey"
+resolve_old_slug("aleja-3-maja")                # None: a slug of today's
+resolve_old_slug("boza-wola-bramki")            # "boza-wola"
+```
+
+A slug another location has now stays with it, and is not followed; two
+locations that had one slug — a split — are followed only when one of them is
+under the subdomain's place.
+
+The resolver reads the indexes, not the database, so it works with nothing but
+published packs. It needs the OpenSearch settings and Django's default cache,
+in which it keeps each answer — found or not — for
+`LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` seconds, a day by default. What it can
+follow depends on what the pack carries: the OSM ids of merged rows (packs
+built before 0.2.0 have none; `locations_repair_merged_ids <country>
+<extract.osm.pbf>` reads them back from the extract, matched by name to where
+each went) and `former_slugs` (from 0.4.22).

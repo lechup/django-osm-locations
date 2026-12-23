@@ -1,0 +1,363 @@
+# Published packs
+
+Building a country from scratch costs hours: downloading the extract,
+importing it, clipping borders to the coastline, recalculating slugs and
+ancestry, and indexing (see [Measurements](development.md#building-and-loading)).
+If all you want is to search, a published pack skips every step of it. A pack
+is an OpenSearch snapshot of one country's indexes; restored into a cluster,
+it serves the [API](api.md) with no OSM extract, no import and no rows in
+PostGIS.
+
+The short way to load one is the [quick start](../README.md#quick-start-serve-a-published-pack);
+this page is the long way, and the way a pack is made, checked and published.
+
+## The pack index
+
+The [pack index](https://github.com/lechup/django-osm-locations/releases/tag/packs)
+lists every published pack: how old its data is, the version of this package
+that built it, the oldest version that can load it, and its size. A pack is
+deleted, release and tag, once a newer one of its country is published, so
+the index is the current pack of each country; one still up beside its
+successor is listed apart. `packs.json` on the same release holds it as data,
+with a short `quality` for each pack that was checked, and `history.jsonl` a
+line for every pack it has listed, with its `quality.json`. A pack's release
+is deleted when it is replaced; its line stays, so what every published pack
+measured can be compared with any other, across versions of this package.
+
+Every pack is a release of its own, tagged `<iso>-<date>`: `pl-2026-12-22` is
+Poland with OpenStreetMap data as of that day. `<iso>` is the country's ISO
+3166-1 alpha-2 code in lower case, or `us-<state>` for a state of the United
+States (see [Countries packed in parts](#countries-packed-in-parts)).
+
+## What a pack contains
+
+A pack's release has:
+
+| Asset | What it is |
+|---|---|
+| `<iso>-<date>.tar.gz.part00`, `part01`, … | one gzipped tar, split into parts of 1900 MiB, as a GitHub release asset may not exceed 2 GB and a large country is bigger than that |
+| `SHA256SUMS` | the checksums of the parts |
+| `quality.json` | what the [check](#checking-a-pack) measured of it, where it was checked |
+
+The tar holds one directory, `<iso>/`, and that directory is an OpenSearch
+filesystem snapshot repository with one snapshot in it, named as the release
+is. The snapshot holds the country's indexes, one per location type:
+`locations-places-pl-<stamp>` and so on (a state of the United States has no
+country index; see [below](#countries-packed-in-parts)). Each index is merged
+into one segment before it is snapshotted, with no deleted document left in
+it: a document written again after indexing stays in its old segment,
+deleted, and still counts in the term statistics the scores are built from.
+
+From 0.2.4 the snapshot also records what made it: the package, its version,
+the oldest version that can load it, and the commit it was built from (and
+whether the working tree differed from it).
+
+Each country is a directory of its own, and that is not tidiness. A
+filesystem repository keeps one manifest at its root naming every snapshot in
+it, so two countries in one repository are not two downloads: no subset of
+that directory restores either one alone.
+
+## Loading a pack
+
+### Download, check, unpack
+
+```bash
+gh release download pl-2026-12-22 -R lechup/django-osm-locations -D downloads/pl-2026-12-22
+cd downloads/pl-2026-12-22
+sha256sum -c SHA256SUMS                                   # check what you downloaded
+cat pl-2026-12-22.tar.gz.part* | tar -xzf - -C /srv/snapshots   # unpacks /srv/snapshots/pl
+```
+
+The pack name is an example; take the current one from the
+[pack index](#the-pack-index). Any HTTP client does instead of `gh`: the
+assets are at
+`https://github.com/lechup/django-osm-locations/releases/download/<pack>/<asset>`.
+
+### Where the cluster reads snapshots
+
+OpenSearch reads snapshots only under a directory named in its own
+configuration before it starts, `path.repo`; it will not take a directory at
+call time. The loader looks under `/snapshots` by default (`--root`), so the
+cluster needs `path.repo: /snapshots`, and the directory you unpacked into
+has to be that directory as the cluster sees it — in a container, a bind
+mount of `/srv/snapshots` on `/snapshots`. `docker-compose.local.yml` does
+this with `./local/snapshots`.
+
+The pack then lies at `<root>/<iso>`, and the loader takes the directory name
+from the pack's name: `pl-2026-12-22` is in `pl`, a state's `us-ca-2026-10-18`
+in `us-ca`. `--in <directory>` overrides it if you unpacked somewhere else.
+
+### What loading does
+
+```bash
+python manage.py locations_import_snapshot pl-2026-12-22   # that pack
+python manage.py locations_import_snapshot pl              # undated: the newest unpacked in pl
+python manage.py locations_import_snapshot --list --in pl  # what that directory holds, and what built it
+```
+
+```mermaid
+flowchart TD
+    A["locations_import_snapshot pl-2026-12-22"] --> B["Register the directory as repository locations-pl"]
+    B --> C{"Needs a newer version of this package?"}
+    C -->|yes| D["Refused, unless told to ignore the version"]
+    C -->|no| E["Restore, renamed to this site's index prefix"]
+    E --> F["Wait until every primary shard is back"]
+    F --> G["Add the indexes to the aliases"]
+    G --> H["Delete the older pack of the same country"]
+```
+
+The restore itself is one API call. What the command adds is what that call
+does not do: the repository has to be found first, the restore has to be
+waited for — the call returns long before the shards are back — aliases are
+not restored, and a second country must join the first rather than replace
+it.
+
+Loading waits for every shard to be copied back before it touches an alias,
+printing its progress once a minute (Germany took about half an hour; see
+[Measurements](development.md#building-and-loading)). A newer pack of a country
+already loaded replaces the older one only then, so the older one answers
+searches until the newer one can. A restore that stalls, on a disk past
+OpenSearch's watermark for instance, stops with the cluster's reason and leaves
+the aliases as they were. A pack whose indexes are all in the cluster already
+is reported as loaded and left alone; one with only some of them is refused
+until those are deleted.
+
+In this repository's checkout the same is `make load-snapshot pl-2026-12-22`
+(or `pl`, or `us`), with the pack unpacked into `local/snapshots`, and
+`make snapshots pl` lists a directory. Those run against the local stack
+described in [Development](development.md#two-stacks).
+
+## Versions
+
+Every pack carries the version of this package that built it and the oldest
+that can load it, `PACKS_LOAD_WITH` in `django_osm_locations/__init__.py`.
+`locations_import_snapshot` prints both, and refuses a pack that needs a newer
+version than the one installed; `--ignore-version` loads it regardless, though
+what an older reader makes of a newer index is not known. Packs made before
+0.2.4 say nothing and load as before; every one of them loads with 0.2.0 or
+later.
+
+`PACKS_LOAD_WITH` is raised with any change an older reader would get wrong, a
+mapping or the pack's layout. It has been 0.2.0 since the mappings last
+changed.
+
+### What an older pack lacks
+
+Loading is one thing and answering as well as a new pack is another. A newer
+reader asks for fields an older pack does not have, and finds nothing in them:
+
+| Field | Since | Without it |
+|---|---|---|
+| `name.words`, `names_all.words`, `place_names` | 0.2.0 | a word typed whole counts no more than a prefix; the city typed is not told from the region named after it |
+| `osm.merged_*_ids` | 0.2.0 | old `<name>-<OSM id>` slugs of merged rows are not followed |
+| `place_population` | 0.3.0 | streets, districts and addresses do not rank by their town |
+| `names['und-Latn']`, `ancestry_latin` | 0.4.5 | names in another script are not found in Latin letters |
+| `postal_names` | 0.4.8 | a street is not found by the post town its houses name |
+| `former_slugs` | 0.4.22 | a slug an earlier pack gave is not followed |
+
+A pack built before a fix to the recalculation or the mapping can be repaired
+without the database it came from: `scripts/repair-packs.sh` restores each
+pack in `dist/snapshots` (or those named) into an empty cluster, runs
+`locations_repair_ancestry`, `locations_repair_search_fields`,
+`locations_repair_addresses`, `locations_repair_slugs` and
+`locations_repair_twins` on its live indexes, and packs it again under the
+same name; the old pack is kept until the new one's checksums verify. Each
+repair finds nothing to do in a pack that has it already. They bring back the
+whole-word fields and `place_names`, the ancestry, addresses and twins as the
+recalculation now makes them; Latin names, post towns and former slugs need a
+build. `locations_repair_merged_ids <country> <extract.osm.pbf>` gives a pack
+the merged rows' OSM ids, read from the extract it was built from; the script
+does not run it. The script needs the local stack's OpenSearch and empties it.
+
+## Several countries, one search
+
+Countries are published separately and merge by alias. Load Poland, then
+Denmark, and both sit under the same aliases and are searched as one. That is
+an ordinary OpenSearch alias over several indexes, so nothing in the query
+layer knows about it.
+
+```mermaid
+flowchart LR
+    API["the API"] --> AP["alias locations-places"]
+    API --> AS["alias locations-streets"]
+    AP --> PPL["locations-places-pl-STAMP"]
+    AP --> PDK["locations-places-dk-STAMP"]
+    AS --> SPL["locations-streets-pl-STAMP"]
+    AS --> SDK["locations-streets-dk-STAMP"]
+```
+
+The same holds for the other four types. Two things follow, and both matter:
+
+* **Merge by alias, never by reindexing several countries into one index.** A
+  document's `_id` is its PostGIS primary key, unique per country and not
+  across them, so one country would overwrite the other.
+* **An index alone is read-only.** `locations_update` and the
+  `locations_recalculate_*` commands all work on PostGIS, which a pack does
+  not carry. To update between releases, or to extend the data,
+  [build the country](building.md) yourself.
+
+And one warning: `locations_reindex` without `--country` — which is also what
+`locations_update`, `make reindex` and `make process` run — rebuilds every type
+from the database and takes **every** other index off the aliases, packs
+included (see [Rebuilding the index](building.md#rebuilding-the-index)). The
+pack's indexes stay in the cluster, and loading the pack again then only says
+it is loaded: delete them first (`locations_index_cleanup --list` names them).
+
+## Several sites, one cluster
+
+A pack is restored under the loading site's
+`LOCATIONS_OPENSEARCH_INDEX_PREFIX`, not the prefix it was packed under
+(`locations`). A site that serves only Germany from the cluster that serves
+Poland to another site sets its own prefix, `locations-de`, and loads its pack
+there. `locations-places-de-…` comes back as `locations-de-places-de-…`, under
+`locations-de-places`. The Polish site's aliases never see it, and a newer
+German pack replaces only the older German one.
+
+## Countries packed in parts
+
+The United States is imported, packed and loaded a state at a time: 50
+states, the District of Columbia, Puerto Rico and the US Virgin Islands, each a
+pack named `us-<postal code>-<date>`, `us-ca-2026-10-18`. A state's pack has
+no country index — 53 packs each carrying "United States" with its own
+state's border would be 53 countries once loaded together — so the country is
+a pack of its own, `us-<date>`, built from the loaded states' borders:
+
+```bash
+python manage.py locations_import_snapshot --group us --host-root /srv/snapshots   # every us-* unpacked there, and us
+python manage.py locations_build_group_country united-states --snapshot          # the country, from the states loaded
+```
+
+`--group us` (or the undated name `us`) loads every directory `us` and `us-*`
+under `--host-root`, the snapshots root as this machine sees it
+(`local/snapshots` by default, as the local stack mounts it). A newer pack of
+one state replaces only that state. `locations_build_group_country` indexes
+the country document and puts it under the aliases; with `--snapshot` it also
+snapshots it as `us-<date>`, ready to pack. A border built from fewer states
+is a smaller country, which it says rather than refuses.
+
+## Making a pack
+
+[`make country-db <country>`](building.md#make-country-db) makes the pack at
+the end of a build. By hand, from live indexes:
+
+```bash
+python manage.py locations_export_snapshot pl --name pl-2026-12-22   # make snapshot ISO=pl names it by the day
+./scripts/pack-snapshot.sh pl-2026-12-22                             # make pack pl-2026-12-22
+```
+
+`locations_export_snapshot` snapshots what the aliases point at for that
+country, after merging each index into one segment, into a repository of its
+own under `--root` (`<root>/pl`); without a country it takes everything under
+the aliases, which is what a single-country deployment wants. The name
+defaults to the country and the date.
+
+`pack-snapshot.sh <name> [snapshot directory] [output directory]` reads the
+snapshot directory as this machine sees it, `local/snapshots/<iso>` unless
+given, and writes `dist/snapshots/<name>/` unless given: the parts and
+`SHA256SUMS`. It refuses a directory holding more than one snapshot rather than
+quietly publishing both, and prints release notes: the commands to load the
+pack, the version that built it and the attribution the licence asks for.
+Nothing in it talks to GitHub.
+
+## Checking a pack
+
+A new pack of a country is put beside the one it replaces before it is
+published: both are restored and asked the same questions.
+
+```bash
+python manage.py locations_import_snapshot pl-2026-12-17
+python manage.py locations_check_pack pl old --dir check/pl    # the old pack loaded: draws the sample
+python manage.py locations_dump_pack check/pl/geo/pl-2026-12-17.jsonl.gz
+python manage.py locations_import_snapshot pl-2026-12-22       # replaces it
+python manage.py locations_check_pack pl new --dir check/pl    # the new one: asked the same
+python manage.py locations_dump_pack check/pl/geo/pl-2026-12-22.jsonl.gz
+python manage.py locations_check_geonames cities500.txt check/pl/geo check/pl/geonames.json
+cp local/logs/coverage-pl.json check/pl/                       # written by the build
+python manage.py locations_compare_packs pl pl-2026-12-17 pl-2026-12-22 check/pl   # exit 0: publish, 1: hold
+```
+
+```mermaid
+flowchart TD
+    O["Old pack loaded: check_pack old, dump_pack"] --> N["New pack loaded: check_pack new, dump_pack"]
+    N --> G["check_geonames over both dumps"]
+    G --> J{"compare_packs"}
+    J -->|"exit 0: publish"| R["Release by hand"]
+    J -->|"exit 1: hold"| H["Read the reasons, then fix or decide"]
+    R --> Q["pack_quality.py upload"]
+    Q --> I["pack_index.py, publish"]
+    I --> D["Delete the replaced release and its tag"]
+```
+
+`locations_check_pack` asks the loaded pack every endpoint of the API and a
+person's searches in its ten largest cities. The pack checked first draws a
+city's districts, streets and addresses into `samples-*.json`; the other is
+asked of the same ones, found again by their OSM ids. Poland and seventeen
+rich European countries are asked more, written out by hand in `quality/known.py`:
+the capital, cities by their other names, districts, streets and addresses
+everyone knows there, and the ways people there type an address -- "Str." for
+Straße, "1e" for Eerste, a street of Brussels in one of its two languages, the
+number before the street in Britain. A new failure among them holds a pack, as
+one among the API's other fixed questions does.
+
+`locations_check_geonames` looks for every town of GeoNames over 1,000 people
+(`cities500.txt`, from download.geonames.org/export/dump/) in each pack's dump;
+the dumps have to be named `<pack>.jsonl.gz`.
+
+`locations_compare_packs` holds a pack that lost documents, towns or answers
+the old one had, or whose regions or municipalities cover less than 99.5% of
+the country (`locations_check_coverage`, which the build runs after the clip;
+without its report in the directory the pack is held as not measured). It
+prints PUBLISH or HOLD with the reasons and writes `quality.json` beside the
+checks: counts, GeoNames, the API's failures by area, searches found first
+and in the first twenty, coverage, how long each step of the build took -- of
+the new pack and of the old -- and the verdict.
+
+## Publishing a pack
+
+Nothing in the repository creates a release; that is done by hand, with the
+GitHub CLI, once the check passed or a person decided the pack goes out
+anyway:
+
+```bash
+scripts/pack_quality.py notes check/pl/quality.json >> notes.md   # the checks, as a table
+gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* \
+    --target <commit that built it> --title "Poland · pl-2026-12-22" --notes-file notes.md
+scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
+scripts/pack_index.py --publish
+gh release delete pl-2026-12-17 --cleanup-tag                      # the pack it replaces
+```
+
+- **The tag** is the pack's name, `<iso>-<date>`; `scripts/pack_index.py`
+  takes only tags of that shape for packs.
+- **The title** is the country's name, ` · `, and the tag: the index names
+  the country from it.
+- **The target** is the commit that built the pack. The index matches it to
+  a version tag to say what built the pack, and otherwise reads "built with
+  X" from the notes.
+- **The notes** start from what `pack-snapshot.sh` printed (also in
+  `local/logs/pack-<iso>.log` after `make country-db`): what the pack is, how
+  to load it, and the attribution. The index reads the oldest version that
+  loads the pack only from a sentence of the form "Needs django-osm-locations
+  0.2.0 or later", so write the version line as "Needs django-osm-locations
+  0.2.0 or later; built with 0.4.25." The line the script prints, "Built with
+  … ; needs 0.2.0 or later to load.", gives the index the version that built
+  the pack but not the one that loads it.
+- **The assets** are the parts and `SHA256SUMS`, then `quality.json`, which
+  `pack_quality.py upload` puts on the release. `pack_quality.py users-word`
+  marks a `quality.json` as published although the check held it.
+
+`scripts/pack_index.py --publish` then rebuilds `PACKS.md`, `packs.json` and
+`history.jsonl` from the releases and puts them on the `packs` release, which
+is never marked latest. Both scripts need `gh` signed in, use only the
+standard library, and take `--repo` for a repository other than this one.
+`scripts/pack_index.py --backfill` writes history lines from the verdicts of
+the runs before `quality.json` existed.
+
+Delete the replaced pack, release and tag, only once the new one is up and
+its checksums verify.
+
+## The data's licence
+
+Published packs are derived from OpenStreetMap and carry ODbL's attribution
+and share-alike obligations — see [the licence](../README.md#license). That is
+separate from this package's own BSD-3 licence, which covers the code.
