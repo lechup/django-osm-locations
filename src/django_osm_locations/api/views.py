@@ -18,7 +18,7 @@ from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
     parse_types, parse_within, read_query, without_addresses_too_early,
 )
-from .reverse import IndexFailed, look_up, parse_radius, parse_reverse_point
+from .reverse import IndexFailed, TooMuchToRead, look_up, parse_radius, parse_reverse_point
 from .street_words import asked_languages
 
 
@@ -361,6 +361,9 @@ class ReverseView(APIView):
         client = get_client()
         try:
             found = look_up(client, aliases, lon, lat, metres, fields, include_geometry)
+        except TooMuchToRead as exc:
+            return Response({'detail': 'Too much to read for an answer: {}.'.format(exc)},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except IndexFailed:
             # what failed to answer may have been what is there
             return Response({'detail': 'The index failed to answer part of the look-up; try again.'},

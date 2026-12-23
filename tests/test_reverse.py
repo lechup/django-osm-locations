@@ -9,7 +9,7 @@ import pytest
 
 from django_osm_locations.api.queries import QueryError
 from django_osm_locations.api.reverse import (
-    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, IndexFailed,
+    DEFAULT_RADIUS_M, EARTH_RADIUS_M, MAX_RADIUS_M, PLACES_READ, STREETS_READ, UNKNOWN, IndexFailed, TooMuchToRead,
     boxes_around, distance_to_lines, lines_of, look_up, parse_radius, parse_reverse_point, source,
     street_steps,
 )
@@ -103,6 +103,17 @@ class TestDistanceToLines:
         # distance, to within the square of the plane's error
         expected = EARTH_RADIUS_M * math.asin(math.cos(math.radians(68)) * math.sin(math.radians(0.5)))
         assert distance_to_lines(20.0, 68.0, [[[20.5, 60.0], [20.5, 75.0]]]) == pytest.approx(expected, abs=1.0)
+
+    def test_across_the_meridian_opposite_far(self):
+        # the meridian opposite 19.94 is -160.06: a segment across it is 0.02°
+        # long there, and over the pole, 40° and then 30°, from the point --
+        # not the 10° between their latitudes
+        assert distance_to_lines(19.94, 50.0, [[[-160.07, 60.0], [-160.05, 60.0]]]) == pytest.approx(
+            math.radians(70) * EARTH_RADIUS_M, rel=1e-4)
+
+    def test_a_line_wound_across_the_180th_meridian(self):
+        line = [[179.9990, -16.801], [-179.9990, -16.801], [-179.9980, -16.801]]
+        assert distance_to_lines(179.9995, -16.8, [line]) == pytest.approx(0.001 * NORTH, rel=1e-3)
 
     def test_nothing_to_measure(self):
         assert distance_to_lines(19.0, 50.0, []) is None
@@ -549,6 +560,29 @@ class TestAFailedIndex:
                 return found
         with pytest.raises(IndexFailed):
             look_up(Client(places=[hit('Kolonia', sort=700.0)]), ALIASES, 19.0, 50.0, 100)
+
+    def test_more_in_a_box_than_is_read(self, monkeypatch):
+        from django_osm_locations.api import reverse as module
+        monkeypatch.setattr(module, 'MOST_READ', 2 * STREETS_READ)
+        full = [street('Narożna {}'.format(n), [19.0012, 50.0008], [19.0012, 50.00085])
+                for n in range(STREETS_READ)]
+        client = FakeClient(streets=full, later=[full, full])
+        with pytest.raises(TooMuchToRead):
+            look_up(client, ALIASES, 19.0, 50.0, 100)
+
+    def test_too_much_says_so(self, monkeypatch):
+        from rest_framework.test import APIRequestFactory
+
+        from django_osm_locations.api import views
+
+        def too_much(*args, **kwargs):
+            raise TooMuchToRead('more than 2000 in the box round the point')
+
+        monkeypatch.setattr(views, 'look_up', too_much)
+        monkeypatch.setattr(views, 'get_client', lambda: None)
+        response = views.ReverseView.as_view()(APIRequestFactory().get('/api/reverse/', {'point': '19.0,50.0'}))
+        assert response.status_code == 503
+        assert '2000' in response.data['detail']
 
     def test_answers_missing(self):
         client = FakeClient()

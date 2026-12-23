@@ -82,6 +82,14 @@ class IndexFailed(RuntimeError):
     """
 
 
+class TooMuchToRead(IndexFailed):
+    """
+    More in one box than ``MOST_READ``: what was left unread is what has its
+    centre farthest, the long road or the large border running by, which is
+    what the box is read for. Said, rather than answered from part of it.
+    """
+
+
 def _ask(call, **kwargs):
     """``call(**kwargs)`` of the client, with its failure an IndexFailed."""
     from opensearchpy.exceptions import TransportError
@@ -309,8 +317,19 @@ def distance_to_lines(lon, lat, lines):
     across = math.cos(math.radians(lat))
     best = None
     for line in lines:
-        points = [((coordinate[0] - lon + 180.0) % 360.0 - 180.0, coordinate[1] - lat)
-                  for coordinate in line if len(coordinate) >= 2]
+        # each vertex from the one before, so a segment is as long as it is
+        # wherever it lies: from the point, one across the meridian opposite
+        # it was 360° long and ran by the point
+        points = []
+        for coordinate in line:
+            if len(coordinate) < 2:
+                continue
+            if points:
+                x = points[-1][0] + (coordinate[0] - previous + 180.0) % 360.0 - 180.0
+            else:
+                x = (coordinate[0] - lon + 180.0) % 360.0 - 180.0
+            previous = coordinate[0]
+            points.append((x, coordinate[1] - lat))
         feet = points[:1]
         for (ax, ay), (bx, by) in zip(points, points[1:]):
             dx, dy = bx - ax, by - ay
@@ -349,8 +368,10 @@ def read_all(client, alias, body, most, first=None):
     while True:
         page = _hits(answer)
         hits.extend(page)
-        if len(page) < body['size'] or len(hits) >= most:
+        if len(page) < body['size']:
             return hits
+        if len(hits) >= most:
+            raise TooMuchToRead('more than {} in the box round the point'.format(most))
         answer = _ask(client.search, index=alias, body=dict(body, search_after=page[-1]['sort']),
                       ignore_unavailable=True)
 
