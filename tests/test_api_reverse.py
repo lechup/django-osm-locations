@@ -46,6 +46,9 @@ DLUGA_3 = (19.0070, 50.0051)
 KOLONIA = (19.10, 50.10)
 #: A hamlet drawn as a point in Duże Miasto, 0.002° west of Testowo's border
 ZAGRODA = (18.998, 50.005)
+#: A hamlet drawn as a point in Testowo, by its north-west corner, 1.1 km and
+#: more from every point the other tests ask in it
+PRZYSIOLEK = (19.001, 50.019)
 #: A county with no country document around it, as a state of the United
 #: States is packed, and a hamlet in it
 HRABSTWO = ['Hrabstwo', 'hrabstwo']
@@ -78,6 +81,7 @@ def build():
                          area=3.0, population=900, names={'en': 'Testville'}, country=[POLSKA])
     Place.objects.create(name='Kolonia', slug='kolonia', center=Point(*KOLONIA), country=[POLSKA])
     Place.objects.create(name='Zagroda', slug='zagroda', center=Point(*ZAGRODA), country=[POLSKA])
+    Place.objects.create(name='Przysiółek', slug='przysiolek', center=Point(*PRZYSIOLEK), country=[POLSKA])
 
     dluga = Street.objects.create(name='Długa', slug='dluga-testowo',
                                   lines=MultiLineString(LineString((19.005, 50.005), (19.010, 50.005))),
@@ -206,6 +210,12 @@ class TestAPlace:
         # in Testowo, 214 m from Zagroda across its border
         result = at(client, 19.001, ZAGRODA[1])
         assert (result['type'], result['name'], result['distance_m']) == ('places', 'Testowo', 0.0)
+
+    def test_a_hamlet_of_the_place_next_door_does_not_count(self, client):
+        # in Duże Miasto only, 0.0006° west of Testowo and 115 m from its
+        # hamlet; Zagroda is 1.5 km off
+        result = at(client, 18.9994, PRZYSIOLEK[1])
+        assert (result['type'], result['name'], result['distance_m']) == ('places', 'Duże Miasto', 0.0)
 
     def test_in_its_language(self, client):
         assert at(client, 19.015, 50.015, lang='en')['name'] == 'Testville'

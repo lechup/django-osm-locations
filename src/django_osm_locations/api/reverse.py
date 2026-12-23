@@ -286,11 +286,6 @@ def villages_body(lon, lat, read):
     })
 
 
-def border_body(hit):
-    """The border of the place ``hit``, alone."""
-    return timed({'query': {'ids': {'values': [hit['_id']]}}, 'size': 1, '_source': ['geometry']})
-
-
 def on_land_body(lon, lat):
     """
     Any country or division of one whose border holds the point: whether it
@@ -411,21 +406,27 @@ def distance_to_lines(lon, lat, lines):
 
 def _hits(answer, partial=None):
     """
-    The hits of ``answer``. One with an error is IndexFailed. One from
-    shards some of which failed or ran out of time is what the others
-    found: said in ``partial``, where a list is given to say it in, and
-    IndexFailed where none is -- one shard of one country of a hundred
-    under an alias should not take every country's answer with it.
+    The hits of ``answer``. One with an error, out of time, or from shards
+    every one of which failed is IndexFailed. One from shards some of which
+    failed is what the others found: said in ``partial``, where a list is
+    given to say it in, and IndexFailed where none is -- one shard of one
+    country of a hundred under an alias should not take every country's
+    answer with it.
     """
     if not answer:
         return []
     if 'error' in answer:
         raise IndexFailed(answer['error'])
     # a shard that failed or ran out of time answers 200, with what the others found
-    if (answer.get('_shards') or {}).get('failed') or answer.get('timed_out'):
-        reason = '{} shards failed{}'.format((answer.get('_shards') or {}).get('failed') or 0,
-                                              ', timed out' if answer.get('timed_out') else '')
-        if partial is None:
+    # A search out of time is short wherever it was looking -- the cluster is
+    # slow, not one country -- and so is one that every shard failed.
+    if answer.get('timed_out'):
+        raise IndexFailed('timed out')
+    shards = answer.get('_shards') or {}
+    failed = shards.get('failed') or 0
+    if failed:
+        reason = '{} of {} shards failed'.format(failed, shards.get('total') or '?')
+        if partial is None or failed >= (shards.get('total') or failed):
             raise IndexFailed(reason)
         partial.append(reason)
     return (answer.get('hits') or {}).get('hits') or []
@@ -505,8 +506,12 @@ def nearest(lon, lat, hits, within=None, include_geometry=False):
 def village_in(client, aliases, lon, lat, held, read, partial=None):
     """
     ``(hit, distance)`` of the place drawn as a point nearest (lon, lat),
-    within ``VILLAGE_NEAR_M`` and inside the border of ``held``; None where
-    there is none.
+    within ``VILLAGE_NEAR_M`` and inside the border of ``held``, and in no
+    border that the point is not in: a hamlet of the town next door is the
+    town's, not an answer for the fields round it. None where there is none.
+
+    The borders are those within the kilometre -- any that holds a place
+    within it reaches it -- read only where there is a place to test.
     """
     if '_id' not in held:
         return None
@@ -516,13 +521,20 @@ def village_in(client, aliases, lon, lat, held, read, partial=None):
                       ignore_unavailable=True), partial)
     if not near:
         return None
-    border = _hits(_ask(client.search, index=held.get('_index') or aliases['places'], body=border_body(held),
-                        ignore_unavailable=True), partial)
-    shape = next(((hit.get('_source') or {}).get('geometry') for hit in border), None)
+    borders = read_all(client, aliases['places'], bordered_places_body(lon, lat, VILLAGE_NEAR_M, ['geometry']),
+                       MOST_READ, partial=partial)
+    shape, others = None, []
+    for hit in borders:
+        geometry = (hit.get('_source') or {}).get('geometry')
+        if (hit.get('_id'), hit.get('_index')) == (held['_id'], held.get('_index', hit.get('_index'))):
+            shape = geometry
+        elif not inside(lon, lat, geometry):
+            others.append(geometry)
     within = []
     for hit in near:
         center = (hit.get('_source') or {}).get('center')
-        if center and inside(center['lon'], center['lat'], shape):
+        if (center and inside(center['lon'], center['lat'], shape)
+                and not any(inside(center['lon'], center['lat'], other) for other in others)):
             within.append(hit)
     return nearest(lon, lat, within)
 

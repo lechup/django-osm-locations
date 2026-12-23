@@ -339,9 +339,9 @@ class ReverseView(APIView):
       100m when not given, at most 1km; ``0.5km`` and ``250``, in metres, too
     * ``fields``, ``geometry``, ``lang`` -- as for search
 
-    ``"partial": true`` where some shards failed or ran out of time: the
-    answer is what the others found. 503 where a search failed outright, or
-    a box held more than is read: what failed may have been what is there.
+    ``"partial": true`` where some shards failed: the answer is what the
+    others found. 503 where a search failed outright or ran out of time, or a
+    box held more than is read: what failed may have been what is there.
     """
 
     def get(self, request):

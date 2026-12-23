@@ -206,8 +206,9 @@ GET /api/reverse/?point=19.9420,50.0645&radius=50m&fields=suggest
 nearest address within `radius` (100 m when not given, at most 1 km); where
 there is none, the nearest street whose line passes within it; where there is
 none of those either, the place the point is in — the smallest whose border
-holds it, unless a place drawn as a point inside that border is within 1 km
-(a village of a municipality drawn as one place: Bagenkop in Langeland), or,
+holds it, unless a place drawn as a point inside that border, and in no
+other border that does not hold the point, is within 1 km (a village of a
+municipality drawn as one place: Bagenkop in Langeland), or,
 where no border does, the nearest place, by its border or, drawn as a point,
 by that point. A point that is in no country nor any division of
 one, out at sea, answers with nothing.
@@ -236,8 +237,8 @@ The result is a search result, without `score`, with two more fields:
 ```
 
 `fields`, `geometry` and `lang` work as they do for search. Where some
-shards failed or ran out of time, the answer is what the others found, with
-`"partial": true`. A 503 says a search was rejected outright, or the box
+shards failed, the answer is what the others found, with `"partial": true`.
+A 503 says a search was rejected outright or ran out of time, or the box
 round the point held more streets or places than are read (2000), rather
 than answering from part of it. Everything is
 read from the index, so any pack answers it: an address is a point there, the
