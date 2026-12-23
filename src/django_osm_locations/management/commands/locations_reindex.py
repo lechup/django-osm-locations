@@ -1,6 +1,8 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from ...search.indexer import BULK_THREADS, new_index_suffix, reindexers
+from ...search.indexer import (
+    BULK_THREADS, country_indexes_in_the_way, in_the_way_message, new_index_suffix, reindexers,
+)
 
 
 class Command(BaseCommand):
@@ -23,6 +25,14 @@ class Command(BaseCommand):
                  'poland, united-kingdom. Its index is kept apart from the '
                  'others and the alias covers them all, so countries can be '
                  'built, published and replaced one at a time.',
+        )
+        parser.add_argument(
+            '--replace-all',
+            action='store_true',
+            help='With no --country, replace the country indexes under the aliases '
+                 '(packs loaded, countries built with --country) as well. Without it '
+                 'a rebuild of everything stops where there are any, as it would '
+                 'take those countries out of search.',
         )
         parser.add_argument(
             '-n', '--dry-run',
@@ -144,6 +154,14 @@ class Command(BaseCommand):
             )
         except ValueError as exc:
             raise CommandError(str(exc))
+
+        if not country and not options.get('replace_all'):
+            found = country_indexes_in_the_way(targets)
+            if found:
+                if options['dry_run']:
+                    self.stdout.write(in_the_way_message(found, 'pass --replace-all'))
+                else:
+                    raise CommandError(in_the_way_message(found, 'pass --replace-all'))
 
         if options['dry_run']:
             return self._report(targets)

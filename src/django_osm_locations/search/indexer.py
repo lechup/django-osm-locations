@@ -375,6 +375,29 @@ class Reindexer:
             return True
         return index_name[len(stem):].startswith('{}-'.format(self.country_token))
 
+    def country_indexes_under_alias(self):
+        """
+        The country indexes under the alias -- a pack loaded, or a country
+        built with ``--country`` -- that this rebuild would take out of search.
+
+        None for a country rebuild, which replaces only its own. A rebuild of
+        everything replaces them all, and does not bring them back unless the
+        database holds those countries: a database that serves packs holds
+        none of them, so rebuilding it from that database empties the search
+        of every country loaded.
+        """
+        if self.country or getattr(self, 'token', None):
+            return []
+        stem = '{}-{}-'.format(self.prefix, self.index.name)
+        found = []
+        for name in self.aliased_indexes():
+            if not name.startswith(stem):
+                continue
+            token, _, stamp = name[len(stem):].rpartition('-')
+            if token and stamp.isdigit():
+                found.append(name)
+        return found
+
     def promote(self):
         """
         Move the alias onto the new index, atomically.
@@ -401,6 +424,34 @@ class Reindexer:
         if not self.client.indices.exists(index=pattern):
             return []
         return sorted(self.client.indices.get(index=pattern))
+
+
+def country_indexes_in_the_way(targets):
+    """
+    ``{token: [index, ...]}`` of the country indexes the rebuilds ``targets``
+    would take out of search: see Reindexer.country_indexes_under_alias.
+    """
+    found = {}
+    stems = {}
+    for reindexer in targets:
+        stems[reindexer] = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
+        for name in reindexer.country_indexes_under_alias():
+            token = name[len(stems[reindexer]):].rpartition('-')[0]
+            found.setdefault(token, []).append(name)
+    return found
+
+
+def in_the_way_message(found, how):
+    """Why a rebuild of everything stops, and what to do instead: ``how`` to replace them anyway."""
+    lines = ['A rebuild of everything from this database would take these countries out of '
+             'search -- packs loaded, or countries built with --country -- and the database '
+             'does not bring them back unless it holds them:']
+    for token in sorted(found):
+        lines.append('  {}: {}'.format(token, ', '.join(sorted(found[token]))))
+    lines.append('Rebuild one country with --country <importer name> (poland, united-kingdom), '
+                 'or {} to replace them anyway; they stay in the cluster, and '
+                 'locations_import_snapshot puts a pack back.'.format(how))
+    return '\n'.join(lines)
 
 
 def reindexers(names=None, **kwargs):

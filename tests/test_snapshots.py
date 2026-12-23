@@ -1090,10 +1090,24 @@ class TestASiteOfItsOwnPrefix:
         assert {a['add']['index'] for a in client.indices.alias_actions} == set(self.PACKED)
 
     def test_already_loaded_is_asked_of_the_new_names(self, monkeypatch):
-        client = FakeClient(existing=self.LOADED)
+        aliases = {'locations-de-place-subareas': [self.LOADED[0]], 'locations-de-places': [self.LOADED[1]],
+                   'locations-de-streets': [self.LOADED[2]]}
+        client = FakeClient(aliases=aliases, existing=self.LOADED)
         out = self._load(monkeypatch, client)
         assert 'de-2026-12-14: already loaded' in out
         assert client.snapshot.restored == []
+        assert client.indices.alias_actions == []
+
+    def test_restored_but_out_of_search_is_put_back(self, monkeypatch):
+        # a rebuild of everything took the pack's indexes off the aliases and
+        # left them in the cluster
+        client = FakeClient(aliases={'locations-de-places': [self.LOADED[1]]}, existing=self.LOADED)
+        out = self._load(monkeypatch, client)
+        assert 'de-2026-12-14: already restored; put back under the aliases:' in out
+        assert client.snapshot.restored == []
+        assert client.indices.alias_actions == [
+            {'add': {'index': self.LOADED[0], 'alias': 'locations-de-place-subareas'}},
+            {'add': {'index': self.LOADED[2], 'alias': 'locations-de-streets'}}]
 
     def test_a_clash_is_found_among_the_new_names(self, monkeypatch):
         from django.core.management.base import CommandError

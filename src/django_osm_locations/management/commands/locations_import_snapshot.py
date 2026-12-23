@@ -183,7 +183,19 @@ class Command(BaseCommand):
         if rename:
             self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
         if all(client.indices.exists(index=i) for i in indexes):
-            self.stdout.write('{}: already loaded'.format(name))
+            # restored before, and maybe taken out of search since: a rebuild
+            # of everything replaces every country index under the aliases
+            # and leaves them in the cluster
+            away = [i for i in indexes if not self._under_its_alias(client, i, prefix)]
+            if not away:
+                self.stdout.write('{}: already loaded'.format(name))
+                return
+            point_aliases(away, client=client, prefix=prefix)
+            self.stdout.write('{}: already restored; put back under the aliases:'.format(name))
+            for index in away:
+                self.stdout.write('  {}'.format(index))
+            for index in retire_older(indexes, client=client, prefix=prefix):
+                self.stdout.write('  replaces {}'.format(index))
             return
         clashes = [i for i in indexes if client.indices.exists(index=i)]
         if clashes:
@@ -207,6 +219,14 @@ class Command(BaseCommand):
         for index in retire_older(indexes, client=client, prefix=prefix):
             self.stdout.write('  replaces {}'.format(index))
         self.stdout.write('aliases now serving: {}'.format(', '.join(sorted(set(aliased)))))
+
+    @staticmethod
+    def _under_its_alias(client, index, prefix):
+        from ...search.snapshots import _alias_for
+
+        alias = _alias_for(index, prefix)
+        return bool(alias) and client.indices.exists_alias(name=alias) and \
+            index in client.indices.get_alias(name=alias)
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

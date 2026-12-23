@@ -160,3 +160,88 @@ class TestTheCountryOfItsParts:
         assert doc['geometry']['type'] == 'Polygon', 'adjacent states are one shape'
         assert doc['area'] == 4.0
         assert doc['ancestry'] == []
+
+
+class TestARebuildOfEverythingStops:
+    """
+    A rebuild of everything replaces every country index under the alias,
+    and brings back only what the database holds: in a database that serves
+    packs, nothing. So it stops where there are any, unless --replace-all.
+    """
+
+    class Indices:
+        def __init__(self, aliases):
+            self.aliases = aliases
+
+        def exists_alias(self, name):
+            return name in self.aliases
+
+        def get_alias(self, name):
+            return {index: {} for index in self.aliases.get(name, [])}
+
+    class Client:
+        def __init__(self, aliases):
+            self.indices = TestARebuildOfEverythingStops.Indices(aliases)
+
+    ALIASES = {'locations-streets': ['locations-streets-20261201000000',
+                                     'locations-streets-pl-20261217000000',
+                                     'locations-streets-us-ca-20261018000000'],
+               'locations-places': ['locations-places-20261201000000']}
+
+    def reindexer(self, country=None, index='streets'):
+        return Reindexer(INDEXES[index], client=self.Client(self.ALIASES), prefix='locations',
+                         suffix='20261224000000', country=country, show_progress=False)
+
+    def test_the_country_indexes_under_the_alias(self):
+        assert self.reindexer().country_indexes_under_alias() == [
+            'locations-streets-pl-20261217000000', 'locations-streets-us-ca-20261018000000']
+
+    def test_none_for_a_country_rebuild(self, poland):
+        assert self.reindexer(poland).country_indexes_under_alias() == []
+
+    def test_none_where_only_an_index_of_everything_is_there(self):
+        assert self.reindexer(index='places').country_indexes_under_alias() == []
+
+    def test_by_country(self):
+        from django_osm_locations.search.indexer import country_indexes_in_the_way
+
+        assert country_indexes_in_the_way([self.reindexer(), self.reindexer(index='places')]) == {
+            'pl': ['locations-streets-pl-20261217000000'],
+            'us-ca': ['locations-streets-us-ca-20261018000000']}
+
+    @pytest.fixture
+    def targets(self, monkeypatch):
+        from django_osm_locations.management.commands import locations_reindex as command
+
+        built = []
+
+        def reindexers(names=None, **kwargs):
+            found = [self.reindexer(country=kwargs.get('country'))]
+            for reindexer in found:
+                reindexer.database_count = lambda: built.append('built') or 0
+                reindexer.create = lambda: (_ for _ in ()).throw(RuntimeError('building'))
+            return found
+
+        monkeypatch.setattr(command, 'reindexers', reindexers)
+        return built
+
+    def test_the_command_stops(self, targets):
+        from django.core.management import CommandError, call_command
+
+        with pytest.raises(CommandError, match='pl: locations-streets-pl-20261217000000'):
+            call_command('locations_reindex')
+        assert targets == []
+
+    def test_replace_all_builds(self, targets):
+        from django.core.management import call_command
+
+        with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--replace-all')
+        assert targets == ['built']
+
+    def test_a_country_builds(self, targets):
+        from django.core.management import call_command
+
+        with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--country', 'poland')
+        assert targets == ['built']

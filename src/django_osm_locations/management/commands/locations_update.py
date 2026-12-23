@@ -68,10 +68,20 @@ class Command(BaseCommand):
             help='Skip rebuilding the search index. The database is still '
                  'updated; the index keeps serving the previous data.',
         )
+        parser.add_argument(
+            '--replace-all',
+            action='store_true',
+            help='Rebuild the index of everything even where country indexes -- packs '
+                 'loaded, countries built with --country -- are under the aliases, '
+                 'which takes them out of search. Without it the update stops before '
+                 'downloading anything where there are any.',
+        )
 
     def handle(self, *args, **options):
         utils, ReplicationServer = _load_replication()
         importer_command = ImportCommand()
+        if not options['no_reindex'] and not options['dry_run'] and not options['replace_all']:
+            self._check_the_rebuild()
 
         updated = []
         for country in options['country']:
@@ -150,7 +160,20 @@ class Command(BaseCommand):
 
         if not options['no_reindex']:
             self.stdout.write('Rebuilding the search index ...')
-            call_command('locations_reindex')
+            call_command('locations_reindex', replace_all=options['replace_all'])
+
+    @staticmethod
+    def _check_the_rebuild():
+        """
+        Stop before hours of download and import where the rebuild of
+        everything at the end of them would take countries out of search.
+        """
+        from ...search.indexer import country_indexes_in_the_way, in_the_way_message, reindexers
+
+        found = country_indexes_in_the_way(reindexers(show_progress=False))
+        if found:
+            raise CommandError(in_the_way_message(
+                found, 'pass --replace-all (or --no-reindex, and rebuild by country)'))
 
     def _reimport(self, country, path, show_progress=None):
         """

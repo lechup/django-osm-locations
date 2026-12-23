@@ -59,6 +59,13 @@ def replication():
         yield server, utils
 
 
+@pytest.fixture(autouse=True)
+def no_country_indexes():
+    """The check of what a rebuild would evict reads the cluster: see TestTheRebuildIsChecked."""
+    with mock.patch('{}.Command._check_the_rebuild'.format(UPDATE)) as check:
+        yield check
+
+
 def run(*args, **kwargs):
     out = io.StringIO()
     call_command('locations_update', *args, stdout=out, **kwargs)
@@ -250,3 +257,49 @@ class TestCountryRows:
         Country.objects.filter(slug='nederland').delete()
         Command.ensure_country(get_importer('netherlands'))
         assert Country.objects.filter(slug='nederland').exists()
+
+
+class TestTheRebuildIsChecked:
+    """
+    The rebuild at the end of an update is of everything, and in a database
+    that serves packs that takes every country loaded out of search. It is
+    checked before hours of download, not after.
+    """
+
+    @pytest.fixture
+    def no_country_indexes(self):
+        """The real check, here."""
+        yield None
+
+    @pytest.fixture
+    def in_the_way(self):
+        class Reindexer:
+            prefix = 'locations'
+
+            class index:
+                name = 'streets'
+
+            def country_indexes_under_alias(self):
+                return ['locations-streets-pl-20261217000000']
+
+        with mock.patch('django_osm_locations.search.indexer.reindexers', return_value=[Reindexer()]):
+            yield
+
+    def test_it_stops_before_downloading(self, extract, replication, in_the_way):
+        server, _ = replication
+        with pytest.raises(CommandError, match='pl: locations-streets-pl-20261217000000'):
+            run('isle-of-man')
+        server.apply_diffs_to_file.assert_not_called()
+
+    def test_replace_all_goes_on(self, extract, replication, in_the_way):
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            run('isle-of-man', '--replace-all')
+        assert chained.call_args_list[-1] == mock.call('locations_reindex', replace_all=True)
+
+    def test_no_reindex_is_not_checked(self, extract, replication, in_the_way):
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), mock.patch('{}.call_command'.format(UPDATE)):
+            run('isle-of-man', '--no-reindex')
+
+    def test_a_dry_run_is_not_checked(self, extract, replication, in_the_way):
+        run('isle-of-man', '--dry-run')
