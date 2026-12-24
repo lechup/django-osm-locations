@@ -91,9 +91,11 @@ lists the current pack of every country. Take Poland's, `pl-2026-12-22`.
 
 The cluster has to read snapshots from a directory on this machine — here
 `/srv/snapshots`, which it sees as `/snapshots`, where the loader looks by
-default. For a trial on your own machine:
+default. OpenSearch runs as uid 1000 and writes into the repository when it
+registers it, so the directory is its. For a trial on your own machine:
 
 ```bash
+sudo mkdir -p /srv/snapshots && sudo chown 1000:1000 /srv/snapshots
 docker run -d --name opensearch -p 9200:9200 \
     -e discovery.type=single-node \
     -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true \
@@ -106,7 +108,8 @@ Download the pack, check it, unpack it, and load it:
 ```bash
 gh release download pl-2026-12-22 -R lechup/django-osm-locations -D pl-2026-12-22
 (cd pl-2026-12-22 && sha256sum -c SHA256SUMS)
-cat pl-2026-12-22/pl-2026-12-22.tar.gz.part* | tar -xzf - -C /srv/snapshots
+cat pl-2026-12-22/pl-2026-12-22.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots
+sudo chown -R 1000:1000 /srv/snapshots/pl
 python manage.py locations_import_snapshot pl-2026-12-22
 ```
 

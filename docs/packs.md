@@ -65,8 +65,14 @@ that directory restores either one alone.
 gh release download pl-2026-12-22 -R lechup/django-osm-locations -D downloads/pl-2026-12-22
 cd downloads/pl-2026-12-22
 sha256sum -c SHA256SUMS                                   # check what you downloaded
-cat pl-2026-12-22.tar.gz.part* | tar -xzf - -C /srv/snapshots   # unpacks /srv/snapshots/pl
+cat pl-2026-12-22.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots   # unpacks /srv/snapshots/pl
+sudo chown -R 1000:1000 /srv/snapshots/pl                 # OpenSearch's uid: it writes there
 ```
+
+OpenSearch writes into the repository when it registers it (it verifies the
+directory with test files), so the unpacked directory must be writable by the
+uid it runs as, 1000 in the official image. Where it is not, registering fails
+with an error that reads as `path.repo` missing.
 
 The pack name is an example; take the current one from the
 [pack index](#the-pack-index). Any HTTP client does instead of `gh`: the
