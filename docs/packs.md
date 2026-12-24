@@ -230,6 +230,17 @@ a pack of its own, `us-<date>`, built from the loaded states' borders:
 
 ```bash
 python manage.py locations_import_snapshot --group us --host-root /srv/snapshots   # every us-* unpacked there, and us
+```
+
+That is all loading takes: the `us` pack is the country. Building the country
+is for whoever packs the states, and only where no `us` pack is loaded or
+unpacked: `locations_build_group_country` puts its country index beside any
+under the alias, retiring none — two United States answer — and `--snapshot`
+writes into the `us` repository, where a pack unpacked there would then hold
+two snapshots, and `pack-snapshot.sh` refuses it.
+
+```bash
+python manage.py locations_import_snapshot --group us --host-root /srv/snapshots   # the states only: no us there
 python manage.py locations_build_group_country united-states --snapshot          # the country, from the states loaded
 ```
 

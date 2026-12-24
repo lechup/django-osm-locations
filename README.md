@@ -34,7 +34,7 @@ flowchart LR
   `path.repo` set in the cluster's configuration.
 - GDAL and GEOS, which GeoDjango loads: the system packages, or the copies in
   the pyogrio and Shapely wheels named by `GDAL_LIBRARY_PATH` and
-  `GEOS_LIBRARY_PATH` (see [Development](docs/development.md#the-makefile)).
+  `GEOS_LIBRARY_PATH` (see [Development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md#the-makefile)).
 - A PostgreSQL driver: `psycopg2` to build countries, as the land clip, the
   denormalised fields and the slug redirects use it directly; any driver Django
   takes (psycopg 3 too) to serve packs. The package leaves it to the project.
@@ -83,7 +83,7 @@ urlpatterns = [path("api/", include(locations_urls))]
 python manage.py migrate
 ```
 
-Every setting is in the [reference](docs/reference.md#settings).
+Every setting is in the [reference](https://github.com/lechup/django-osm-locations/blob/master/docs/reference.md#settings).
 
 ## Quick start: serve a published pack
 
@@ -121,30 +121,30 @@ curl 'http://localhost:8000/api/search/?q=Floriańska+Kraków&fields=suggest'
 ```
 
 Load another country the same way and both are searched together. Packs, and
-what loading one does, are described in [Published packs](docs/packs.md); in
+what loading one does, are described in [Published packs](https://github.com/lechup/django-osm-locations/blob/master/docs/packs.md); in
 this repository's checkout `make load-snapshot` does the loading against its
-own local stack ([Development](docs/development.md#two-stacks)).
+own local stack ([Development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md#two-stacks)).
 
 ## Documentation
 
-- [The REST API](docs/api.md): endpoints, parameters, responses and errors;
+- [The REST API](https://github.com/lechup/django-osm-locations/blob/master/docs/api.md): endpoints, parameters, responses and errors;
   how a search is answered and ranked; addresses, reverse geocoding,
   languages.
-- [Published packs](docs/packs.md): the pack index, what a pack holds,
+- [Published packs](https://github.com/lechup/django-osm-locations/blob/master/docs/packs.md): the pack index, what a pack holds,
   loading, versions, several countries and sites on one cluster, and how a
   pack is made, checked and published.
-- [Building a country](docs/building.md): `make country-db` and the steps by
+- [Building a country](https://github.com/lechup/django-osm-locations/blob/master/docs/building.md): `make country-db` and the steps by
   hand, updating, the index's rollback and cleanup, supported countries,
   adding one, and memory during large imports.
-- [The data model](docs/data-model.md): models, ancestry, addresses,
+- [The data model](https://github.com/lechup/django-osm-locations/blob/master/docs/data-model.md): models, ancestry, addresses,
   population, translations, slugs, the subdomain and old-slug middleware.
-- [Reference](docs/reference.md): every setting and management command.
-- [Development](docs/development.md): the stacks, tests, the demo, and
+- [Reference](https://github.com/lechup/django-osm-locations/blob/master/docs/reference.md): every setting and management command.
+- [Development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md): the stacks, tests, the demo, and
   measurements.
 
 ## License
 
-BSD 3-Clause — see [LICENSE](LICENSE).
+BSD 3-Clause — see [LICENSE](https://github.com/lechup/django-osm-locations/blob/master/LICENSE).
 
 Note that this covers the **code**, not the data. OpenStreetMap is published
 under the [Open Database License](https://www.openstreetmap.org/copyright), so

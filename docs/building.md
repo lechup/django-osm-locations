@@ -127,7 +127,11 @@ works against the local stack: it reaches PostgreSQL through
 
 ## The steps by hand
 
-Without the checkout's stack, against any PostGIS and OpenSearch:
+Without the checkout's stack, against any PostGIS and OpenSearch. The
+coastline is the `land_polygons.shp` of `land-polygons-complete-4326` from
+osmdata.openstreetmap.de ([above](#the-coastline-once)), and the clip needs
+`LOCATIONS_LAND_POLYGONS_TABLE` set in the settings, as `local/settings.py`
+sets it, `locations_land`: unset, both commands refuse.
 
 ```bash
 python manage.py migrate
