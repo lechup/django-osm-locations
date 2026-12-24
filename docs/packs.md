@@ -275,7 +275,9 @@ python manage.py locations_export_snapshot pl --name pl-2026-12-22   # make snap
 country, after merging each index into one segment, into a repository of its
 own under `--root` (`<root>/pl`); without a country it takes everything under
 the aliases, which is what a single-country deployment wants. The name
-defaults to the country and the date.
+defaults to the country and the date. An older snapshot in that repository is
+deleted first, as [the steps by hand](building.md#the-steps-by-hand) say, or the
+pack script refuses the directory.
 
 `pack-snapshot.sh <name> [snapshot directory] [output directory]` reads the
 snapshot directory as this machine sees it, `local/snapshots/<iso>` unless
@@ -312,9 +314,15 @@ python -m django locations_import_snapshot pl-2026-12-22       # replaces it
 python -m django locations_check_pack pl new --dir check/pl    # the new one: asked the same
 python -m django locations_dump_pack check/pl/geo/pl-2026-12-22.jsonl.gz
 python -m django locations_check_geonames cities500.txt check/pl/geo check/pl/geonames.json
-cp local/logs/coverage-pl.json check/pl/                       # written by the build
+cp local/logs/coverage-pl.json local/logs/recalculate-pl.log check/pl/   # written by the build
+cp local/logs/build-pl.log check/pl/run.log                    # its output, if kept (below)
 python -m django locations_compare_packs pl pl-2026-12-17 pl-2026-12-22 check/pl   # exit 0: publish, 1: hold
 ```
+
+How long each step of the build took is read from `run.log`, the build's own
+output (`make country-db poland 2>&1 | tee local/logs/build-pl.log`), and how
+long each phase of the recalculation took from `recalculate-pl.log`, both in
+the check directory; without them `quality.json` has no timings.
 
 ```mermaid
 flowchart TD

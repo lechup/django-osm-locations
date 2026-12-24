@@ -151,6 +151,14 @@ python manage.py locations_dump_slugs slugs/pl-2026-12-22.jsonl.gz
 python manage.py locations_export_snapshot pl --name pl-2026-12-22
 ```
 
+The export writes into the repository `locations-pl`, `<root>/pl`, and the
+pack script refuses a directory holding more than one snapshot. Where that
+repository still holds one (an earlier export, or the pack loaded from it),
+delete it first through the cluster, not by its files:
+`curl -XDELETE localhost:9200/_snapshot/locations-pl/pl-2026-12-17`
+(`curl localhost:9200/_snapshot/locations-pl/_all` lists them). That deletes
+its files, not the indexes restored from it.
+
 `--former-slugs` is the dump of the pack the build replaces, where there is
 one. `scripts/pack-snapshot.sh pl-2026-12-22 <snapshot directory> <output
 directory>` packs what the export wrote, naming the directory as this machine
