@@ -441,6 +441,18 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             run('locations-places-pl-20261224000000: a country index', short=('streets',))
         assert 'Not promoted either, short: streets: indexed 2 of 5 rows' in str(stopped.value)
 
+    def test_a_count_that_fails_at_promotion_keeps_the_build(self, run, monkeypatch):
+        from django.core.management import CommandError
+        from django_osm_locations.search.indexer import Uncounted
+
+        # the real method says a failed count as an Uncounted reason
+        with pytest.raises(CommandError) as stopped:
+            run(Uncounted('locations-places-pl-20261217000000: could not be counted'), after=4)
+        message = str(stopped.value)
+        assert run.deleted == []
+        assert 'Built and kept, under no alias: locations-places-20261224000000' in message
+        assert '--replace-all' not in message
+
     def test_all_promoted_where_none_would(self, run):
         assert run() == ['streets', 'places']
 

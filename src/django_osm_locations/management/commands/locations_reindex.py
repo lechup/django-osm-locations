@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand, CommandError
 
 from ...search.indexer import (
-    BULK_THREADS, evictions, evictions_message, new_index_suffix, reindexers,
+    BULK_THREADS, evictions, evictions_message, new_index_suffix, only_uncounted, reindexers,
 )
 
 
@@ -231,6 +231,12 @@ class Command(BaseCommand):
                             reindexer.index_name, type(error).__name__, error,
                             'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else '',
                             self._short(failures)))
+            if found and only_uncounted(found):
+                # nothing found wrong with the build, only not looked for:
+                # kept, as days of addresses are not deleted for a timeout
+                raise CommandError(evictions_message(
+                    found, 'run it again with --replace-all', promoted=promoted,
+                    kept=[reindexer.index_name]) + self._short(failures))
             if found:
                 reindexer.delete()
                 raise CommandError(evictions_message(

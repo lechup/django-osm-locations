@@ -423,9 +423,9 @@ class Reindexer:
                     # restart, closed to be opened again, a timeout -- each
                     # still holds what it serves. Said with the rest, so that
                     # nothing else found goes unsaid
-                    found.append('{}: could not be counted ({}: {}) -- red while it recovers, '
-                                 'closed, or the cluster busy: wait for it and run again'.format(
-                                     name, type(error).__name__, error))
+                    found.append(Uncounted('{}: could not be counted ({}: {}) -- red while it '
+                                           'recovers, closed, or the cluster busy: wait for it and '
+                                           'run again'.format(name, type(error).__name__, error)))
         served = sum(counted.values())
         # a few documents fewer of a small type -- three subareas become one
         # -- is a rebuild; a pack's is thousands. None at all is not, however
@@ -468,6 +468,16 @@ class Reindexer:
         return sorted(self.client.indices.get(index=pattern))
 
 
+class Uncounted(str):
+    """A reason a rebuild stops that is no eviction found, but one that could not be looked for."""
+
+
+def only_uncounted(found):
+    """Whether every reason in ``{type: [why]}`` is an index that could not be counted."""
+    reasons = [why for whys in found.values() for why in whys]
+    return bool(reasons) and all(isinstance(why, Uncounted) for why in reasons)
+
+
 #: Documents a build may lack of what it replaces, however small a share, before
 #: the content rule counts it as a database that does not hold what is served.
 EVICTION_LEAST = 100
@@ -494,11 +504,13 @@ def evictions(targets, built=False, rows=None):
     return found
 
 
-def evictions_message(found, how, pending=(), promoted=()):
+def evictions_message(found, how, pending=(), promoted=(), kept=()):
     """
     Why a rebuild stops before the aliases are touched, and what to do: ``how``
-    to replace them anyway; ``pending``, the indexes built and left out of
-    search; ``promoted``, those of the run already under their aliases.
+    to replace them anyway; ``pending``, the indexes built, refused and
+    deleted; ``kept``, those built and kept, where nothing was found wrong but
+    something could not be counted; ``promoted``, those of the run already
+    under their aliases.
     """
     lines = ['This rebuild would take what is served out of search, which this database '
              'does not hold -- packs loaded, countries built with --country, or a country '
@@ -511,6 +523,12 @@ def evictions_message(found, how, pending=(), promoted=()):
         # what was refused is deleted: left, it is the newest of its country,
         # which locations_index_cleanup --forward promotes unchecked
         lines.append('Built, refused and deleted: {}.'.format(', '.join(pending)))
+    if kept:
+        lines.append('Built and kept, under no alias: {}; locations_index_cleanup --forward would '
+                     'promote it without this check.'.format(', '.join(kept)))
+    if only_uncounted(found):
+        # replacing anyway is what the count was to make safe
+        return '\n'.join(lines)
     lines.append('Rebuild a country this database holds with --country <importer name> -- unless '
                  'an index of everything answers for it too, beside which it would answer twice -- '
                  'or {} to replace them anyway.'.format(how))
