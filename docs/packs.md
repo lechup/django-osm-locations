@@ -293,6 +293,9 @@ mkdir -p check/pl/geo
 python manage.py locations_import_snapshot pl-2026-12-17
 python manage.py locations_check_pack pl old --dir check/pl    # the old pack loaded: draws the sample
 python manage.py locations_dump_pack check/pl/geo/pl-2026-12-17.jsonl.gz
+sudo rm -rf /srv/snapshots/pl                                  # the new pack into an empty directory
+cat dist/snapshots/pl-2026-12-22/pl-2026-12-22.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots
+sudo chown -R 1000:1000 /srv/snapshots/pl
 python manage.py locations_import_snapshot pl-2026-12-22       # replaces it
 python manage.py locations_check_pack pl new --dir check/pl    # the new one: asked the same
 python manage.py locations_dump_pack check/pl/geo/pl-2026-12-22.jsonl.gz
@@ -348,6 +351,8 @@ python3 scripts/pack_quality.py notes check/pl/quality.json >> notes.md   # the 
 gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* --latest=false \
     --target <commit that built it> --title "Poland · pl-2026-12-22" --notes-file notes.md
 python3 scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
+gh release download pl-2026-12-22 -D verify/pl-2026-12-22          # what was uploaded ...
+(cd verify/pl-2026-12-22 && sha256sum -c SHA256SUMS)               # ... checks: only then
 gh release delete pl-2026-12-17 --cleanup-tag                      # the pack it replaces
 scripts/pack_index.py --publish                                    # last: the index of what is there
 ```
