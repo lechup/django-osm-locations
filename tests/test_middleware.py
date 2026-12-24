@@ -102,7 +102,7 @@ def test_foreign_host_redirects_to_root():
 
 @pytest.mark.django_db
 class TestWhichPlaceAnswers:
-    """Only places not merged answer, as only those are searched."""
+    """A place not merged answers first, as only those are searched."""
 
     @pytest.fixture
     def places(self):
@@ -135,10 +135,12 @@ class TestWhichPlaceAnswers:
         assert response.status_code == 200
         assert place == places
 
-    def test_a_merged_place_redirects_to_where_it_went(self, places):
-        response, _ = self.answer('wieliczka-stara.example.com')
-        assert response.status_code == 301
-        assert response['Location'] == 'http://wieliczka.example.com/'
+    def test_a_merged_place_answers_itself(self, places):
+        # as before: a redirect to where it went would be cached for good,
+        # and a later pack may undo the merge
+        response, place = self.answer('wieliczka-stara.example.com')
+        assert response.status_code == 200
+        assert place.slug == 'wieliczka-stara'
 
     def test_nothing_is_a_404(self, places):
         from django.http import Http404
@@ -177,22 +179,12 @@ class TestWhatIsLeft:
         assert response.status_code == 200
         assert place.pk == old.pk
 
-    def test_of_two_merged_the_one_with_a_survivor(self):
-        lipno = self.place('Lipno', 'lipno')
-        division = self.place('Lipno Stare', 'lipno-stare')
-        division.mark_as_merged()
-        duplicate = self.place('Lipno Stare', 'lipno-stare')
-        duplicate.mark_as_merged(lipno)
-        response, _ = self.answer('lipno-stare.example.com')
-        assert response.status_code == 301
-        assert response['Location'] == 'http://lipno.example.com/'
-
-    def test_a_survivor_of_a_reserved_name_answers_here(self, settings):
-        media = self.place('Media', 'media')
-        self.place('Media', 'media-delaware').mark_as_merged(media)
-        response, place = self.answer('media-delaware.example.com')
-        assert response.status_code == 200
-        assert place.pk == media.pk
+    def test_of_two_merged_the_first_answers(self):
+        first = self.place('Lipno Stare', 'lipno-stare')
+        first.mark_as_merged()
+        self.place('Lipno Stare', 'lipno-stare').mark_as_merged()
+        response, place = self.answer('lipno-stare.example.com')
+        assert (response.status_code, place.pk) == (200, first.pk)
 
     def test_a_suffix_of_a_merged_slug_goes_to_it(self):
         # douglas merged into nothing answers at its slug; so douglas-2 goes there
@@ -221,16 +213,6 @@ class TestWhatIsLeft:
         response, _ = self.answer('wieliczka-25986049.example.com')
         assert response.status_code == 301
         assert response['Location'] == 'http://wieliczka.example.com/'
-
-    def test_merged_into_a_namesake_not_first_answers_here(self):
-        # Lipno in Czechia has the lower id: the redirect would land there
-        self.place('Lipno', 'lipno')
-        polish = self.place('Lipno', 'lipno')
-        old = self.place('Lipno Stare', 'lipno-stare')
-        old.mark_as_merged(polish)
-        response, place = self.answer('lipno-stare.example.com')
-        assert response.status_code == 200
-        assert place.pk == polish.pk
 
     def test_a_number_is(self):
         self.place('Bielsko-Biała', 'bielsko-biala')

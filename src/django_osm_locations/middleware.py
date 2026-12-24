@@ -56,42 +56,24 @@ class PlaceSubdomainMiddleware:
         Attach the place for ``request.subdomain``.
 
         Returns a redirect response when the subdomain is a suffixed variant of
-        a real place (``krakow-2`` -> ``krakow``), or the slug of a duplicate
-        merged into another, otherwise ``None``. Raises ``Http404`` when
-        nothing matches.
+        a real place (``krakow-2`` -> ``krakow``), otherwise ``None``. Raises
+        ``Http404`` when nothing matches.
 
-        A place not merged answers before one merged, and two rows with one
-        slug -- a merged duplicate and its place -- were a
-        MultipleObjectsReturned, a 500. Where only a merged one has the slug,
-        it redirects to the place it was merged into, if that is still there;
-        merged into nothing -- a duplicate of a division, kept out of search
-        -- it answers itself, as before. Of namesakes with one slug, in two
-        countries of one database, the first by id answers.
+        A place not merged answers before one merged: two rows with one slug
+        -- a merged duplicate and its place -- were a MultipleObjectsReturned,
+        a 500. Where only merged rows have the slug, the first answers itself,
+        as before. Of namesakes with one slug, in two countries of one
+        database, the first by id answers.
         """
         places = Place.objects.not_merged()
         try:
             request.place = places.filter(slug=request.subdomain).order_by('pk').first()
             if request.place is None:
-                # of the merged rows of the slug, one whose survivor is still
-                # served first; else the first, which answers itself
-                rows = list(Place.objects.merged().filter(slug=request.subdomain).order_by('pk'))
-                survivors = {place.pk: place for place in places.filter(
-                    pk__in=[row.merged_into_id for row in rows if row.merged_into_id])}
-                merged = next((row for row in rows if row.merged_into_id in survivors),
-                              rows[0] if rows else None)
-                target = merged and survivors.get(merged.merged_into_id)
-                if target and target.slug != request.subdomain:
-                    # to its slug where that answers with it; where a namesake
-                    # first by id would answer instead, or the slug is a
-                    # reserved name (Media, Pennsylvania), it answers here
-                    if target.slug in get_reserved_subdomains() or \
-                            places.filter(slug=target.slug).order_by('pk').first() != target:
-                        request.place = target
-                        return None
-                    return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
-                        self.get_protocol(request), target.slug, settings.ROOT_URL,
-                        request.get_full_path()))
-                request.place = merged
+                # merged, at a slug of its own: it answers itself, as it did.
+                # A redirect to its survivor would be cached by browsers for a
+                # merge a later pack may undo
+                request.place = Place.objects.merged().filter(
+                    slug=request.subdomain).order_by('pk').first()
             if request.place is None:
                 raise Http404('No place {}'.format(request.subdomain))
         except Http404:
@@ -113,8 +95,7 @@ class PlaceSubdomainMiddleware:
             counter = len(parts) == 2 and re.fullmatch(r'\d{1,3}', parts[1])
             one_word = len(parts) == 2 and '-' not in parts[0] and parts[1].isdigit()
             if len(parts) == 2 and parts[0] and (counter or one_word):
-                # any row of the bare slug, merged too: it answers there as
-                # above, by its survivor or by itself
+                # any row of the bare slug, merged too: it answers there
                 place = Place.objects.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
                     request.place = place
