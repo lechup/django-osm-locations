@@ -16,6 +16,10 @@ from .street_words import ABBREVIATIONS, WITHOUT_A_DOT, fold, read_street_words,
 
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 20
+#: How far into the results a search pages: OpenSearch's
+#: index.max_result_window, which the indexes leave at its default. A page
+#: past it is refused by the index, a 500, so it is refused here, a 400.
+MAX_RESULT_WINDOW = 10000
 
 # Geometry is in the index, but sending a country border with every hit in a
 # list response is wasteful, so it is excluded unless explicitly asked for.
@@ -210,7 +214,11 @@ def parse_page(page, page_size):
         if page_size < 1:
             raise QueryError('page_size must be a positive integer')
 
-    return page, min(page_size, MAX_PAGE_SIZE)
+    page_size = min(page_size, MAX_PAGE_SIZE)
+    if page * page_size > MAX_RESULT_WINDOW:
+        raise QueryError('page {} of {} reaches past result {:,}, the furthest a search pages; '
+                         'narrow the search instead'.format(page, page_size, MAX_RESULT_WINDOW))
+    return page, page_size
 
 
 #: A type, as the API names it, and the level it has in an ancestry.

@@ -1,10 +1,15 @@
 from django.conf import settings
+from django.db.models import F
 from django.http import Http404, HttpResponsePermanentRedirect
-from django.shortcuts import get_object_or_404
 from django.utils.encoding import iri_to_uri
 
 from .conf import get_reserved_subdomains, old_slug_redirects
 from .models import Place
+
+#: Which of the rows with one slug answers: the one that keeps the bare slug
+#: when slugs are derived (locations_recalculate_slugs._rank), so London,
+#: England before London, Ontario, in a database holding both countries.
+RANK = (F('is_merged').asc(), F('population').desc(nulls_last=True), '-area', 'pk')
 
 
 class PlaceSubdomainMiddleware:
@@ -57,9 +62,24 @@ class PlaceSubdomainMiddleware:
         Returns a redirect response when the subdomain is a suffixed variant of
         a real place (``krakow-2`` -> ``krakow``), otherwise ``None``. Raises
         ``Http404`` when nothing matches.
+
+        A place not merged answers before one merged: two rows with one slug
+        -- a merged duplicate and its place -- were a MultipleObjectsReturned,
+        a 500. Where only merged rows have the slug, the first answers itself,
+        as before. Of namesakes with one slug, in two countries of one
+        database, the one deriving slugs ranks first (``RANK``).
         """
+        places = Place.objects.not_merged()
         try:
-            request.place = get_object_or_404(Place.objects.all(), slug=request.subdomain)
+            request.place = places.filter(slug=request.subdomain).order_by(*RANK).first()
+            if request.place is None:
+                # merged, at a slug of its own: it answers itself, as it did.
+                # A redirect to its survivor would be cached by browsers for a
+                # merge a later pack may undo
+                request.place = Place.objects.merged().filter(
+                    slug=request.subdomain).order_by(*RANK).first()
+            if request.place is None:
+                raise Http404('No place {}'.format(request.subdomain))
         except Http404:
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
@@ -71,9 +91,14 @@ class PlaceSubdomainMiddleware:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
                         request.get_full_path()))
+            # krakow-2, or wieliczka-25986049, an old slug by OSM id, goes to
+            # the bare slug as it always did; milton-keynes is not Milton.
+            # After more words than one, as before, nothing: nowa-wies-2 is no
+            # one Nowa Wieś of hundreds
             parts = request.subdomain.split('-')
-            if len(parts) == 2 and parts[0]:
-                place = Place.objects.filter(slug=parts[0]).first()
+            if len(parts) == 2 and parts[0] and parts[1].isdigit():
+                # any row of the bare slug, merged too: it answers there
+                place = Place.objects.filter(slug=parts[0]).order_by(*RANK).first()
                 if place is not None:
                     request.place = place
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
