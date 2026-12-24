@@ -292,6 +292,9 @@ runs a level at a time, from the country down.
 
 ### A slug is unique within a country, not across them
 
+(Within the database it was built in: a country's, or for the United States a
+state's, as each state is built and packed on its own.)
+
 This is deliberate, and it is what lets each country's index be built,
 published and replaced on its own: importing Denmark cannot rename a Polish
 street and break a URL somebody has already published.

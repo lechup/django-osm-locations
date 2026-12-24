@@ -286,22 +286,25 @@ Nothing in it talks to GitHub.
 ## Checking a pack
 
 A new pack of a country is put beside the one it replaces before it is
-published: both are restored and asked the same questions.
+published: both are restored and asked the same questions. This is the
+checkout's way, after `make country-db`, against its local stack, which
+mounts `local/snapshots` as `/snapshots` (with `DJANGO_SETTINGS_MODULE=local.settings`):
 
 ```bash
 mkdir -p check/pl/geo
-python manage.py locations_import_snapshot pl-2026-12-17
-python manage.py locations_check_pack pl old --dir check/pl    # the old pack loaded: draws the sample
-python manage.py locations_dump_pack check/pl/geo/pl-2026-12-17.jsonl.gz
-sudo rm -rf /srv/snapshots/pl                                  # the new pack into an empty directory
-cat dist/snapshots/pl-2026-12-22/pl-2026-12-22.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots
-sudo chown -R 1000:1000 /srv/snapshots/pl
-python manage.py locations_import_snapshot pl-2026-12-22       # replaces it
-python manage.py locations_check_pack pl new --dir check/pl    # the new one: asked the same
-python manage.py locations_dump_pack check/pl/geo/pl-2026-12-22.jsonl.gz
-python manage.py locations_check_geonames cities500.txt check/pl/geo check/pl/geonames.json
+rm -rf local/snapshots/pl                                      # the old pack, downloaded as above
+cat downloads/pl-2026-12-17/pl-2026-12-17.tar.gz.part* | tar -xzf - -C local/snapshots
+python -m django locations_import_snapshot pl-2026-12-17
+python -m django locations_check_pack pl old --dir check/pl    # the old pack loaded: draws the sample
+python -m django locations_dump_pack check/pl/geo/pl-2026-12-17.jsonl.gz
+rm -rf local/snapshots/pl                                      # the new pack into an empty directory
+cat dist/snapshots/pl-2026-12-22/pl-2026-12-22.tar.gz.part* | tar -xzf - -C local/snapshots
+python -m django locations_import_snapshot pl-2026-12-22       # replaces it
+python -m django locations_check_pack pl new --dir check/pl    # the new one: asked the same
+python -m django locations_dump_pack check/pl/geo/pl-2026-12-22.jsonl.gz
+python -m django locations_check_geonames cities500.txt check/pl/geo check/pl/geonames.json
 cp local/logs/coverage-pl.json check/pl/                       # written by the build
-python manage.py locations_compare_packs pl pl-2026-12-17 pl-2026-12-22 check/pl   # exit 0: publish, 1: hold
+python -m django locations_compare_packs pl pl-2026-12-17 pl-2026-12-22 check/pl   # exit 0: publish, 1: hold
 ```
 
 ```mermaid

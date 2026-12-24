@@ -88,7 +88,9 @@ Every setting is in the [reference](https://github.com/lechup/django-osm-locatio
 ## Quick start: serve a published pack
 
 The [pack index](https://github.com/lechup/django-osm-locations/releases/tag/packs)
-lists the current pack of every country. Take Poland's, `pl-2026-12-22`.
+lists the current pack of every country. Take Poland's: its name changes
+with each build, and an older one is deleted once a newer is published, so
+read it there. Below it is `pl-2026-12-22`.
 
 The cluster has to read snapshots from a directory on this machine — here
 `/srv/snapshots`, which it sees as `/snapshots`, where the loader looks by
@@ -107,11 +109,12 @@ docker run -d --name opensearch -p 127.0.0.1:9200:9200 \
 Download the pack, check it, unpack it, and load it:
 
 ```bash
-gh release download pl-2026-12-22 -R lechup/django-osm-locations -D pl-2026-12-22
-(cd pl-2026-12-22 && sha256sum -c SHA256SUMS)
-cat pl-2026-12-22/pl-2026-12-22.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots
+PACK=pl-2026-12-22            # the current one, from the pack index
+gh release download $PACK -R lechup/django-osm-locations -D $PACK
+(cd $PACK && sha256sum -c SHA256SUMS)
+cat $PACK/$PACK.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots
 sudo chown -R 1000:1000 /srv/snapshots/pl
-python manage.py locations_import_snapshot pl-2026-12-22
+python manage.py locations_import_snapshot $PACK
 ```
 
 and ask it something, with the project's server running:

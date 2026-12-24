@@ -140,8 +140,8 @@ border per hit is a lot of JSON, which is why lists leave it out.
 
 There is no numeric `id`: each country is built in a database of its own, so
 row ids repeat between countries and would mean nothing outside one. A
-location is identified by its `type`, its country and its `slug` (see
-[Slugs](#slugs)).
+location is identified by its `type`, its country and its `slug` — for the
+United States, built a state at a time, its state (see [Slugs](#slugs)).
 
 `path` is the ancestry and the location's own name ready to print, in the
 requested `lang`. It collapses a name repeated by the next level: a city with
@@ -508,10 +508,12 @@ when the index is built: a pack built before 0.4.5 has none (see
 ## Slugs
 
 A location is identified by its `type`, its country and its `slug`: a slug
-is unique within one country and one type, not across countries — `centrum`
-is a place in Poland and in Denmark. That triple is what the detail endpoint
-takes, `/<type>/<slug>/?within=<country-slug>`. Why slugs are made so is in
-the [data model](data-model.md#slugs).
+is unique within one database and one type, not across them — `centrum` is a
+place in Poland and in Denmark. A database is a country's, but for the United
+States, built a state at a time: there a slug is unique within a state, and
+two states' `springfield` are told apart by the state's slug. That is what
+the detail endpoint takes, `/<type>/<slug>/?within=<country or state slug>`.
+Why slugs are made so is in the [data model](data-model.md#slugs).
 
 With several countries loaded together a slug can name more than one
 location. Where it happens the detail endpoint says so rather than picking
@@ -528,7 +530,8 @@ GET /api/streets/dale/?within=polska
 ```
 
 Each candidate has its `slug`, `name` and `ancestry_slugs`, up to ten of
-them. With one country loaded this cannot happen at all.
+them. With one country loaded this cannot happen at all, unless it is the
+United States, whose states are packs of their own.
 
 Houses that shared a slug — the same number twice on a street that runs
 through two villages, or in a village numbered without streets — each have
