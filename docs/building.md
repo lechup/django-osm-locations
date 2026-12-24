@@ -105,9 +105,11 @@ flowchart TD
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing
    here; whoever publishes reads it (see [Coverage](#coverage)).
 4. `locations_recalculate_all`, over the whole database, which is this country.
-5. OpenSearch is started, and `locations_reindex --country <country>` builds the
-   country's indexes, given the newest `dist/slugs/<iso>-*.jsonl.gz` as
-   `--former-slugs` (`FORMER_SLUGS` names other files, or none when empty).
+5. OpenSearch is started, and `locations_reindex --country <country>
+   --replace-all` builds the country's indexes, replacing whatever of the
+   country the cluster serves (the build is the country's new pack), given the
+   newest `dist/slugs/<iso>-*.jsonl.gz` as `--former-slugs` (`FORMER_SLUGS`
+   names other files, or none when empty).
 6. `locations_dump_slugs` writes the new slugs to `dist/slugs/<iso>-<date>.jsonl.gz`
    for the next build, `locations_export_snapshot` snapshots the indexes as
    `<iso>-<date>`, and `scripts/pack-snapshot.sh` writes the pack to
@@ -242,10 +244,11 @@ several runs.
 > **It rebuilds every index.** `locations_update` runs
 > `locations_recalculate_all` and `locations_reindex` without `--country`, as
 > do `make reindex` and `make process`. A reindex without `--country` replaces
-> everything under the aliases, and takes every pack loaded into the cluster
-> off them (see [Rebuilding the index](#rebuilding-the-index)). With packs
-> loaded beside your own database, use `--no-reindex` and reindex the country
-> with `--country`.
+> everything under the aliases, packs loaded into the cluster included, so it
+> stops where they are there (see [Rebuilding the index](#rebuilding-the-index)),
+> and `locations_update` checks for that before it downloads anything. With
+> packs loaded beside your own database, use `--no-reindex` and reindex the
+> country with `--country`; `--replace-all` replaces them anyway.
 
 The individual steps are still available if you want them separately:
 
@@ -289,6 +292,24 @@ under them. A rebuild without `--country` builds one index per type from every
 row in the database, and takes every other index of that type off the alias —
 other countries' and loaded packs' included. They are not deleted.
 
+So a rebuild stops, without `--replace-all`, where it would take out of search
+what the database does not hold:
+
+* by name, for a rebuild without `--country`: a country index under the alias,
+  or more than one index of everything (one database builds one: the other is
+  a pack);
+* by content, for any rebuild: a build with fewer than half the documents of
+  what it replaces, and more than 100 fewer, or none (a pack with no country in
+  its names, a country rebuilt from a database without its rows).
+
+It checks before building, by the rows the database has, and again before each
+type is promoted, with the types still to come; the types promoted before a
+stop stay promoted, and the message names them. A build it refuses is deleted.
+One whose check could not run (the cluster busy, an index red or closed) is
+kept under no alias, and the message says so: `locations_index_cleanup
+--forward` would promote it without the check. `--dry-run` prints what it would
+stop on. In `make`, pass the flag as `REINDEX_ARGS=--replace-all`.
+
 The new index is not refreshed while it is written. Its documents are built
 on one thread while two others (`--bulk-threads`) send the batches before them
 (timings in [Measurements](development.md#reindexing)).
@@ -298,6 +319,7 @@ python manage.py locations_reindex --dry-run          # report only
 python manage.py locations_reindex places streets     # selected types
 python manage.py locations_reindex --no-promote       # build, inspect, swap later
 python manage.py locations_reindex --tolerance 10     # allow a small shortfall
+python manage.py locations_reindex --replace-all      # take loaded packs out of search too
 python manage.py locations_reindex --country poland --former-slugs dist/slugs/pl-2026-12-12.jsonl.gz
 python manage.py locations_reindex --bulk-threads 0   # build and send in turn, as before 0.4.23
 ```

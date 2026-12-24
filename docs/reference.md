@@ -40,7 +40,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 | Command | What it does |
 |---|---|
 | `locations_import <country>...` | download (if missing) and import extracts; `-u/--update` downloads again, `-i/--import-only` and `-m/--merge-only` run one half, `-r/--repo` another download server |
-| `locations_update <country>...` | apply the OSM diffs since the extract, reimport, recalculate and reindex; `-n/--dry-run`, `--max-size` kB per run (102400), `--no-recalculate`, `--no-reindex` |
+| `locations_update <country>...` | apply the OSM diffs since the extract, reimport, recalculate and reindex; `-n/--dry-run`, `--max-size` kB per run (102400), `--no-recalculate`, `--no-reindex`, `--replace-all` |
 | `locations_load_land_polygons <shapefile>` | load the coastline's land polygons for the clip; `--table` |
 | `locations_clip_borders_to_land [types]` | trim borders to the coastline; `--country`, `--table`, `--resubdivide`, `--dry-run` |
 | `locations_check_coverage <country>` | how much of the country its regions and municipalities cover, and the largest gaps; `--json FILE`, `--require PERCENT`, `--extract`, `--no-water` |
@@ -58,7 +58,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 
 | Command | What it does |
 |---|---|
-| `locations_reindex [types]` | build new indexes from PostGIS, check their counts and move the aliases; `--country`, `-n/--dry-run`, `--no-promote`, `--tolerance N` (0), `--batch-size` (500), `--bulk-threads` (2), `--former-slugs FILE` (repeatable), `--no-progress` |
+| `locations_reindex [types]` | build new indexes from PostGIS, check their counts and move the aliases; `--country`, `--replace-all`, `-n/--dry-run`, `--no-promote`, `--tolerance N` (0), `--batch-size` (500), `--bulk-threads` (2), `--former-slugs FILE` (repeatable), `--no-progress` |
 | `locations_index_status [types]` | database counts against what the aliases serve |
 | `locations_index_cleanup [types]` | list indexes (`-l/--list`), report or `--delete` superseded ones beyond `-k/--keep` (1), `--rollback` / `--forward` with `-c/--country` and `--apply`, `-n/--dry-run` |
 | `locations_build_group_country <group>` | the country document of a country imported in parts, from its loaded parts; `--snapshot` |

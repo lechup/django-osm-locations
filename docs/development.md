@@ -66,9 +66,11 @@ Individual steps are available too: `make migrate`, `make import`,
 `make import-guarded`, `make update`, `make merge`, `make coastline`,
 `make clip`, `make recalculate`, `make reindex`, `make snapshot ISO=pl`,
 `make pack <name>`, `make load-snapshot <name>`, `make snapshots [iso]`,
-`make country-db <country>`, `make shell`, `make dbshell`. `make process`
-reindexes without `--country`, which takes any loaded pack off the aliases
-(see [Rebuilding the index](building.md#rebuilding-the-index)).
+`make country-db <country>`, `make shell`, `make dbshell`. `make process`,
+`make reindex` and `make update` reindex without `--country`, which stops
+where a pack loaded in the cluster would be taken off the aliases;
+`REINDEX_ARGS=--replace-all` takes it off anyway (see
+[Rebuilding the index](building.md#rebuilding-the-index)).
 
 The test stack is wrong for importing an actual country: several gigabytes of
 rows would sit in RAM, on top of the memory the parse already needs. Use the

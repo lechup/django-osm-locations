@@ -211,10 +211,12 @@ The same holds for the other four types. Two things follow, and both matter:
 
 And one warning: `locations_reindex` without `--country` — which is also what
 `locations_update`, `make reindex` and `make process` run — rebuilds every type
-from the database and takes **every** other index off the aliases, packs
-included (see [Rebuilding the index](building.md#rebuilding-the-index)). The
-pack's indexes stay in the cluster, and loading the pack again then only says
-it is loaded: delete them first (`locations_index_cleanup --list` names them).
+from the database and would take **every** other index off the aliases, packs
+included. It stops instead, naming them, unless `--replace-all` (see
+[Rebuilding the index](building.md#rebuilding-the-index)). After one with
+`--replace-all`, or a rollback, the pack's indexes stay in the cluster under no
+alias, and loading the pack again says so rather than load it: delete every
+index of it, as the message names them, and load it again.
 
 ## Several sites, one cluster
 
