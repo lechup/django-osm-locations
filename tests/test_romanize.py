@@ -252,13 +252,14 @@ class TestShown:
         class Search:
             def search(self, index, body, ignore_unavailable):
                 return {'hits': {'hits': [{'_source': {
-                    'slug': 'thessaloniki', 'names': {LATIN: 'Thessaloniki'}, 'ancestry_slugs': ['ellada']}}]}}
+                    'slug': 'thessaloniki', 'names': {LATIN: 'Thessaloniki'}, 'ancestry_slugs': ['ellada'],
+                    'ancestry': [{'level': 'country', 'slug': 'ellada'}]}}]}}
 
         try:
-            found = fetch_ancestor_names(Search(), {('places', 'ellada', 'thessaloniki')}, 'de', 'p')
+            found = fetch_ancestor_names(Search(), {('places', 'ellada', 'thessaloniki', ('ellada',))}, 'de', 'p')
         finally:
             cache.clear()
-        assert found == {('places', 'ellada', 'thessaloniki'): 'Thessaloniki'}
+        assert found == {('places', 'ellada', 'thessaloniki', ('ellada',)): 'Thessaloniki'}
 
     def test_an_ancestor_in_latin_letters_keeps_its_name(self):
         from django.core.cache import cache
@@ -269,10 +270,11 @@ class TestShown:
             def search(self, index, body, ignore_unavailable):
                 return {'hits': {'hits': [{'_source': {
                     'slug': 'hofudborgarsvaedid', 'name': 'Höfuðborgarsvæðið',
-                    'names': {'ja-Latn': 'Hofudoborugasuveidi'}, 'ancestry_slugs': ['island']}}]}}
+                    'names': {'ja-Latn': 'Hofudoborugasuveidi'}, 'ancestry_slugs': ['island'],
+                    'ancestry': [{'level': 'country', 'slug': 'island'}]}}]}}
 
         try:
-            found = fetch_ancestor_names(Search(), {('country-subareas', 'island', 'hofudborgarsvaedid')}, 'en', 'p')
+            found = fetch_ancestor_names(Search(), {('country-subareas', 'island', 'hofudborgarsvaedid', ('island',))}, 'en', 'p')
         finally:
             cache.clear()
         assert found == {}

@@ -1,3 +1,5 @@
+import re
+
 from django.conf import settings
 from django.http import Http404, HttpResponsePermanentRedirect
 from django.utils.encoding import iri_to_uri
@@ -91,9 +93,10 @@ class PlaceSubdomainMiddleware:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
                         request.get_full_path()))
-            # krakow-2 is a suffixed Kraków; milton-keynes is not Milton
+            # krakow-2 is a suffixed Kraków; milton-keynes is not Milton, nor
+            # nowa-wies-25986049, an old slug by OSM id, the biggest Nowa Wieś
             parts = request.subdomain.rsplit('-', 1)
-            if len(parts) == 2 and parts[0] and parts[1].isdigit():
+            if len(parts) == 2 and parts[0] and re.fullmatch(r'\d{1,3}', parts[1]):
                 place = places.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
                     request.place = place

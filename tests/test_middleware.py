@@ -184,6 +184,13 @@ class TestWhatIsLeft:
         with pytest.raises(Http404):
             self.answer('milton-keynes.example.com')
 
+    def test_nor_an_old_slug_by_osm_id(self):
+        from django.http import Http404
+
+        self.place('Nowa Wieś', 'nowa-wies')
+        with pytest.raises(Http404):
+            self.answer('nowa-wies-25986049.example.com')
+
     def test_a_number_is(self):
         self.place('Bielsko-Biała', 'bielsko-biala')
         response, _ = self.answer('bielsko-biala-2.example.com')
