@@ -65,9 +65,16 @@ that directory restores either one alone.
 gh release download pl-2026-12-22 -R lechup/django-osm-locations -D downloads/pl-2026-12-22
 cd downloads/pl-2026-12-22
 sha256sum -c SHA256SUMS                                   # check what you downloaded
+sudo rm -rf /srv/snapshots/pl                             # an older pack of the country, if any
 cat pl-2026-12-22.tar.gz.part* | sudo tar -xzf - -C /srv/snapshots   # unpacks /srv/snapshots/pl
 sudo chown -R 1000:1000 /srv/snapshots/pl                 # OpenSearch's uid: it writes there
 ```
+
+A newer pack of a country goes into an empty directory, not over the older
+one. A repository is read from the highest `index-N` it holds, and an older
+pack's can be the higher — one repaired in place is — so the newer pack would
+be in the directory and not found. What the older pack restored stays
+searchable without its directory.
 
 OpenSearch writes into the repository when it registers it (it verifies the
 directory with test files), so the unpacked directory must be writable by the
@@ -282,6 +289,7 @@ A new pack of a country is put beside the one it replaces before it is
 published: both are restored and asked the same questions.
 
 ```bash
+mkdir -p check/pl/geo
 python manage.py locations_import_snapshot pl-2026-12-17
 python manage.py locations_check_pack pl old --dir check/pl    # the old pack loaded: draws the sample
 python manage.py locations_dump_pack check/pl/geo/pl-2026-12-17.jsonl.gz
@@ -336,12 +344,12 @@ GitHub CLI, once the check passed or a person decided the pack goes out
 anyway:
 
 ```bash
-scripts/pack_quality.py notes check/pl/quality.json >> notes.md   # the checks, as a table
+python3 scripts/pack_quality.py notes check/pl/quality.json >> notes.md   # the checks, as a table
 gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* --latest=false \
     --target <commit that built it> --title "Poland · pl-2026-12-22" --notes-file notes.md
-scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
-scripts/pack_index.py --publish
+python3 scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
 gh release delete pl-2026-12-17 --cleanup-tag                      # the pack it replaces
+scripts/pack_index.py --publish                                    # last: the index of what is there
 ```
 
 - **`--latest=false`**: GitHub makes a new release the Latest unless told
