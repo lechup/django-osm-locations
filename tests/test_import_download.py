@@ -72,7 +72,7 @@ def dead_pid():
 def part_of(directory, extract, pid, host=None):
     from django_osm_locations.utils import download
 
-    return directory / '{}.{}-{}.0badf00d.part'.format(extract, host or download.host_token(), pid)
+    return directory / '{}.{}-{}.0badf00d.part'.format(extract, host or download.owner_token(), pid)
 
 
 def checksum(data):
@@ -205,9 +205,65 @@ def test_another_runs_live_part_is_left_alone(served, tmp_path):
     assert live.read_bytes() == b'half of it'
 
 
+def test_a_part_from_before_the_boot_is_a_dead_runs(served, tmp_path):
+    # its pid may be another process's since
+    import os
+
+    from django_osm_locations.utils import download
+
+    boot = download.booted_at()
+    if boot is None:
+        pytest.skip('no boot time here')
+    old = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', os.getppid(), host='other_host_00000000')
+    old.write_bytes(b'x' * 3000)
+    os.utime(old, (boot - 60, boot - 60))
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert not old.exists()
+
+
+def test_a_container_with_the_hosts_name_is_another_owner(monkeypatch):
+    from django_osm_locations.utils import download
+
+    here = download.owner_token()
+    real = download.os.stat
+
+    def other_namespace(path, *args, **kwargs):
+        if path == '/proc/self/ns/pid':
+            class Stat:
+                st_ino = 4026531836 + 7
+            return Stat()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(download.os, 'stat', other_namespace)
+    assert download.owner_token() != here
+    assert download.owner_token().split('_')[0] == here.split('_')[0]
+
+
+def test_short_of_room_it_names_the_parts_left(served, tmp_path, monkeypatch):
+    from collections import namedtuple
+
+    from django_osm_locations.utils import download
+
+    theirs = part_of(tmp_path, 'germany-latest.osm.pbf', 1, host='container_abc12345')
+    theirs.write_bytes(b'x' * 3000)
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    path.write_bytes(b'the old copy')
+    usage = namedtuple('usage', 'total used free')
+    monkeypatch.setattr(download.shutil, 'disk_usage', lambda where: usage(10 ** 9, 0, 1000))
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    with pytest.raises(CommandError) as stopped:
+        Command()._download(URL, str(path))
+    assert str(theirs) in str(stopped.value)
+    assert 'Delete .*first' not in str(stopped.value)
+    assert path.read_bytes() == b'the old copy'
+
+
 def test_another_hosts_part_is_named_not_deleted(served, tmp_path, capsys):
     # NFS shared between hosts: its process is not this host's to ask
-    theirs = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid(), host='other_host')
+    theirs = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid(), host='other_host_00000000')
     theirs.write_bytes(b'half of it')
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]

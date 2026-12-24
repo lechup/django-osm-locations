@@ -9,11 +9,13 @@ gave and the ``.md5`` published beside it (Geofabrik publishes one beside
 every extract), synced to disk, and only then moved into place.
 
 Two runs may download one extract at once (two importers reading Italy's):
-each writes a ``.part`` of its own, named by its host and process --
-``<extract>.<host>-<pid>.<random>.part`` -- and a run deletes only the
-``.part`` files of processes of its own host that are gone, those of runs
+each writes a ``.part`` of its own, named by who writes it --
+``<extract>.<owner>-<pid>.<random>.part``, the owner this host and its pid
+namespace -- and a run deletes only the ``.part`` files of its own owner
+whose process is gone, or that are older than the last boot: those of runs
 killed mid-download, which run no cleanup. One it cannot tell about (another
-host's, or on Windows, where a process is not asked) it names instead.
+owner's, or on Windows, where a process is not asked) it names instead, and
+names again where the disk is short.
 """
 import errno
 import hashlib
@@ -118,13 +120,33 @@ def download_extract(osm_url, osm_file, say=print):
                            'not kept. Run the import again.' % (osm_url, expected, digest.hexdigest()))
 
 
-def host_token():
-    """This host's name as a part of a file name: letters, digits and _ only."""
-    return re.sub(r'[^A-Za-z0-9]', '_', socket.gethostname()) or 'host'
+def owner_token():
+    """
+    Who writes a .part, as a part of its name: this host's name, for whoever
+    reads it, and a digest of the name, the machine id and the pid namespace,
+    for this module -- containers with the host's network share its name and
+    not its pids, and hosts on one NFS may share a default name.
+    """
+    name = socket.gethostname()
+    machine = ''
+    for source in ('/etc/machine-id', '/var/lib/dbus/machine-id'):
+        try:
+            with open(source) as f:
+                machine = f.read().strip()
+            break
+        except OSError:
+            continue
+    try:
+        namespace = str(os.stat('/proc/self/ns/pid').st_ino)
+    except OSError:
+        namespace = ''
+    digest = hashlib.sha1('{}\0{}\0{}'.format(name, machine, namespace).encode(),
+                          usedforsecurity=False).hexdigest()[:8]
+    return '{}_{}'.format(re.sub(r'[^A-Za-z0-9]', '_', name)[:40] or 'host', digest)
 
 
-#: A download in progress of any file: ``<file>.<host>-<pid>.<random>.part``.
-PART_NAME = re.compile(r'^(?P<extract>.+)\.(?P<host>[A-Za-z0-9_]+)-(?P<pid>\d+)\.[0-9a-f]{8}'
+#: A download in progress of any file: ``<file>.<owner>-<pid>.<random>.part``.
+PART_NAME = re.compile(r'^(?P<extract>.+)\.(?P<owner>[A-Za-z0-9_]+)-(?P<pid>\d+)\.[0-9a-f]{8}'
                        + re.escape(PART) + '$')
 
 
@@ -136,7 +158,7 @@ class Part:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
         while True:
             path = os.path.join(directory, '%s.%s-%d.%s%s' % (
-                name, host_token(), os.getpid(), secrets.token_hex(4), PART))
+                name, owner_token(), os.getpid(), secrets.token_hex(4), PART))
             try:
                 # 0666 under the umask, as the kernel gives it: what opening
                 # the extract with 'wb' gave a new one
@@ -184,26 +206,49 @@ def remove_stale_parts(osm_file, say=print):
     """
     Delete the ``.part`` files of runs killed mid-download, of any file in
     the directory ``osm_file`` is downloaded to, as they take the room it is
-    measured by: those of this host whose process is gone. Another host's,
-    or any on Windows, are named for whoever knows.
+    measured by: those of this owner whose process is gone, or older than the
+    last boot, as a pid is used again after one. Another owner's, or any on
+    Windows, are named for whoever knows.
     """
     directory = os.path.dirname(osm_file)
-    here = host_token()
-    for entry in os.listdir(directory):
-        found = PART_NAME.match(entry)
-        if not found:
-            continue
-        path, pid = os.path.join(directory, entry), int(found.group('pid'))
-        if found.group('host') != here or WINDOWS:
-            say("%s may be a live download, of another host or another run: delete it if "
-                "nothing is downloading %s." % (path, found.group('extract')))
-            continue
-        if pid == os.getpid() or process_alive(pid):
-            continue
+    here, boot = owner_token(), booted_at()
+    for path, found in parts_in(directory):
+        pid = int(found.group('pid'))
+        try:
+            before_boot = boot is not None and os.path.getmtime(path) < boot
+        except OSError:
+            continue   # gone meanwhile
+        if not before_boot:
+            if found.group('owner') != here or WINDOWS:
+                say("%s may be a live download, of another host, container or run: delete it "
+                    "if nothing is downloading %s." % (path, found.group('extract')))
+                continue
+            if pid == os.getpid() or process_alive(pid):
+                continue
         try:
             os.remove(path)
         except OSError:
             pass   # gone meanwhile, or not ours to delete
+
+
+def parts_in(directory):
+    """``(path, match)`` of every download in progress, live or dead, in ``directory``."""
+    for entry in sorted(os.listdir(directory)):
+        found = PART_NAME.match(entry)
+        if found:
+            yield os.path.join(directory, entry), found
+
+
+def booted_at():
+    """When this host last booted (Linux), or None where that is not known."""
+    try:
+        with open('/proc/stat') as f:
+            for line in f:
+                if line.startswith('btime '):
+                    return float(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def process_alive(pid):
@@ -244,6 +289,16 @@ def room_for(osm_file, size):
 
 
 def delete_first(osm_file):
+    left = []
+    for path, _ in parts_in(os.path.dirname(osm_file)):
+        try:
+            left.append('%s (%.0f MB)' % (path, os.path.getsize(path) / 1048576))
+        except OSError:
+            pass
+    if left:
+        # the space a dead run left, before the extract that is good
+        return ('downloads left in progress take room there: %s. Delete those no run is '
+                'downloading first.' % ', '.join(left))
     if os.path.exists(osm_file):
         # the old copy stays until the new one is whole and checked
         return ('the extract there stays until the new one is whole. Delete %s first '
