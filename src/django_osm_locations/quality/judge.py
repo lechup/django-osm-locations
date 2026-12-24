@@ -38,7 +38,7 @@ SEARCH_LEAST = 20
 #: The searches found first may fall by this many points, and in the first 20 by that many.
 SEARCH_FIRST_SLACK, SEARCH_TOP20_SLACK = 3, 2
 #: Regions and municipalities have to cover this share of the country before
-#: it is published (the user's rule, 2026-12-04), as locations_check_coverage
+#: it is published (the rule since 2026-12-04), as locations_check_coverage
 #: measured it after the clip. Lakes in no municipality are taken off the country.
 COVERAGE_REQUIRED = 99.5
 
@@ -195,6 +195,6 @@ def judge(iso, old, new, here):
 
 
 def verdict_line(verdict):
-    """What the queue's log says of it: PUBLISH or HOLD, and why."""
+    """What a build's log says of it: PUBLISH or HOLD, and why."""
     return ('PUBLISH ' if verdict['publish'] else 'HOLD ') + verdict['new'] + ': ' + '; '.join(
         verdict['hold'] or verdict['notes'])
