@@ -1,4 +1,6 @@
+import hashlib
 import os
+import re
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -8,11 +10,16 @@ from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_e
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
 
+#: Seconds to connect, and then to wait for each piece of an extract.
+DOWNLOAD_TIMEOUT = 60
+
+#: Bytes written, and hashed, at a time.
+DOWNLOAD_CHUNK = 1024 * 1024
+
 
 class Command(BaseCommand):
-    osm_repository = 'http://download.geofabrik.de/'
+    osm_repository = 'https://download.geofabrik.de/'
     osm_repository_file_name = '%(country)s-latest.osm.pbf'
-    osm_repository_url = '%s%%(country_path)s%%(file_name)s' % (osm_repository,)
 
     help = "Import OSM extracts into PostGIS. The extracts are read from LOCATIONS_DATA_DIR " \
            "(<BASE_DIR>/osm_data by default); a country's that is not there is downloaded from " \
@@ -55,6 +62,12 @@ class Command(BaseCommand):
             'country',
             nargs='+'
         )
+
+    @property
+    def osm_repository_url(self):
+        # of the repository given (--repo), not the default: a class
+        # attribute made from the default ignored --repo
+        return '%s%%(country_path)s%%(file_name)s' % (self.osm_repository,)
 
     def _get_osm_file_name(self, country):
         return self.osm_repository_file_name % {
@@ -181,25 +194,78 @@ class Command(BaseCommand):
         return merged
 
     def _download(self, osm_url, osm_file):
+        """
+        Download an extract to ``osm_file`` and check it against the ``.md5``
+        published beside it, as Geofabrik publishes one beside every extract.
+
+        It is written to ``<osm_file>.part`` and moved into place only whole
+        and matching: an extract that is there is read as complete, so a cut
+        download, an error page or a corrupt copy left there would be imported
+        as the country. Without a ``.md5`` (another --repo) it says so and keeps
+        what arrived whole.
+        """
         import requests  # optional: only needed when actually downloading an extract
 
-        r = requests.head(osm_url)
-        if 'content-length' in r.headers:
-            osm_file_size = '%.02f MB' % (float(r.headers['content-length']) / (1024 * 1024),)
-        else:
-            osm_file_size = 'unknown size'
+        expected = self._published_md5(osm_url)
+        part = osm_file + '.part'
+        for attempt in (1, 2):
+            digest = hashlib.md5()
+            try:
+                with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT) as r:
+                    r.raise_for_status()
+                    size = r.headers.get('content-length')
+                    print("Starting downloading %s (%s) to %s. It may take a while!" % (
+                        osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
+                        osm_file))
+                    written = 0
+                    with open(part, 'wb') as f:
+                        for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
+                            if chunk:
+                                f.write(chunk)
+                                digest.update(chunk)
+                                written += len(chunk)
+                    if size and written != int(size):
+                        raise CommandError('%s ended after %d of %s bytes.' % (osm_url, written, size))
+            except BaseException as error:
+                if os.path.exists(part):
+                    os.remove(part)
+                if isinstance(error, requests.RequestException):
+                    raise CommandError('Could not download %s: %s' % (osm_url, error))
+                raise
+            if expected is None or digest.hexdigest() == expected:
+                os.replace(part, osm_file)
+                print("Download successful%s!" % (', its md5 matches' if expected else ''))
+                return True
+            os.remove(part)
+            # the -latest extracts are replaced once a day: one replaced
+            # while it downloaded has a new .md5, and is downloaded again
+            newer = self._published_md5(osm_url)
+            if attempt == 1 and newer != expected:
+                print("%s was replaced while it downloaded; downloading it again." % osm_url)
+                expected = newer
+                continue
+            raise CommandError('%s does not match its .md5 (%s expected, %s downloaded): '
+                               'not kept. Run the import again.' % (
+                                   osm_url, expected, digest.hexdigest()))
 
-        print("Starting downloading %s (%s) to %s. It may take a while!" % (osm_url, osm_file_size, osm_file))
+    @staticmethod
+    def _published_md5(osm_url):
+        """The md5 in ``<osm_url>.md5``, or None where there is no such file."""
+        import requests
 
-        r = requests.get(osm_url, stream=True)
-        with open(osm_file, 'wb') as f:
-            for chunk in r.iter_content(chunk_size=1024):
-                # filter out keep-alive new chunks
-                if chunk:
-                    f.write(chunk)
-                    f.flush()
-        print("Download successful!")
-        return True
+        try:
+            r = requests.get(osm_url + '.md5', timeout=DOWNLOAD_TIMEOUT)
+            if r.status_code == 404:
+                print("No %s.md5 to check the download against." % osm_url)
+                return None
+            r.raise_for_status()
+        except requests.RequestException as error:
+            raise CommandError('Could not read %s.md5: %s' % (osm_url, error))
+        words = r.text.split()
+        value = words[0].lower() if words else ''
+        if not re.fullmatch(r'[0-9a-f]{32}', value):
+            raise CommandError('%s.md5 holds no md5: %r' % (osm_url, r.text[:80]))
+        return value
 
     @classmethod
     def is_country_defined(cls, country):

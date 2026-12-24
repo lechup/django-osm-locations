@@ -1,0 +1,130 @@
+"""
+Downloading an extract: whole and matching its .md5, or not at all.
+
+An extract that is there is read as complete, so whatever is left at its path
+is imported as the country.
+"""
+import hashlib
+
+import pytest
+from django.core.management.base import CommandError
+
+requests = pytest.importorskip('requests')
+
+from django_osm_locations.management.commands.locations_import import Command  # noqa: E402
+
+URL = 'https://download.geofabrik.de/europe/isle-of-man-latest.osm.pbf'
+EXTRACT = b'\x00\x00\x00\x0dOSMHeader' + b'x' * 5000
+
+
+def md5(data):
+    return hashlib.md5(data).hexdigest()
+
+
+class Answer:
+    def __init__(self, body=b'', status=200, length=None):
+        self.body, self.status_code = body, status
+        self.headers = {'content-length': str(len(body) if length is None else length)}
+        self.text = body.decode('latin-1')
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError('%d for %s' % (self.status_code, URL))
+
+    def iter_content(self, chunk_size):
+        for start in range(0, len(self.body), 1000):
+            yield self.body[start:start + 1000]
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """What the server answers, in turn, for the extract and for its .md5."""
+    answers = {'extract': [], 'md5': []}
+
+    def get(url, stream=False, timeout=None):
+        assert timeout, 'a download that stalls has to end'
+        queue = answers['md5' if url.endswith('.md5') else 'extract']
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    monkeypatch.setattr(requests, 'get', get)
+    return answers
+
+
+def checksum(data):
+    return Answer('{}  isle-of-man-latest.osm.pbf\n'.format(md5(data)).encode())
+
+
+def test_a_whole_matching_download_is_kept(served, tmp_path):
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+    assert not (tmp_path / 'isle-of-man-latest.osm.pbf.part').exists()
+
+
+def test_a_corrupt_download_is_not(served, tmp_path):
+    served['extract'] = [Answer(EXTRACT[:-1] + b'y')]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    with pytest.raises(CommandError, match='does not match its .md5'):
+        Command()._download(URL, str(path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
+    newer = EXTRACT + b'z'
+    # the old extract's .md5, the newer extract, then the newer one's .md5
+    served['extract'] = [Answer(newer)]
+    served['md5'] = [checksum(EXTRACT), checksum(newer)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == newer
+
+
+def test_a_cut_download_is_not_kept(served, tmp_path):
+    served['extract'] = [Answer(EXTRACT[:3000], length=len(EXTRACT))]
+    served['md5'] = [Answer(b'', status=404)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    with pytest.raises(CommandError, match='ended after 3000 of'):
+        Command()._download(URL, str(path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_error_page_is_not_kept(served, tmp_path):
+    served['extract'] = [Answer(b'<html>Not Found</html>', status=404)]
+    served['md5'] = [Answer(b'', status=404)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    with pytest.raises(CommandError, match='Could not download'):
+        Command()._download(URL, str(path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_without_an_md5_it_says_so_and_keeps_it(served, tmp_path, capsys):
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [Answer(b'', status=404)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+    assert 'No {}.md5 to check'.format(URL) in capsys.readouterr().out
+
+
+def test_an_md5_file_with_no_md5_stops_it(served, tmp_path):
+    served['md5'] = [Answer(b'<html>maintenance</html>')]
+    with pytest.raises(CommandError, match='holds no md5'):
+        Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_https_and_the_repository_given():
+    command = Command()
+    assert command._get_osm_url('isle-of-man') == URL
+    command.osm_repository = 'https://mirror.example/'
+    assert command._get_osm_url('isle-of-man') == \
+        'https://mirror.example/europe/isle-of-man-latest.osm.pbf'
