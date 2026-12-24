@@ -16,8 +16,17 @@ make bench              # the import's hot-path benchmarks
 GeoDjango needs GDAL and GEOS. Without the system packages (`gdal-bin`,
 `libgeos-c1v5`) the Makefile points `GDAL_LIBRARY_PATH` and
 `GEOS_LIBRARY_PATH` at the copies bundled in the pyogrio and Shapely wheels,
-which `make install` brings in anyway. Running `pytest` or `python -m django`
-directly without the system packages, set the two yourself.
+which `make install` brings in anyway, and `LD_LIBRARY_PATH` at
+`shapely.libs`, where Shapely's `libgeos_c` finds the `libgeos` it needs.
+Running `pytest` or `python -m django` directly without the system packages,
+set the three yourself:
+
+```bash
+WHEELS=$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+export GDAL_LIBRARY_PATH=$(ls $WHEELS/pyogrio.libs/libgdal-*.so* | head -1)
+export GEOS_LIBRARY_PATH=$(ls $WHEELS/shapely.libs/libgeos_c-*.so* | head -1)
+export LD_LIBRARY_PATH=$WHEELS/shapely.libs
+```
 
 ## Two stacks
 

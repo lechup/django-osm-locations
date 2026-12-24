@@ -155,8 +155,10 @@ translations and the OSM ids (sizes in
 [Measurements](development.md#api)). `country` is the slug of the country the
 result is in, which with the type and slug names it — except in the United
 States, built a state at a time, where two states can share a slug (see
-[Slugs](#slugs)): there add `ancestry_slugs` to the fields, and the state's
-slug among them is what tells them apart. Any other list of fields
+[Slugs](#slugs)): there ask for the fields by name, `suggest` cannot be
+mixed with others, with `ancestry_slugs` among them —
+`fields=type,slug,name,path,country,center,bbox,score,ancestry_slugs` — and
+the state's slug in it is what tells them apart. Any other list of fields
 can be asked for by name; a field a result does not have comes back as null.
 
 ## Errors

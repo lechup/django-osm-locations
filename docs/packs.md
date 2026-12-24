@@ -288,11 +288,17 @@ Nothing in it talks to GitHub.
 A new pack of a country is put beside the one it replaces before it is
 published: both are restored and asked the same questions. This is the
 checkout's way, after `make country-db`, against its local stack, which
-mounts `local/snapshots` as `/snapshots` (with `DJANGO_SETTINGS_MODULE=local.settings`):
+mounts `local/snapshots` as `/snapshots` (with `DJANGO_SETTINGS_MODULE=local.settings`).
+The cluster holds nothing else while it runs — the counts, the dump and the
+answers read the whole aliases, so another country loaded would be counted
+with this one — and the checks start from an empty directory, as
+`locations_check_pack` adds to its results and reuses a sample it finds:
 
 ```bash
 make local-up                                                  # country-db stopped its OpenSearch
-mkdir -p check/pl/geo
+loaded=$(curl -s 'localhost:59201/_cat/indices/locations-*?h=index' | paste -sd, -)
+[ -n "$loaded" ] && curl -s -XDELETE "localhost:59201/$loaded"     # nothing else loaded
+rm -rf check/pl && mkdir -p check/pl/geo
 rm -rf local/snapshots/pl                                      # the old pack, downloaded as above
 cat downloads/pl-2026-12-17/pl-2026-12-17.tar.gz.part* | tar -xzf - -C local/snapshots
 python -m django locations_import_snapshot pl-2026-12-17
