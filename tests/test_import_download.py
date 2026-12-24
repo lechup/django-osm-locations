@@ -162,6 +162,19 @@ def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
     assert list(tmp_path.glob('*.part')) == []
 
 
+def test_a_dead_runs_part_of_another_extract_goes_too(served, tmp_path):
+    # France killed mid-download takes the room Germany is measured by
+    france = tmp_path / 'france-latest.osm.pbf.f00d.part'
+    france.write_bytes(b'x' * 3000)
+    unrelated = tmp_path / 'notes.part'
+    unrelated.write_bytes(b'not ours')
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert not france.exists()
+    assert unrelated.exists()
+
+
 def test_another_runs_live_part_is_left_alone(served, tmp_path):
     fcntl = pytest.importorskip('fcntl')
 

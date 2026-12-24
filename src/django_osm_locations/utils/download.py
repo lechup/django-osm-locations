@@ -185,21 +185,28 @@ class Part:
             pass
 
 
+#: A download in progress of any extract: ``<extract>.<random>.part``, the
+#: random part as mkstemp makes it.
+PART_NAME = re.compile(r'^(?P<extract>.+\.osm\.pbf)\.[A-Za-z0-9_]+' + re.escape(PART) + '$')
+
 #: What flock answers where the filesystem cannot lock at all.
 NO_LOCKS = (errno.ENOLCK, errno.EOPNOTSUPP, errno.EINVAL)
 
 
 def remove_stale_parts(osm_file, say=print):
     """
-    Delete the ``.part`` files of runs killed mid-download: those no run holds
-    locked. On Windows, one open in a live run cannot be deleted. Where the
-    filesystem cannot lock, a live run's cannot be told from a dead one's:
-    they are named for whoever knows.
+    Delete the ``.part`` files of runs killed mid-download, of any extract in
+    the directory ``osm_file`` is downloaded to, as they take the room it is
+    measured by: those no run holds locked. On Windows, one open in a live
+    run cannot be deleted. Where the filesystem cannot lock, a live run's
+    cannot be told from a dead one's: they are named for whoever knows.
     """
-    directory, name = os.path.split(osm_file)
+    directory = os.path.dirname(osm_file)
     for entry in os.listdir(directory):
-        if not (entry.startswith(name + '.') and entry.endswith(PART)):
+        found = PART_NAME.match(entry)
+        if not found:
             continue
+        name = found.group('extract')
         path = os.path.join(directory, entry)
         try:
             if fcntl:
