@@ -48,8 +48,8 @@ endif
 KEEP          ?= 1
 ISO           ?=
 # systemd-oomd kills on memory pressure across the whole user session, and a
-# shell started from an editor shares that editor's cgroup: a France import
-# that overran once took VS Code, dbus and pipewire down with it. Run the
+# shell started from an editor shares that editor's cgroup: an import that
+# overruns there takes the desktop session down with it. Run the
 # heavy commands in a scope of their own with a cap, so an overrun kills the
 # import and nothing else. Needs a user systemd; without one this is empty and
 # the commands run as before.

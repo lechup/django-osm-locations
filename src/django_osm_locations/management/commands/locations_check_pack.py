@@ -29,7 +29,7 @@ class Command(BaseCommand):
         parser.add_argument('--only', choices=('api', 'search'), help='One of the two checks.')
         parser.add_argument('--loose-city', action='store_true',
                             help="Sample a city's districts by its slug in any ancestry, as before "
-                                 "STRICT_CITY; the queue never does.")
+                                 "STRICT_CITY; a pack's checks before publication never do.")
         parser.add_argument('--no-samples', action='store_true',
                             help='Draw afresh and keep nothing: the two packs are asked different things.')
 

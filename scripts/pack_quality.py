@@ -123,7 +123,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('notes', help='print the table for the release notes').add_argument('quality')
-    sub.add_parser('users-word', help='mark it published on the user\'s word').add_argument('quality')
+    sub.add_parser('users-word', help='mark it published on the maintainer\'s word, '
+                   'though the checks held it').add_argument('quality')
     up = sub.add_parser('upload', help='put it on the pack\'s release')
     up.add_argument('pack')
     up.add_argument('quality')

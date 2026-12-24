@@ -14,9 +14,9 @@ class Command(BaseCommand):
     osm_repository_file_name = '%(country)s-latest.osm.pbf'
     osm_repository_url = '%s%%(country_path)s%%(file_name)s' % (osm_repository,)
 
-    help = "Way of importing locations data. We are looking for files in locations/data/ directory. " \
-           "If data file does not exist for any country, we dowload it from %s repository. See " \
-           "optional arguments for details." % osm_repository
+    help = "Import OSM extracts into PostGIS. The extracts are read from LOCATIONS_DATA_DIR " \
+           "(<BASE_DIR>/osm_data by default); a country's that is not there is downloaded from " \
+           "%s first." % osm_repository
 
     def add_arguments(self, parser):
         parser.add_argument(
