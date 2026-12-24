@@ -108,14 +108,10 @@ def test_a_part_left_by_a_killed_run_is_not_counted(served, tmp_path, monkeypatc
 
     from django_osm_locations.management.commands import locations_import
 
-    import os
-    import time
-
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    # held by no run, however new
     stale = tmp_path / 'isle-of-man-latest.osm.pbf.k3x9.part'
     stale.write_bytes(b'x' * 3000)
-    old = time.time() - locations_import.STALE_PART - 1
-    os.utime(stale, (old, old))
     usage = namedtuple('usage', 'total used free')
     # room for the extract only once the stale part is gone
     monkeypatch.setattr(locations_import.shutil, 'disk_usage',
@@ -167,14 +163,36 @@ def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
 
 
 def test_another_runs_live_part_is_left_alone(served, tmp_path):
+    fcntl = pytest.importorskip('fcntl')
+
     live = tmp_path / 'isle-of-man-latest.osm.pbf.a1b2.part'
     live.write_bytes(b'half of it')
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    Command()._download(URL, str(path))
+    with open(live, 'ab') as writing:   # another run, however long it has been stalled
+        fcntl.flock(writing.fileno(), fcntl.LOCK_EX)
+        Command()._download(URL, str(path))
     assert path.read_bytes() == EXTRACT
     assert live.read_bytes() == b'half of it'
+
+
+def test_a_new_extract_takes_the_umask_and_a_replaced_one_its_mode(served, tmp_path):
+    import os
+    import stat
+
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    old = os.umask(0o022)
+    try:
+        Command()._download(URL, str(path))
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644
+        path.chmod(0o640)
+        Command()._download(URL, str(path))
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    finally:
+        os.umask(old)
 
 
 def test_a_checksum_written_before_its_extract(served, tmp_path):

@@ -3,8 +3,13 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import tempfile
-import time
+
+try:
+    import fcntl   # POSIX: a .part being written is locked
+except ImportError:   # Windows: a file open in another process cannot be deleted anyway
+    fcntl = None
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -20,9 +25,6 @@ DOWNLOAD_TIMEOUT = 60
 #: Bytes written, and hashed, at a time.
 DOWNLOAD_CHUNK = 1024 * 1024
 
-#: Seconds a ``.part`` is left untouched before it is taken for a dead run's:
-#: a live download that stalled this long would have timed out.
-STALE_PART = 10 * DOWNLOAD_TIMEOUT
 
 #: Answers for a checksum file that mean there is none: S3 and CloudFront
 #: answer a missing object with 403.
@@ -229,7 +231,7 @@ class Command(BaseCommand):
         for attempt in (1, 2):
             self._remove_stale_parts(osm_file)
             digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
-            matched, part = False, None
+            matched, part, f = False, None, None
             try:
                 # a .pbf is compressed already: asked as it is, so its length is the file's
                 with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
@@ -243,20 +245,24 @@ class Command(BaseCommand):
                         osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
                         osm_file))
                     self._room_for(osm_file, int(size) if size else None)
-                    # a name of its own: another run may be downloading it too
+                    # a name of its own, locked while it is written until it is
+                    # in place: another run may be downloading it too
                     fd, part = tempfile.mkstemp(prefix=os.path.basename(osm_file) + '.', suffix='.part',
                                                 dir=os.path.dirname(osm_file))
+                    f = os.fdopen(fd, 'wb')
+                    if fcntl:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                    self._give_mode(f, osm_file)
                     written = 0
-                    with os.fdopen(fd, 'wb') as f:
-                        for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
-                            if chunk:
-                                f.write(chunk)
-                                digest.update(chunk)
-                                written += len(chunk)
-                        # on disk before it is moved into place: after a crash
-                        # an extract there is read as whole
-                        f.flush()
-                        os.fsync(f.fileno())
+                    for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
+                        if chunk:
+                            f.write(chunk)
+                            digest.update(chunk)
+                            written += len(chunk)
+                    # on disk before it is moved into place: after a crash
+                    # an extract there is read as whole
+                    f.flush()
+                    os.fsync(f.fileno())
                     if size and written != int(size):
                         raise CommandError('%s ended after %d of %s bytes.' % (osm_url, written, size))
                 # the -latest extracts are replaced once a day: the .md5 read
@@ -269,6 +275,8 @@ class Command(BaseCommand):
                     os.replace(part, osm_file)
             except BaseException as error:
                 # nothing left of a download that did not go into place
+                if f:
+                    f.close()
                 if part and os.path.exists(part):
                     os.remove(part)
                 if isinstance(error, requests.RequestException):
@@ -277,6 +285,7 @@ class Command(BaseCommand):
                     raise CommandError('The disk filled while %s downloaded, beside %s: %s' % (
                         osm_url, osm_file, self._delete_first(osm_file)))
                 raise
+            f.close()
             if matched:
                 self._sync_directory(osm_file)
                 print("Download successful%s!" % (', its md5 matches' if expected else ''))
@@ -295,17 +304,41 @@ class Command(BaseCommand):
 
     @staticmethod
     def _remove_stale_parts(osm_file):
-        """Delete the ``.part`` files of runs killed mid-download, which run no cleanup."""
+        """
+        Delete the ``.part`` files of runs killed mid-download, which run no
+        cleanup: those no run holds locked. On Windows, one open in a live run
+        cannot be deleted.
+        """
         directory, name = os.path.split(osm_file)
-        now = time.time()
         for entry in os.listdir(directory):
-            if entry.startswith(name + '.') and entry.endswith('.part'):
-                path = os.path.join(directory, entry)
-                try:
-                    if now - os.path.getmtime(path) > STALE_PART:
+            if not (entry.startswith(name + '.') and entry.endswith('.part')):
+                continue
+            path = os.path.join(directory, entry)
+            try:
+                if fcntl:
+                    with open(path, 'rb') as held:
+                        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                         os.remove(path)
-                except OSError:
-                    pass   # finished, or removed, by its own run meanwhile
+                else:
+                    os.remove(path)
+            except OSError:
+                pass   # locked by a live run, or gone meanwhile
+
+    @staticmethod
+    def _give_mode(f, osm_file):
+        """
+        The mode the extract had, or a new file's under the umask: mkstemp
+        makes a .part 0600, where opening the extract with 'wb' kept its mode.
+        """
+        if not hasattr(os, 'fchmod'):
+            return
+        if os.path.exists(osm_file):
+            mode = stat.S_IMODE(os.stat(osm_file).st_mode)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.fchmod(f.fileno(), mode)
 
     @classmethod
     def _room_for(cls, osm_file, size):
