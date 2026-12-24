@@ -78,6 +78,10 @@ endif
 TEST_COMPOSE  := docker compose -f docker-compose.test.yml
 LOCAL_COMPOSE := docker compose -f docker-compose.local.yml
 LOCAL_ENV     := DJANGO_SETTINGS_MODULE=local.settings
+# what make reindex, process and update pass on to the rebuild: --replace-all,
+# where a rebuild stops rather than take out of search what this database
+# does not hold (see locations_reindex --help)
+REINDEX_ARGS  ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help install test-up test-down test-reset test test-search test-pbf test-all \
@@ -150,7 +154,7 @@ import-guarded: local-up  ## Import unattended, watching oomd: make import-guard
 	$(LOCAL_ENV) PYTHON=$(PYTHON) LIMIT=$(LIMIT) ./scripts/guarded-import.sh $(COUNTRY)
 
 update: local-up  ## Fetch OSM diffs and reimport: make update poland
-	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_update $(COUNTRY)
+	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_update $(COUNTRY) $(REINDEX_ARGS)
 
 merge: local-up  ## Merge duplicates only: make merge poland
 	$(LOCAL_ENV) $(CAPPED) $(PYTHON) -m django locations_import --merge-only $(COUNTRY)
@@ -189,8 +193,8 @@ snapshots: local-up  ## List loadable snapshots: make snapshots [pl]
 recalculate: local-up  ## Recompute slugs, ancestry, areas and lengths
 	$(LOCAL_ENV) $(PYTHON) -m django locations_recalculate_all
 
-reindex: local-up  ## Rebuild the search index and swap the aliases
-	$(LOCAL_ENV) $(PYTHON) -m django locations_reindex
+reindex: local-up  ## Rebuild the search index and swap the aliases [REINDEX_ARGS=--replace-all]
+	$(LOCAL_ENV) $(PYTHON) -m django locations_reindex $(REINDEX_ARGS)
 
 index-status: local-up  ## Compare database counts with the live index
 	$(LOCAL_ENV) $(PYTHON) -m django locations_index_status

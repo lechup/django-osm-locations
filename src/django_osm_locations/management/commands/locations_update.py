@@ -68,10 +68,21 @@ class Command(BaseCommand):
             help='Skip rebuilding the search index. The database is still '
                  'updated; the index keeps serving the previous data.',
         )
+        parser.add_argument(
+            '--replace-all',
+            action='store_true',
+            help='Rebuild the index of everything even where that takes out of search '
+                 'what this database does not hold (see locations_reindex --replace-all). '
+                 'Without it the update stops before downloading anything where '
+                 'country indexes are under the aliases.',
+        )
 
     def handle(self, *args, **options):
         utils, ReplicationServer = _load_replication()
         importer_command = ImportCommand()
+        # checked once, before the first download: an update with nothing to
+        # download rebuilds nothing, and needs no search cluster to say so
+        unchecked = not options['no_reindex'] and not options['dry_run'] and not options['replace_all']
 
         updated = []
         for country in options['country']:
@@ -111,6 +122,9 @@ class Command(BaseCommand):
                 if options['dry_run']:
                     self.stdout.write('  would download diffs and reimport')
                     continue
+                if unchecked:
+                    self._check_the_rebuild()
+                    unchecked = False
 
                 # libosmium picks the output format from the extension, so the
                 # temporary name has to keep a recognisable one
@@ -150,7 +164,39 @@ class Command(BaseCommand):
 
         if not options['no_reindex']:
             self.stdout.write('Rebuilding the search index ...')
-            call_command('locations_reindex')
+            try:
+                call_command('locations_reindex', replace_all=options['replace_all'])
+            except CommandError as stopped:
+                # what to rebuild with is the rebuild's to say, above
+                raise CommandError(
+                    '{}\nThe update itself is done: the extracts and the database hold the new '
+                    'data, and run again it finds nothing to download. Rebuild the search on its '
+                    'own, with locations_reindex (make reindex).'.format(stopped))
+
+    @staticmethod
+    def _check_the_rebuild():
+        """
+        Stop before hours of download and import where the rebuild of
+        everything at the end of them would take countries out of search.
+        """
+        from ...search.indexer import evictions_message, reindexers
+
+        # by name only: the counts are of the database before the update
+        found = {}
+        try:
+            for reindexer in reindexers(show_progress=False):
+                why = reindexer.by_name()
+                if why:
+                    found[reindexer.index.name] = why
+        except Exception as error:
+            # the update itself needs no search; its rebuild at the end does
+            raise CommandError(
+                'Could not check what the rebuild at the end would replace ({}: {}). Start the '
+                'search cluster, or update without it, --no-reindex, and rebuild it later.'.format(
+                    type(error).__name__, error))
+        if found:
+            raise CommandError(evictions_message(
+                found, 'pass --replace-all (or --no-reindex, and rebuild by country)'))
 
     def _reimport(self, country, path, show_progress=None):
         """
