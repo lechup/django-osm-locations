@@ -425,7 +425,9 @@ class Reindexer:
                     if not self.unservable(name):
                         raise
         served = sum(counted.values())
-        if counted and documents * 2 < served:
+        # a few documents fewer of a small type -- three kommuner become one
+        # -- is a rebuild; a pack's is thousands
+        if counted and documents * 2 < served and served - documents > EVICTION_LEAST:
             found.append('{}: {} documents served, {} from this database'.format(
                 ', '.join(sorted(counted)), served, documents))
         return found
@@ -466,6 +468,11 @@ class Reindexer:
         return sorted(self.client.indices.get(index=pattern))
 
 
+#: Documents a build may lack of what it replaces, however small a share, before
+#: the content rule counts it as a database that does not hold what is served.
+EVICTION_LEAST = 100
+
+
 def evictions(targets, built=False, rows=None):
     """
     ``{type: [why, ...]}`` of what promoting the rebuilds ``targets`` would
@@ -487,7 +494,7 @@ def evictions(targets, built=False, rows=None):
     return found
 
 
-def evictions_message(found, how, pending=(), promoted=()):
+def evictions_message(found, how, pending=(), promoted=(), header=True):
     """
     Why a rebuild stops before the aliases are touched, and what to do: ``how``
     to replace them anyway; ``pending``, the indexes built and left out of
@@ -495,7 +502,7 @@ def evictions_message(found, how, pending=(), promoted=()):
     """
     lines = ['This rebuild would take what is served out of search, which this database '
              'does not hold -- packs loaded, countries built with --country, or a country '
-             'rebuilt from none of its data:']
+             'rebuilt from none of its data:'] if header else []
     for name in sorted(found):
         lines.extend('  {}: {}'.format(name, why) for why in found[name])
     if promoted:

@@ -174,7 +174,8 @@ class Command(BaseCommand):
         promoted = []
         for position, reindexer in enumerate(targets):
             name = reindexer.index.name
-            expected = rows[name] if name in rows else reindexer.database_count()
+            # counted again: an hour's build of places may see rows merged away
+            expected = reindexer.database_count()
             self.stdout.write('{}: {} rows in the database'.format(name, expected))
 
             reindexer.create()
@@ -215,8 +216,14 @@ class Command(BaseCommand):
             # promoted would take a pack's country out before its streets stopped
             found = {}
             if guarded:
-                found = evictions([reindexer], built=True)
-                found.update(evictions(targets[position + 1:], rows=rows))
+                try:
+                    found = evictions([reindexer], built=True)
+                    found.update(evictions(targets[position + 1:], rows=rows))
+                except Exception as error:
+                    raise CommandError('Could not check what promoting it would replace ({}: {}). {}'.format(
+                        type(error).__name__, error, evictions_message(
+                            {}, 'run it again with --replace-all', [reindexer.index_name], promoted,
+                            header=False)))
             if found:
                 raise CommandError(evictions_message(
                     found, 'run it again with --replace-all', [reindexer.index_name], promoted))

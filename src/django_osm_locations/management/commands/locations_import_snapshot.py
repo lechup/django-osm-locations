@@ -213,7 +213,10 @@ class Command(BaseCommand):
         rebuild of everything with --replace-all leaves what it replaced in
         the cluster: put back under its aliases what has no other version of
         its part there. Where one is -- a newer pack, or a rollback chosen --
-        that is left as it is, and so is anything not yet searchable.
+        that is left as it is, and so is anything not yet searchable. Nor
+        beside an index of everything: the migrations seed every country in
+        every database, so it holds this one's country at least, and may hold
+        all of it -- put back, it would answer twice.
         """
         from ...search.snapshots import _alias_for
 
@@ -222,7 +225,7 @@ class Command(BaseCommand):
             rest = index[len(alias) + 1:]
             return rest.rsplit('-', 1)[0] if '-' in rest else ''
 
-        away, chosen, beside = [], [], set()
+        away, chosen, held = [], [], set()
         for index in indexes:
             alias = _alias_for(index, prefix)
             if not alias:
@@ -232,14 +235,22 @@ class Command(BaseCommand):
             if index in served:
                 continue
             others = [other for other in served if token(other, alias) == token(index, alias)]
+            everything = [other for other in served if not token(other, alias)]
             if others:
                 chosen.extend(others)
+            elif everything:
+                held.update(everything)
             else:
                 away.append(index)
-            beside.update(other for other in served if not token(other, alias))
+        notes = []
+        if chosen:
+            notes.append('another version of it is under the aliases, left as it is: {}'.format(
+                ', '.join(chosen)))
+        if held:
+            notes.append('left off the aliases beside an index of everything, which holds this '
+                         'country too, so it would answer twice: {}'.format(', '.join(sorted(held))))
         if not away:
-            self.stdout.write('{}: already loaded{}'.format(name, '; another version of it is under '
-                              'the aliases, left as it is: {}'.format(', '.join(chosen)) if chosen else ''))
+            self.stdout.write('{}: already loaded{}'.format(name, ''.join('; ' + note for note in notes)))
             return
         try:
             wait_for_restore(away, client=client, on_progress=self._progress())
@@ -251,12 +262,8 @@ class Command(BaseCommand):
         self.stdout.write('{}: already restored; put back under the aliases:'.format(name))
         for index in away:
             self.stdout.write('  {}'.format(index))
-        if chosen:
-            self.stdout.write('  left as they are, another version under the aliases: {}'.format(
-                ', '.join(chosen)))
-        if beside:
-            self.stdout.write('  beside an index of everything, which answers for the countries its '
-                              'database held: {}'.format(', '.join(sorted(beside))))
+        for note in notes:
+            self.stdout.write('  {}'.format(note))
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

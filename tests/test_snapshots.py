@@ -1136,11 +1136,16 @@ class TestASiteOfItsOwnPrefix:
             self._load(monkeypatch, client)
         assert client.indices.alias_actions == []
 
-    def test_an_index_of_everything_beside_it_is_said(self, monkeypatch):
+    def test_not_put_back_beside_an_index_of_everything(self, monkeypatch):
+        # it holds Germany's seeded row at least, and maybe all of Germany:
+        # put back, Germany's places would answer twice
         client = FakeClient(aliases={'locations-de-places': ['locations-de-places-20261224000000']},
                             existing=self.LOADED)
         out = self._load(monkeypatch, client)
-        assert 'beside an index of everything' in out
+        assert 'left off the aliases beside an index of everything' in out
+        assert client.indices.alias_actions == [
+            {'add': {'index': self.LOADED[0], 'alias': 'locations-de-place-subareas'}},
+            {'add': {'index': self.LOADED[2], 'alias': 'locations-de-streets'}}]
 
     def test_a_clash_is_found_among_the_new_names(self, monkeypatch):
         from django.core.management.base import CommandError

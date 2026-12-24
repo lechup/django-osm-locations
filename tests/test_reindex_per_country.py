@@ -239,6 +239,13 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
     def test_some_rows_fewer_is_a_rebuild(self):
         assert self.reindexer(index='places').evictions(25) == []
 
+    def test_a_small_type_more_than_halved_is_a_rebuild(self, poland):
+        # three subareas become one, as #88 made kommuner towns: a rebuild, not a pack
+        aliases = {'locations-country-subareas': ['locations-country-subareas-pl-20261201000000']}
+        counts = {'locations-country-subareas-pl-20261201000000': 3}
+        assert self.reindexer(poland, index='country-subareas', aliases=aliases,
+                              counts=counts).evictions(1) == []
+
     def failing(self, poland, health):
         class Cat:
             def indices(self, index, format, h):
@@ -349,6 +356,8 @@ class TestTheLastCheckIsOfWhatWasBuilt:
 
             def evictions(self, documents):
                 checks.append(documents)
+                if self.problem == 'timeout' and len(checks) > self.after:
+                    raise RuntimeError('ConnectionTimeout')
                 # nothing before the build; a pack loaded after so many checks
                 return [self.problem] if self.problem and len(checks) > self.after else []
 
@@ -387,6 +396,16 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         assert run.promoted == ['streets']
         assert 'Promoted before that: locations-streets-20261224000000.' in str(stopped.value)
         assert 'under no alias: locations-places-20261224000000' in str(stopped.value)
+
+    def test_a_check_that_fails_says_what_was_built(self, run):
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError) as stopped:
+            run('timeout', after=4)
+        message = str(stopped.value)
+        assert message.startswith('Could not check what promoting it would replace (RuntimeError')
+        assert 'Promoted before that: locations-streets-20261224000000.' in message
+        assert 'under no alias: locations-places-20261224000000' in message
 
     def test_all_promoted_where_none_would(self, run):
         assert run() == ['streets', 'places']
