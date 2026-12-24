@@ -215,7 +215,15 @@ class TestWhatIsLeft:
         assert response['Location'] == 'http://wieliczka.example.com/'
 
     def test_a_number_is(self):
-        self.place('Bielsko-Biała', 'bielsko-biala')
-        response, _ = self.answer('bielsko-biala-2.example.com')
+        self.place('Kraków', 'krakow')
+        response, _ = self.answer('krakow-2.example.com')
         assert response.status_code == 301
-        assert response['Location'] == 'http://bielsko-biala.example.com/'
+        assert response['Location'] == 'http://krakow.example.com/'
+
+    def test_not_after_more_words_than_one(self):
+        # nowa-wies-2 is no one Nowa Wieś of hundreds, and a 301 is kept for good
+        from django.http import Http404
+
+        self.place('Bielsko-Biała', 'bielsko-biala')
+        with pytest.raises(Http404):
+            self.answer('bielsko-biala-2.example.com')

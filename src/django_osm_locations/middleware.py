@@ -1,5 +1,3 @@
-import re
-
 from django.conf import settings
 from django.http import Http404, HttpResponsePermanentRedirect
 from django.utils.encoding import iri_to_uri
@@ -87,14 +85,12 @@ class PlaceSubdomainMiddleware:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
                         request.get_full_path()))
-            # krakow-2 and bielsko-biala-2 are suffixed; wieliczka-25986049, an
-            # old slug by OSM id, goes to the bare slug as it always did, but
-            # milton-keynes is not Milton, nor nowa-wies-25986049 the biggest
-            # Nowa Wieś of hundreds
-            parts = request.subdomain.rsplit('-', 1)
-            counter = len(parts) == 2 and re.fullmatch(r'\d{1,3}', parts[1])
-            one_word = len(parts) == 2 and '-' not in parts[0] and parts[1].isdigit()
-            if len(parts) == 2 and parts[0] and (counter or one_word):
+            # krakow-2, or wieliczka-25986049, an old slug by OSM id, goes to
+            # the bare slug as it always did; milton-keynes is not Milton.
+            # After more words than one, as before, nothing: nowa-wies-2 is no
+            # one Nowa Wieś of hundreds
+            parts = request.subdomain.split('-')
+            if len(parts) == 2 and parts[0] and parts[1].isdigit():
                 # any row of the bare slug, merged too: it answers there
                 place = Place.objects.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
