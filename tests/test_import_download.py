@@ -69,10 +69,11 @@ def test_a_whole_matching_download_is_kept(served, tmp_path):
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
     Command()._download(URL, str(path))
     assert path.read_bytes() == EXTRACT
-    assert not (tmp_path / 'isle-of-man-latest.osm.pbf.part').exists()
+    assert list(tmp_path.glob('*.part')) == []
 
 
 def test_a_corrupt_download_is_not(served, tmp_path):
+    # downloaded twice, as the .md5 may be out of step with the extract
     served['extract'] = [Answer(EXTRACT[:-1] + b'y')]
     served['md5'] = [checksum(EXTRACT)]
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
@@ -107,9 +108,14 @@ def test_a_part_left_by_a_killed_run_is_not_counted(served, tmp_path, monkeypatc
 
     from django_osm_locations.management.commands import locations_import
 
+    import os
+    import time
+
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    stale = tmp_path / 'isle-of-man-latest.osm.pbf.part'
+    stale = tmp_path / 'isle-of-man-latest.osm.pbf.k3x9.part'
     stale.write_bytes(b'x' * 3000)
+    old = time.time() - locations_import.STALE_PART - 1
+    os.utime(stale, (old, old))
     usage = namedtuple('usage', 'total used free')
     # room for the extract only once the stale part is gone
     monkeypatch.setattr(locations_import.shutil, 'disk_usage',
@@ -157,7 +163,28 @@ def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
     with pytest.raises(CommandError, match='Delete .*isle-of-man-latest.osm.pbf first'):
         Command()._download(URL, str(path))
     assert path.read_bytes() == b'the old copy'
-    assert not (tmp_path / 'isle-of-man-latest.osm.pbf.part').exists()
+    assert list(tmp_path.glob('*.part')) == []
+
+
+def test_another_runs_live_part_is_left_alone(served, tmp_path):
+    live = tmp_path / 'isle-of-man-latest.osm.pbf.a1b2.part'
+    live.write_bytes(b'half of it')
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+    assert live.read_bytes() == b'half of it'
+
+
+def test_a_checksum_written_before_its_extract(served, tmp_path):
+    # the new .md5 twice, the old extract, then the new one
+    newer = EXTRACT + b'z'
+    served['extract'] = [Answer(EXTRACT), Answer(newer)]
+    served['md5'] = [checksum(newer)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == newer
 
 
 def test_a_checksum_gone_after_a_mismatch_is_no_reason_to_trust(served, tmp_path):

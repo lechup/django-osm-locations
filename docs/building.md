@@ -42,12 +42,12 @@ Extracts are downloaded into `LOCATIONS_DATA_DIR` and the importer's node index
 is written under `LOCATIONS_CACHE_DIR`; both default to the project's
 `BASE_DIR`, which installed from PyPI is the wrong place for gigabytes.
 An extract is downloaded from Geofabrik over https (`--repo` names another
-server) into `<extract>.part`, checked against the `.md5` published beside it,
+server) into a `.part` of its own, checked against the `.md5` published beside it,
 and only then moved into place: an extract that is there is read as it is, so
 a cut or corrupt download is not kept, and the old copy stays until the new
-one is whole: `--update` needs room for both. One replaced on the server while
-it downloaded is downloaded again once; a server with no `.md5` (404, 403,
-410) is said and trusted. A
+one is whole: `--update` needs room for both. One that does not match is
+downloaded again once, as the server may have replaced it, or its `.md5`,
+meanwhile; a server with no `.md5` (404, 403, 410) is said and trusted. A
 large country needs memory too: see [Memory during large imports](#memory-during-large-imports).
 
 ## The coastline, once

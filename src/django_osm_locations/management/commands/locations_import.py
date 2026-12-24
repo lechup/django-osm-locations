@@ -3,6 +3,8 @@ import hashlib
 import os
 import re
 import shutil
+import tempfile
+import time
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -17,6 +19,10 @@ DOWNLOAD_TIMEOUT = 60
 
 #: Bytes written, and hashed, at a time.
 DOWNLOAD_CHUNK = 1024 * 1024
+
+#: Seconds a ``.part`` is left untouched before it is taken for a dead run's:
+#: a live download that stalled this long would have timed out.
+STALE_PART = 10 * DOWNLOAD_TIMEOUT
 
 #: Answers for a checksum file that mean there is none: S3 and CloudFront
 #: answer a missing object with 403.
@@ -209,7 +215,7 @@ class Command(BaseCommand):
         Download an extract to ``osm_file`` and check it against the ``.md5``
         published beside it, as Geofabrik publishes one beside every extract.
 
-        It is written to ``<osm_file>.part`` and moved into place only whole
+        It is written to ``<osm_file>.<random>.part`` and moved into place only whole
         and matching: an extract that is there is read as complete, so a cut
         download, an error page or a corrupt copy left there would be imported
         as the country. Without a ``.md5`` (another --repo) it says so and keeps
@@ -219,14 +225,11 @@ class Command(BaseCommand):
 
         # a link's target is replaced, on its own disk, not the link
         osm_file = os.path.realpath(osm_file)
-        part = osm_file + '.part'
         expected = self._published_md5(osm_url)
         for attempt in (1, 2):
-            if os.path.exists(part):
-                # left by a run killed mid-download, which runs no cleanup
-                os.remove(part)
+            self._remove_stale_parts(osm_file)
             digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
-            matched = False
+            matched, part = False, None
             try:
                 # a .pbf is compressed already: asked as it is, so its length is the file's
                 with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
@@ -239,9 +242,12 @@ class Command(BaseCommand):
                     print("Starting downloading %s (%s) to %s. It may take a while!" % (
                         osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
                         osm_file))
-                    self._room_for(part, osm_file, int(size) if size else None)
+                    self._room_for(osm_file, int(size) if size else None)
+                    # a name of its own: another run may be downloading it too
+                    fd, part = tempfile.mkstemp(prefix=os.path.basename(osm_file) + '.', suffix='.part',
+                                                dir=os.path.dirname(osm_file))
                     written = 0
-                    with open(part, 'wb') as f:
+                    with os.fdopen(fd, 'wb') as f:
                         for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
                             if chunk:
                                 f.write(chunk)
@@ -263,7 +269,7 @@ class Command(BaseCommand):
                     os.replace(part, osm_file)
             except BaseException as error:
                 # nothing left of a download that did not go into place
-                if os.path.exists(part):
+                if part and os.path.exists(part):
                     os.remove(part)
                 if isinstance(error, requests.RequestException):
                     raise CommandError('Could not download %s: %s' % (osm_url, error))
@@ -276,22 +282,37 @@ class Command(BaseCommand):
                 print("Download successful%s!" % (', its md5 matches' if expected else ''))
                 return True
             os.remove(part)
-            # replaced while it downloaded: downloaded again, once. A .md5
+            # replaced while it downloaded, or its .md5 written before or
+            # after it: downloaded again, once, against the .md5 now. A .md5
             # gone meanwhile is no reason to trust the next one
-            if attempt == 1 and newer is not None and newer != expected:
-                print("%s was replaced while it downloaded; downloading it again." % osm_url)
+            if attempt == 1 and newer is not None:
+                print("%s does not match its .md5; downloading it again." % osm_url)
                 expected = newer
                 continue
             raise CommandError('%s does not match its .md5 (%s expected, %s downloaded): '
                                'not kept. Run the import again.' % (
                                    osm_url, expected, digest.hexdigest()))
 
+    @staticmethod
+    def _remove_stale_parts(osm_file):
+        """Delete the ``.part`` files of runs killed mid-download, which run no cleanup."""
+        directory, name = os.path.split(osm_file)
+        now = time.time()
+        for entry in os.listdir(directory):
+            if entry.startswith(name + '.') and entry.endswith('.part'):
+                path = os.path.join(directory, entry)
+                try:
+                    if now - os.path.getmtime(path) > STALE_PART:
+                        os.remove(path)
+                except OSError:
+                    pass   # finished, or removed, by its own run meanwhile
+
     @classmethod
-    def _room_for(cls, part, osm_file, size):
+    def _room_for(cls, osm_file, size):
         """Stop before a download the disk has no room for, beside the copy it replaces."""
         if size is None:
             return
-        free = shutil.disk_usage(os.path.dirname(os.path.abspath(part))).free
+        free = shutil.disk_usage(os.path.dirname(osm_file)).free
         if free < size:
             raise CommandError('%s needs %.0f MB, and %.0f MB are free: %s' % (
                 os.path.basename(osm_file), size / 1048576, free / 1048576, cls._delete_first(osm_file)))
