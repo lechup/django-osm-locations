@@ -72,9 +72,14 @@ class PlaceSubdomainMiddleware:
         try:
             request.place = places.filter(slug=request.subdomain).order_by('pk').first()
             if request.place is None:
-                merged = Place.objects.merged().filter(slug=request.subdomain).order_by('pk').first()
-                target = merged and merged.merged_into_id and \
-                    places.filter(pk=merged.merged_into_id).first()
+                # of the merged rows of the slug, one whose survivor is still
+                # served first; else the first, which answers itself
+                rows = list(Place.objects.merged().filter(slug=request.subdomain).order_by('pk'))
+                survivors = {place.pk: place for place in places.filter(
+                    pk__in=[row.merged_into_id for row in rows if row.merged_into_id])}
+                merged = next((row for row in rows if row.merged_into_id in survivors),
+                              rows[0] if rows else None)
+                target = merged and survivors.get(merged.merged_into_id)
                 if target and target.slug != request.subdomain:
                     # to its slug where that answers with it; where a namesake
                     # first by id would answer instead, it answers here

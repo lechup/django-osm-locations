@@ -250,16 +250,15 @@ class TestShown:
         cache.clear()
 
         class Search:
-            def msearch(self, body):
-                return {'responses': [{'hits': {'hits': [{'_source': {
-                    'slug': 'thessaloniki', 'names': {LATIN: 'Thessaloniki'}, 'ancestry_slugs': ['ellada'],
-                    'ancestry': [{'level': 'country', 'slug': 'ellada'}]}}]}}]}
+            def search(self, index, body, ignore_unavailable):
+                return {'hits': {'hits': [{'_source': {
+                    'slug': 'thessaloniki', 'names': {LATIN: 'Thessaloniki'}}}]}}
 
         try:
-            found = fetch_ancestor_names(Search(), {('places', ('ellada',), 'thessaloniki', ('ellada',))}, 'de', 'p')
+            found = fetch_ancestor_names(Search(), {('places', 'thessaloniki')}, 'de', 'p')
         finally:
             cache.clear()
-        assert found == {('places', ('ellada',), 'thessaloniki', ('ellada',)): 'Thessaloniki'}
+        assert found == {('places', 'thessaloniki'): 'Thessaloniki'}
 
     def test_an_ancestor_in_latin_letters_keeps_its_name(self):
         from django.core.cache import cache
@@ -267,14 +266,13 @@ class TestShown:
         cache.clear()
 
         class Search:
-            def msearch(self, body):
-                return {'responses': [{'hits': {'hits': [{'_source': {
+            def search(self, index, body, ignore_unavailable):
+                return {'hits': {'hits': [{'_source': {
                     'slug': 'hofudborgarsvaedid', 'name': 'Höfuðborgarsvæðið',
-                    'names': {'ja-Latn': 'Hofudoborugasuveidi'}, 'ancestry_slugs': ['island'],
-                    'ancestry': [{'level': 'country', 'slug': 'island'}]}}]}}]}
+                    'names': {'ja-Latn': 'Hofudoborugasuveidi'}}}]}}
 
         try:
-            found = fetch_ancestor_names(Search(), {('country-subareas', ('island',), 'hofudborgarsvaedid', ('island',))}, 'en', 'p')
+            found = fetch_ancestor_names(Search(), {('country-subareas', 'hofudborgarsvaedid')}, 'en', 'p')
         finally:
             cache.clear()
         assert found == {}

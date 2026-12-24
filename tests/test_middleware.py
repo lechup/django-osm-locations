@@ -177,6 +177,16 @@ class TestWhatIsLeft:
         assert response.status_code == 200
         assert place.pk == old.pk
 
+    def test_of_two_merged_the_one_with_a_survivor(self):
+        lipno = self.place('Lipno', 'lipno')
+        division = self.place('Lipno Stare', 'lipno-stare')
+        division.mark_as_merged()
+        duplicate = self.place('Lipno Stare', 'lipno-stare')
+        duplicate.mark_as_merged(lipno)
+        response, _ = self.answer('lipno-stare.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://lipno.example.com/'
+
     def test_a_second_word_is_not_a_suffix(self):
         from django.http import Http404
 

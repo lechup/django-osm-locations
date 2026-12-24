@@ -67,57 +67,20 @@ def localized_name(source, language):
     return translated_name(source.get('names'), language, source.get('name')) or source.get('name')
 
 
-def ancestor_entries(hit):
-    """
-    ``(entry, key)`` of each ancestor of a hit: the key it is looked up by,
-    ``(index, countries, slug, above)`` -- ``countries`` the hit's, ``above``
-    the slugs before the entry in the hit's ancestry.
-
-    A slug is a name, and one name is in many places. Looked up by its slug
-    alone under the alias of every country loaded, one country's namesake
-    answered for another's; within one country -- the United States is 53
-    packs of one -- Moscow, Idaho for Moscow, Pennsylvania. So an ancestor is
-    looked up among its namesakes in the hit's countries, and of those the one
-    whose own ancestry shares most of what is above it in the hit's is taken:
-    Moscow under Idaho and Latah County. Most, not all: a place's ancestry
-    leaves out the districts smaller than it that a street's holds, so Praha
-    is not under Praha 1 itself. A country is its own: its slug is enough.
-    """
-    countries = hit_countries(hit)
-    found, above = [], []
-    for entry in hit.get('ancestry') or []:
-        index = LEVEL_TO_INDEX.get(entry.get('level'))
-        if index and entry.get('slug'):
-            if index == 'countries':
-                key = (index, (), entry['slug'], ())
-            else:
-                key = (index, countries, entry['slug'], tuple(above))
-            found.append((entry, key))
-        if entry.get('slug'):
-            above.append(entry['slug'])
-    return found
-
-
-def hit_countries(hit):
-    """
-    The slugs of the countries a hit or a document is in, from its ancestry:
-    its own, for a country; more than one for what crosses a border.
-    """
-    if hit.get('type') == 'countries':
-        return (hit.get('slug'),)
-    return tuple(sorted({entry.get('slug') for entry in hit.get('ancestry') or []
-                         if entry.get('level') == 'country' and entry.get('slug')}))
-
-
 def ancestor_keys(hits):
     """
-    ``(type, countries, slug, above)`` for every ancestor mentioned on this
-    page, deduplicated: see ancestor_entries.
+    (type, slug) for every ancestor mentioned on this page, deduplicated.
 
     Ancestors repeat across hits -- twenty streets in one town share its
     place, subarea and country -- so the set is far smaller than the hits.
     """
-    return {key for hit in hits for _, key in ancestor_entries(hit)}
+    keys = set()
+    for hit in hits:
+        for entry in hit.get('ancestry') or []:
+            index = LEVEL_TO_INDEX.get(entry.get('level'))
+            if index and entry.get('slug'):
+                keys.add((index, entry['slug']))
+    return keys
 
 
 #: `level` as stored on an ancestry entry -> the index holding that location.
@@ -132,112 +95,71 @@ LEVEL_TO_INDEX = {
 
 def fetch_ancestor_names(client, keys, language, prefix=None):
     """
-    ``{key: translated name}`` for the ancestors on one page, ``keys`` as
-    ancestor_keys gives them.
+    ``{(index, slug): translated name}`` for the ancestors on one page.
 
-    One request for the page: a search of each slug's namesakes in the hits'
-    countries -- a slug in a country, a body of its own, so that no slug's
-    namesakes crowd out another's -- ranked by how much of the hits'
-    ancestries each shares. Of them each key takes the one sharing most.
+    One terms query per index rather than one per ancestor: a page of twenty
+    street hits usually touches three or four indexes and a couple of dozen
+    slugs.
 
-    And remembered: the namesakes of a slug, not which was taken, so that
-    every district of Praha asking for Praha reads it once. Only the names
-    are asked for, but a document is read whole to give them, and an
-    ancestor's holds its border: Poland's is megabytes, and it is an ancestor
-    of every hit in the country. Asked each time, ``lang=pl`` took the median
-    suggestion from 10 ms to 190 ms. A newer pack's names are seen once the
-    entry expires, ``LOCATIONS_ANCESTOR_NAMES_CACHE_TIMEOUT``; namesakes read
-    only in part -- more of them than NAMESAKES_READ -- sooner.
+    And remembered, found or not. Only the names are asked for, but a
+    document is read whole to give them, and an ancestor's holds its border:
+    Poland's is megabytes, and it is an ancestor of every hit in the country.
+    Asked each time, ``lang=pl`` took the median suggestion from 10 ms to
+    190 ms. The same few ancestors come back page after page, so after the
+    first they cost nothing; a newer pack's names are seen once the entry
+    expires, ``LOCATIONS_ANCESTOR_NAMES_CACHE_TIMEOUT``.
     """
     if not keys or not language:
         return {}
 
     timeout = ancestor_names_cache_timeout()
-    groups = {}
-    for key in keys:
-        groups.setdefault(key[:3], []).append(key)
-    cache_keys = {group: _cache_key(prefix, language, *group) for group in groups} if timeout else {}
+    found, by_index = {}, {}
+    cache_keys = {key: _cache_key(prefix, language, *key) for key in keys} if timeout else {}
     cached = cache.get_many(list(cache_keys.values())) if cache_keys else {}
-    namesakes = {group: cached[cache_keys[group]] for group in groups if cache_keys.get(group) in cached}
-    asked = [group for group in groups if group not in namesakes]
-
-    lines = []
-    for index, countries, slug in asked:
-        above = sorted({one for key in groups[(index, countries, slug)] for one in key[3]} - set(countries))
-        query = {'bool': {'filter': [{'term': {'slug': slug}}]}}
-        if countries:
-            query['bool']['filter'].append({'terms': {'ancestry_slugs': list(countries)}})
-        if above:
-            # ranked by how much of the hits' ancestries each shares
-            query['bool']['should'] = [{'term': {'ancestry_slugs': one}} for one in above[:MOST_ABOVE]]
-        lines.extend([
-            {'index': INDEXES[index].alias(prefix), 'ignore_unavailable': True},
-            {'size': NAMESAKES_READ, 'query': query,
-             '_source': ['slug', 'name', 'names', 'ancestry_slugs', 'ancestry.level', 'ancestry.slug']},
-        ])
-    try:
-        responses = (client.msearch(body=lines).get('responses') or []) if lines else []
-    except Exception:
-        # a missing index must not take the whole response down; the caller
-        # falls back to the untranslated names -- and asks again next time
-        responses = []
-
-    complete, partial = {}, {}
-    for group, answer in zip(asked, responses):
-        if 'error' in answer:
-            continue
-        hits = (answer.get('hits') or {}).get('hits') or []
-        total = (answer.get('hits') or {}).get('total') or {}
-        total = total.get('value', len(hits)) if isinstance(total, dict) else total
-        found = []
-        for hit in hits:
-            source = hit.get('_source') or {}
-            found.append([list(hit_countries(source)), sorted(source.get('ancestry_slugs') or []),
-                          translated_name(source.get('names'), language, source.get('name')) or ''])
-        namesakes[group] = found
-        if group in cache_keys:
-            (complete if total <= len(hits) else partial)[cache_keys[group]] = found
-    if complete:
-        cache.set_many(complete, timeout)
-    if partial:
-        cache.set_many(partial, min(timeout, PARTIAL_TIMEOUT))
-
-    result = {}
     for key in keys:
-        name = _chosen(namesakes.get(key[:3]) or [], key)
-        if name:
-            result[key] = name
-    return result
+        if cache_keys.get(key) in cached:
+            if cached[cache_keys[key]]:
+                found[key] = cached[cache_keys[key]]
+            continue
+        by_index.setdefault(key[0], []).append(key[1])
+
+    fresh = {}
+    for index, slugs in by_index.items():
+        try:
+            response = client.search(
+                index=INDEXES[index].alias(prefix),
+                ignore_unavailable=True,
+                body={
+                    'size': len(slugs),
+                    'query': {'terms': {'slug': slugs}},
+                    '_source': ['slug', 'name', 'names'],
+                },
+            )
+        except Exception:
+            # a missing index must not take the whole response down; the
+            # caller falls back to the untranslated name -- and asks again
+            # next time, so nothing of this index is remembered
+            continue
+        # an ancestor with no translation is remembered as that
+        fresh.update({(index, slug): '' for slug in slugs})
+        for hit in response.get('hits', {}).get('hits', []):
+            source = hit.get('_source', {})
+            translated = translated_name(source.get('names'), language, source.get('name'))
+            if translated:
+                fresh[(index, source.get('slug'))] = translated
+    if timeout and fresh:
+        cache.set_many({cache_keys[key]: name for key, name in fresh.items() if key in cache_keys},
+                       timeout)
+    found.update({key: name for key, name in fresh.items() if name})
+    return found
 
 
-def _chosen(namesakes, key):
-    """The translation of the namesake ``key`` means: in its countries, sharing most of what is above it."""
-    _, countries, _, above = key
-    mine = [(len(set(within).intersection(above)), translated)
-            for in_countries, within, translated in namesakes
-            if not countries or set(in_countries).intersection(countries)]
-    if not mine:
-        return ''
-    best = max(shared for shared, _ in mine)
-    # of namesakes sharing as much, any that is translated
-    return next((translated for shared, translated in mine if shared == best and translated), '')
-
-
-#: Namesakes of one slug in one country read at most: the United States has
-#: some thirty Washington Counties and as many Springfields.
-NAMESAKES_READ = 50
-#: The slugs above the ancestors asked that rank a slug's namesakes, at most.
-MOST_ABOVE = 64
-#: Seconds namesakes read only in part are remembered, at most.
-PARTIAL_TIMEOUT = 300
-
-
-def _cache_key(prefix, language, index, countries, slug):
-    """A cache key for one slug's namesakes: no spaces, and short enough for memcached."""
+def _cache_key(prefix, language, index, slug):
+    """A cache key for one ancestor's name: no spaces, and short enough for memcached."""
     import hashlib
 
-    raw = '{}|{}|{}|{}|{}'.format(prefix or '', language, index, '/'.join(countries), slug)
-    return 'locations-ancestor-names:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
+    raw = '{}|{}|{}|{}'.format(prefix or '', language, index, slug)
+    return 'locations-ancestor-name:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
 
 
 def apply_language(hits, language, ancestor_names):
@@ -255,8 +177,9 @@ def apply_language(hits, language, ancestor_names):
             # its own name in Latin letters is still its street and number
             hit['name'] = (hit.get('names') or {}).get(LATIN) or hit.get('name')
         entries = hit.get('ancestry') or []
-        for entry, key in ancestor_entries(hit):
-            translated = ancestor_names.get(key)
+        for entry in entries:
+            index = LEVEL_TO_INDEX.get(entry.get('level'))
+            translated = ancestor_names.get((index, entry.get('slug')))
             if translated:
                 entry['name'] = translated
         if entries:
