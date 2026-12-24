@@ -324,8 +324,9 @@ flowchart TD
     J -->|"exit 0: publish"| R["Release by hand"]
     J -->|"exit 1: hold"| H["Read the reasons, then fix or decide"]
     R --> Q["pack_quality.py upload"]
-    Q --> I["pack_index.py, publish"]
-    I --> D["Delete the replaced release and its tag"]
+    Q --> V["Download the release, sha256sum -c"]
+    V --> D["Delete the replaced release and its tag"]
+    D --> I["pack_index.py --publish"]
 ```
 
 `locations_check_pack` asks the loaded pack every endpoint of the API and a
