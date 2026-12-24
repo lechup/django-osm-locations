@@ -9,24 +9,25 @@ gave and the ``.md5`` published beside it (Geofabrik publishes one beside
 every extract), synced to disk, and only then moved into place.
 
 Two runs may download one extract at once (two importers reading Italy's):
-each writes a ``.part`` of its own, locked while it is written where the
-platform locks files, and a run deletes only the ``.part`` files no run
-holds -- those of runs killed mid-download, which run no cleanup.
+each writes a ``.part`` of its own, named by its host and process --
+``<extract>.<host>-<pid>.<random>.part`` -- and a run deletes only the
+``.part`` files of processes of its own host that are gone, those of runs
+killed mid-download, which run no cleanup. One it cannot tell about (another
+host's, or on Windows, where a process is not asked) it names instead.
 """
 import errno
 import hashlib
 import os
 import re
+import secrets
 import shutil
+import socket
 import stat
-import tempfile
 
 from django.core.management.base import CommandError
 
-try:
-    import fcntl   # POSIX: a .part being written is locked
-except ImportError:   # Windows: a file open in another process cannot be deleted anyway
-    fcntl = None
+#: Windows renames no open file, and its os.kill ends a process rather than ask about it.
+WINDOWS = os.name == 'nt'
 
 #: Seconds to connect, and then to wait for each piece of an extract.
 DOWNLOAD_TIMEOUT = 60
@@ -41,9 +42,8 @@ NO_CHECKSUM = (403, 404, 410)
 #: ``<md5>  <file>`` as md5sum writes it, or ``MD5 (<file>) = <md5>`` as BSD md5 does.
 MD5_LINE = re.compile(r'^\s*(?:([0-9a-fA-F]{32})\b|MD5 \(.*\) = ([0-9a-fA-F]{32})\s*$)')
 
-#: The suffix of a download in progress. One being created, not locked yet,
-#: is ``.new``, which no run's cleanup touches.
-PART, NEW = '.part', '.new'
+#: The suffix of a download in progress.
+PART = '.part'
 
 
 def download_extract(osm_url, osm_file, say=print):
@@ -118,42 +118,41 @@ def download_extract(osm_url, osm_file, say=print):
                            'not kept. Run the import again.' % (osm_url, expected, digest.hexdigest()))
 
 
+def host_token():
+    """This host's name as a part of a file name: letters, digits and _ only."""
+    return re.sub(r'[^A-Za-z0-9]', '_', socket.gethostname()) or 'host'
+
+
+#: A download in progress of any file: ``<file>.<host>-<pid>.<random>.part``.
+PART_NAME = re.compile(r'^(?P<extract>.+)\.(?P<host>[A-Za-z0-9_]+)-(?P<pid>\d+)\.[0-9a-f]{8}'
+                       + re.escape(PART) + '$')
+
+
 class Part:
-    """
-    A download in progress: ``<extract>.<random>.part``, open, and locked
-    from before it bears that name until it is moved into place or deleted.
-    """
+    """A download in progress: ``<extract>.<host>-<pid>.<random>.part``, open."""
 
     def __init__(self, osm_file, say=print):
         directory, name = os.path.split(osm_file)
-        locking = fcntl is not None
-        # created as .new where it is locked, so that no cleanup sees it unlocked
-        fd, path = tempfile.mkstemp(prefix=name + '.', suffix=NEW if locking else PART, dir=directory)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+        while True:
+            path = os.path.join(directory, '%s.%s-%d.%s%s' % (
+                name, host_token(), os.getpid(), secrets.token_hex(4), PART))
+            try:
+                # 0666 under the umask, as the kernel gives it: what opening
+                # the extract with 'wb' gave a new one
+                fd = os.open(path, flags, 0o666)
+                break
+            except FileExistsError:
+                continue
         self.file, self.path = os.fdopen(fd, 'wb'), path
-        try:
-            if locking:
-                try:
-                    fcntl.flock(self.file.fileno(), fcntl.LOCK_EX)
-                except OSError as error:
-                    # NFS without its lock manager, some FUSE mounts: a lock
-                    # is a courtesy to other runs, not a condition of this one.
-                    # No run can lock it either, so none deletes it
-                    say("Could not lock %s (%s): if this run is killed, it is left for you "
-                        "to delete." % (path, error.strerror))
-                part = path[:-len(NEW)] + PART
-                os.rename(path, part)
-                self.path = part
-        except BaseException:
-            self.discard()
-            raise
 
     def move_to(self, osm_file):
-        # the extract's mode only now: a read-only one given to the .part at
-        # its creation would keep a cleanup from opening it to lock it
-        keep_owner_and_mode(self.file, osm_file)
-        if fcntl is None:
-            # Windows renames no open file; closed, it is anyone's for a moment
+        old = os.stat(osm_file) if os.path.exists(osm_file) else None
+        if WINDOWS:
+            # Windows renames no open file, and replaces no read-only one
             self._close()
+            if old is not None and not old.st_mode & stat.S_IWRITE:
+                os.chmod(osm_file, stat.S_IWRITE | stat.S_IREAD)
         try:
             os.replace(self.path, osm_file)
         except FileNotFoundError:
@@ -161,16 +160,12 @@ class Part:
                                'run the import again.' % self.path)
         self.path = None
         self._close()
+        if old is not None:
+            keep_owner_and_mode(osm_file, old)
 
     def discard(self):
         """Close it and delete it, whatever closing it says (a full disk does)."""
-        if self.path and fcntl is not None:
-            # deleted before it is closed and its lock let go
-            self._remove()
         self._close()
-        self._remove()
-
-    def _remove(self):
         if self.path:
             try:
                 os.remove(self.path)
@@ -185,68 +180,57 @@ class Part:
             pass
 
 
-#: A download in progress of any extract: ``<extract>.<random>.part``, the
-#: random part as mkstemp makes it.
-PART_NAME = re.compile(r'^(?P<extract>.+\.osm\.pbf)\.[A-Za-z0-9_]+' + re.escape(PART) + '$')
-
-#: What flock answers where the filesystem cannot lock at all.
-NO_LOCKS = (errno.ENOLCK, errno.EOPNOTSUPP, errno.EINVAL)
-
-
 def remove_stale_parts(osm_file, say=print):
     """
-    Delete the ``.part`` files of runs killed mid-download, of any extract in
+    Delete the ``.part`` files of runs killed mid-download, of any file in
     the directory ``osm_file`` is downloaded to, as they take the room it is
-    measured by: those no run holds locked. On Windows, one open in a live
-    run cannot be deleted. Where the filesystem cannot lock, a live run's
-    cannot be told from a dead one's: they are named for whoever knows.
+    measured by: those of this host whose process is gone. Another host's,
+    or any on Windows, are named for whoever knows.
     """
     directory = os.path.dirname(osm_file)
+    here = host_token()
     for entry in os.listdir(directory):
         found = PART_NAME.match(entry)
         if not found:
             continue
-        name = found.group('extract')
-        path = os.path.join(directory, entry)
+        path, pid = os.path.join(directory, entry), int(found.group('pid'))
+        if found.group('host') != here or WINDOWS:
+            say("%s may be a live download, of another host or another run: delete it if "
+                "nothing is downloading %s." % (path, found.group('extract')))
+            continue
+        if pid == os.getpid() or process_alive(pid):
+            continue
         try:
-            if fcntl:
-                # opened for writing: NFS locks a file exclusively only so
-                with open(path, 'r+b') as held:
-                    fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    os.remove(path)
-            else:
-                os.remove(path)
-        except OSError as error:
-            if fcntl and error.errno in NO_LOCKS:
-                say("%s may be a live download or one killed: this filesystem cannot lock "
-                    "it to tell. Delete it if no run is downloading %s." % (path, name))
-            # else locked by a live run, gone meanwhile, or not ours to delete
+            os.remove(path)
+        except OSError:
+            pass   # gone meanwhile, or not ours to delete
 
 
-def keep_owner_and_mode(f, osm_file):
-    """
-    The group and mode the extract had, or a new file's mode under the umask:
-    mkstemp makes a .part 0600, where opening the extract with 'wb' kept all
-    of it. Where the filesystem or the user may not set them, as they come.
-    """
-    if not hasattr(os, 'fchmod'):
-        return
+def process_alive(pid):
+    """Whether a process of this host has that pid (POSIX: signal 0 asks, sends nothing)."""
     try:
-        if os.path.exists(osm_file):
-            old = os.stat(osm_file)
-            mode = stat.S_IMODE(old.st_mode)
-            if hasattr(os, 'fchown'):   # Windows has fchmod since 3.13, and no fchown
-                try:
-                    os.fchown(f.fileno(), -1, old.st_gid)
-                except OSError:
-                    pass   # not a group of this user's
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
-        os.fchmod(f.fileno(), mode)
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True   # another user's
+    return True
+
+
+def keep_owner_and_mode(osm_file, old):
+    """
+    The group and mode the extract it replaced had, which opening it with
+    'wb' kept. Where the filesystem or the user may not set them, as they come.
+    """
+    try:
+        os.chmod(osm_file, stat.S_IMODE(old.st_mode))
     except OSError:
         pass   # FAT, some SMB and FUSE mounts refuse it
+    if hasattr(os, 'chown'):
+        try:
+            os.chown(osm_file, -1, old.st_gid)
+        except OSError:
+            pass   # not a group of this user's
 
 
 def room_for(osm_file, size):

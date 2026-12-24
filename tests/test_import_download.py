@@ -59,6 +59,22 @@ def served(monkeypatch):
     return answers
 
 
+def dead_pid():
+    """The pid of a process that has just ended, so of none."""
+    import subprocess
+    import sys
+
+    child = subprocess.Popen([sys.executable, '-c', 'pass'])
+    child.wait()
+    return child.pid
+
+
+def part_of(directory, extract, pid, host=None):
+    from django_osm_locations.utils import download
+
+    return directory / '{}.{}-{}.0badf00d.part'.format(extract, host or download.host_token(), pid)
+
+
 def checksum(data):
     return Answer('{}  isle-of-man-latest.osm.pbf\n'.format(md5(data)).encode())
 
@@ -109,8 +125,8 @@ def test_a_part_left_by_a_killed_run_is_not_counted(served, tmp_path, monkeypatc
     from django_osm_locations.utils import download
 
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    # held by no run, however new
-    stale = tmp_path / 'isle-of-man-latest.osm.pbf.k3x9.part'
+    # of this host, its process gone
+    stale = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid())
     stale.write_bytes(b'x' * 3000)
     usage = namedtuple('usage', 'total used free')
     # room for the extract only once the stale part is gone
@@ -164,7 +180,7 @@ def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
 
 def test_a_dead_runs_part_of_another_extract_goes_too(served, tmp_path):
     # France killed mid-download takes the room Germany is measured by
-    france = tmp_path / 'france-latest.osm.pbf.f00d.part'
+    france = part_of(tmp_path, 'france-latest.osm.pbf', dead_pid())
     france.write_bytes(b'x' * 3000)
     unrelated = tmp_path / 'notes.part'
     unrelated.write_bytes(b'not ours')
@@ -176,18 +192,28 @@ def test_a_dead_runs_part_of_another_extract_goes_too(served, tmp_path):
 
 
 def test_another_runs_live_part_is_left_alone(served, tmp_path):
-    fcntl = pytest.importorskip('fcntl')
+    import os
 
-    live = tmp_path / 'isle-of-man-latest.osm.pbf.a1b2.part'
+    # a live process of this host, however long it has been stalled or frozen
+    live = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', os.getppid())
     live.write_bytes(b'half of it')
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    with open(live, 'ab') as writing:   # another run, however long it has been stalled
-        fcntl.flock(writing.fileno(), fcntl.LOCK_EX)
-        Command()._download(URL, str(path))
+    Command()._download(URL, str(path))
     assert path.read_bytes() == EXTRACT
     assert live.read_bytes() == b'half of it'
+
+
+def test_another_hosts_part_is_named_not_deleted(served, tmp_path, capsys):
+    # NFS shared between hosts: its process is not this host's to ask
+    theirs = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid(), host='other_host')
+    theirs.write_bytes(b'half of it')
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert theirs.exists()
+    assert '{} may be a live download'.format(theirs) in capsys.readouterr().out
 
 
 def test_a_new_extract_takes_the_umask_and_a_replaced_one_its_mode(served, tmp_path):
@@ -330,13 +356,17 @@ class TestWhereFilesBehaveOtherwise:
         served['md5'] = [checksum(EXTRACT)]
         return served
 
-    def test_without_locks_it_is_closed_before_it_is_moved(self, one, tmp_path, monkeypatch):
-        # Windows: no fcntl, and an open file is not renamed
+    def test_windows_closes_it_before_it_is_moved_and_deletes_no_part(self, one, tmp_path, monkeypatch,
+                                                                         capsys):
+        # Windows renames no open file, and its os.kill would end the process it asks about
         import os
 
         from django_osm_locations.utils import download
 
-        monkeypatch.setattr(download, 'fcntl', None)
+        monkeypatch.setattr(download, 'WINDOWS', True)
+        monkeypatch.setattr(download, 'process_alive', lambda pid: pytest.fail('asked a process'))
+        left = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid())
+        left.write_bytes(b'half of it')
         real = os.replace
         opened = []
 
@@ -355,25 +385,21 @@ class TestWhereFilesBehaveOtherwise:
         path = tmp_path / 'isle-of-man-latest.osm.pbf'
         Command()._download(URL, str(path))
         assert path.read_bytes() == EXTRACT
+        assert left.exists()
+        assert 'may be a live download' in capsys.readouterr().out
 
-    def test_a_filesystem_without_locks_downloads_anyway(self, one, tmp_path, monkeypatch, capsys):
-        import errno
+    def test_windows_replaces_a_read_only_extract(self, one, tmp_path, monkeypatch):
+        import stat
 
-        fcntl = pytest.importorskip('fcntl')
         from django_osm_locations.utils import download
 
-        real = fcntl.flock
-
-        def no_lock_manager(fd, operation):
-            if not operation & fcntl.LOCK_NB:
-                raise OSError(errno.ENOLCK, 'No locks available')
-            return real(fd, operation)
-
-        monkeypatch.setattr(download.fcntl, 'flock', no_lock_manager)
+        monkeypatch.setattr(download, 'WINDOWS', True)
         path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        path.write_bytes(b'the old copy')
+        path.chmod(0o444)
         Command()._download(URL, str(path))
         assert path.read_bytes() == EXTRACT
-        assert 'Could not lock' in capsys.readouterr().out
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
 
     def test_a_filesystem_refusing_modes_downloads_anyway(self, one, tmp_path, monkeypatch):
         import os
@@ -381,8 +407,8 @@ class TestWhereFilesBehaveOtherwise:
         def refuse(*args):
             raise PermissionError(1, 'Operation not permitted')
 
-        monkeypatch.setattr(os, 'fchmod', refuse)
-        monkeypatch.setattr(os, 'fchown', refuse)
+        monkeypatch.setattr(os, 'chmod', refuse)
+        monkeypatch.setattr(os, 'chown', refuse)
         path = tmp_path / 'isle-of-man-latest.osm.pbf'
         Command()._download(URL, str(path))
         assert path.read_bytes() == EXTRACT
@@ -415,8 +441,7 @@ class TestWhereFilesBehaveOtherwise:
             Command()._download(URL, str(path))
         assert list(tmp_path.iterdir()) == []
 
-    def test_a_read_only_extracts_part_stays_writable_until_it_is_moved(self, served, tmp_path):
-        # a stale .part of a read-only extract could not be opened to be locked
+    def test_a_read_only_extracts_part_is_writable_until_it_is_moved(self, served, tmp_path):
         import os
         import stat
 
@@ -432,39 +457,35 @@ class TestWhereFilesBehaveOtherwise:
         assert stat.S_IMODE(path.stat().st_mode) == 0o444
         assert path.read_bytes() == EXTRACT
 
-    def test_where_nothing_locks_a_part_is_named(self, tmp_path, monkeypatch, capsys):
-        import errno
-
-        fcntl = pytest.importorskip('fcntl')
-        from django_osm_locations.utils import download
-
-        def no_lock_manager(fd, operation):
-            raise OSError(errno.ENOLCK, 'No locks available')
-
-        monkeypatch.setattr(download.fcntl, 'flock', no_lock_manager)
-        left = tmp_path / 'isle-of-man-latest.osm.pbf.z9z9.part'
-        left.write_bytes(b'half of it')
-        download.remove_stale_parts(str(tmp_path / 'isle-of-man-latest.osm.pbf'))
-        assert left.exists()
-        assert '{} may be a live download'.format(left) in capsys.readouterr().out
-
-    def test_windows_with_fchmod_and_no_fchown(self, one, tmp_path, monkeypatch):
+    def test_where_there_is_no_chown(self, one, tmp_path, monkeypatch):
         import os
 
-        monkeypatch.delattr(os, 'fchown')
+        monkeypatch.delattr(os, 'chown')
         path = tmp_path / 'isle-of-man-latest.osm.pbf'
         path.write_bytes(b'the old copy')
         Command()._download(URL, str(path))
         assert path.read_bytes() == EXTRACT
 
-    def test_one_being_created_is_no_cleanups(self, tmp_path):
-        # .new until it is locked: between creating it and locking it, it is no .part
+    def test_a_file_named_otherwise_is_no_cleanups(self, tmp_path):
         from django_osm_locations.utils import download
 
-        being = tmp_path / 'isle-of-man-latest.osm.pbf.q7w8.new'
-        being.write_bytes(b'')
+        for name in ('notes.part', 'isle-of-man-latest.osm.pbf.k3x9.part', 'x.osm.pbf.part'):
+            (tmp_path / name).write_bytes(b'')
         download.remove_stale_parts(str(tmp_path / 'isle-of-man-latest.osm.pbf'))
-        assert being.exists()
+        assert len(list(tmp_path.iterdir())) == 3
+
+    def test_a_linked_extract_with_another_name_has_its_parts_cleaned(self, one, tmp_path):
+        big = tmp_path / 'big'
+        big.mkdir()
+        target = big / 'germany-2026-12.pbf'
+        target.write_bytes(b'the old copy')
+        link = tmp_path / 'isle-of-man-latest.osm.pbf'
+        link.symlink_to(target)
+        stale = part_of(big, 'germany-2026-12.pbf', dead_pid())
+        stale.write_bytes(b'x' * 3000)
+        Command()._download(URL, str(link))
+        assert not stale.exists()
+        assert target.read_bytes() == EXTRACT
 
     def test_a_part_gone_before_it_is_discarded_is_no_error(self, tmp_path):
         import os
