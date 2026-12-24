@@ -67,43 +67,39 @@ def localized_name(source, language):
     return translated_name(source.get('names'), language, source.get('name')) or source.get('name')
 
 
-def hit_country(hit):
-    """The slug of the country a hit is in, from its ancestry: its own, for a country."""
-    if hit.get('type') == 'countries':
-        return hit.get('slug')
-    return next((entry.get('slug') for entry in hit.get('ancestry') or []
-                 if entry.get('level') == 'country'), None)
-
-
-def ancestor_key(index, country, slug):
+def ancestor_entries(hit):
     """
-    An ancestor as it is looked up: by its slug in the country of the hit.
+    ``(entry, key)`` of each ancestor of a hit: the key it is looked up by,
+    ``(index, parent, slug)``.
 
-    A slug is a name, and one name is in many countries -- a place, a
-    region -- each with its translations; looked up under the alias of every
-    country loaded, one country's namesake answered for another's, or, the
-    page asking for as many documents as slugs, crowded another slug out. A
-    country is its own: its slug is enough.
+    A slug is a name, and one name is in many places: looked up by its slug
+    alone under the alias of every country loaded, one Moscow answered for
+    another -- in another country, or, the United States being 53 packs of
+    one country, in another state -- and, the page asking for as many
+    documents as slugs, namesakes crowded another slug out. So an ancestor is
+    looked up as the one whose own ancestry holds the entry above it in the
+    hit's: Moscow under Latah County, not Moscow under Lackawanna County. The
+    first, a country as a rule, has nothing above it, and its slug is enough.
     """
-    return (index, None if index == 'countries' else country, slug)
+    found = []
+    parent = None
+    for entry in hit.get('ancestry') or []:
+        index = LEVEL_TO_INDEX.get(entry.get('level'))
+        if index and entry.get('slug'):
+            found.append((entry, (index, parent, entry['slug'])))
+        parent = entry.get('slug') or parent
+    return found
 
 
 def ancestor_keys(hits):
     """
-    ``(type, country, slug)`` for every ancestor mentioned on this page,
-    deduplicated: see ancestor_key.
+    ``(type, parent, slug)`` for every ancestor mentioned on this page,
+    deduplicated: see ancestor_entries.
 
     Ancestors repeat across hits -- twenty streets in one town share its
     place, subarea and country -- so the set is far smaller than the hits.
     """
-    keys = set()
-    for hit in hits:
-        country = hit_country(hit)
-        for entry in hit.get('ancestry') or []:
-            index = LEVEL_TO_INDEX.get(entry.get('level'))
-            if index and entry.get('slug'):
-                keys.add(ancestor_key(index, country, entry['slug']))
-    return keys
+    return {key for hit in hits for _, key in ancestor_entries(hit)}
 
 
 #: `level` as stored on an ancestry entry -> the index holding that location.
@@ -118,11 +114,11 @@ LEVEL_TO_INDEX = {
 
 def fetch_ancestor_names(client, keys, language, prefix=None):
     """
-    ``{(index, country, slug): translated name}`` for the ancestors on one
+    ``{(index, parent, slug): translated name}`` for the ancestors on one
     page, ``keys`` as ancestor_keys gives them.
 
-    One query per index rather than one per ancestor -- the slugs of each
-    country, in that country -- as a page of twenty street hits usually
+    One query per index rather than one per ancestor -- the slugs under each
+    parent, under that parent -- as a page of twenty street hits usually
     touches three or four indexes and a couple of dozen slugs.
 
     And remembered, found or not. Only the names are asked for, but a
@@ -148,22 +144,23 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
         by_index.setdefault(key[0], {}).setdefault(key[1], []).append(key[2])
 
     fresh = {}
-    for index, countries in by_index.items():
+    for index, parents in by_index.items():
         clauses = []
-        for country, slugs in sorted(countries.items(), key=lambda item: item[0] or ''):
-            if country is None:
+        for parent, slugs in sorted(parents.items(), key=lambda item: item[0] or ''):
+            if parent is None:
                 clauses.append({'terms': {'slug': sorted(slugs)}})
             else:
                 clauses.append({'bool': {'filter': [{'terms': {'slug': sorted(slugs)}},
-                                                    {'term': {'ancestry_slugs': country}}]}})
+                                                    {'term': {'ancestry_slugs': parent}}]}})
+        wanted = sum(len(slugs) for slugs in parents.values())
         try:
             response = client.search(
                 index=INDEXES[index].alias(prefix),
                 ignore_unavailable=True,
                 body={
-                    # namesakes in one country share a slug, and one of them
-                    # should not crowd out another slug
-                    'size': 2 * sum(len(slugs) for slugs in countries.values()),
+                    # a namesake under one parent is rare, but should not
+                    # crowd out another slug
+                    'size': 2 * wanted,
                     'query': clauses[0] if len(clauses) == 1 else
                     {'bool': {'should': clauses, 'minimum_should_match': 1}},
                     '_source': ['slug', 'name', 'names', 'ancestry_slugs'],
@@ -174,17 +171,22 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
             # caller falls back to the untranslated name -- and asks again
             # next time, so nothing of this index is remembered
             continue
-        # an ancestor with no translation is remembered as that
-        fresh.update({(index, country, slug): '' for country, slugs in countries.items() for slug in slugs})
-        for hit in response.get('hits', {}).get('hits', []):
+        hits = response.get('hits', {}).get('hits', [])
+        total = (response.get('hits', {}).get('total') or {})
+        total = total.get('value', len(hits)) if isinstance(total, dict) else total
+        # an ancestor with no translation is remembered as that -- unless the
+        # answer was cut short, when it may only not have been read
+        if total <= len(hits):
+            fresh.update({(index, parent, slug): '' for parent, slugs in parents.items() for slug in slugs})
+        for hit in hits:
             source = hit.get('_source', {})
             translated = translated_name(source.get('names'), language, source.get('name'))
             if not translated:
                 continue
             within = set(source.get('ancestry_slugs') or [])
-            for country, slugs in countries.items():
-                key = (index, country, source.get('slug'))
-                if source.get('slug') in slugs and (country is None or country in within) \
+            for parent, slugs in parents.items():
+                key = (index, parent, source.get('slug'))
+                if source.get('slug') in slugs and (parent is None or parent in within) \
                         and not fresh.get(key):
                     fresh[key] = translated
     if timeout and fresh:
@@ -194,11 +196,11 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
     return found
 
 
-def _cache_key(prefix, language, index, country, slug):
+def _cache_key(prefix, language, index, parent, slug):
     """A cache key for one ancestor's name: no spaces, and short enough for memcached."""
     import hashlib
 
-    raw = '{}|{}|{}|{}|{}'.format(prefix or '', language, index, country or '', slug)
+    raw = '{}|{}|{}|{}|{}'.format(prefix or '', language, index, parent or '', slug)
     return 'locations-ancestor-name:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
 
 
@@ -217,10 +219,8 @@ def apply_language(hits, language, ancestor_names):
             # its own name in Latin letters is still its street and number
             hit['name'] = (hit.get('names') or {}).get(LATIN) or hit.get('name')
         entries = hit.get('ancestry') or []
-        country = hit_country(hit)
-        for entry in entries:
-            index = LEVEL_TO_INDEX.get(entry.get('level'))
-            translated = ancestor_names.get(ancestor_key(index, country, entry.get('slug')))
+        for entry, key in ancestor_entries(hit):
+            translated = ancestor_names.get(key)
             if translated:
                 entry['name'] = translated
         if entries:

@@ -145,3 +145,47 @@ class TestWhichPlaceAnswers:
 
         with pytest.raises(Http404):
             self.answer('nigdzie.example.com')
+
+
+@pytest.mark.django_db
+class TestWhatIsLeft:
+    def answer(self, host):
+        return TestWhichPlaceAnswers.answer(None, host)
+
+    def place(self, name, slug, **fields):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Place
+
+        return Place.objects.create(name=name, slug=slug, center=Point(19.0, 50.0), **fields)
+
+    def test_merged_into_nothing_answers_itself(self):
+        # a duplicate of a division, merged with no place to go to
+        kept = self.place('Milton Keynes', 'milton-keynes')
+        kept.mark_as_merged()
+        response, place = self.answer('milton-keynes.example.com')
+        assert (response.status_code, place) == (200, kept)
+
+    def test_merged_into_a_row_gone_answers_itself(self):
+        from django_osm_locations.models import Place
+
+        gone = self.place('Lipno', 'lipno')
+        old = self.place('Lipno Stare', 'lipno-stare')
+        old.mark_as_merged(gone)
+        Place.objects.filter(pk=gone.pk).delete()
+        response, place = self.answer('lipno-stare.example.com')
+        assert response.status_code == 200
+        assert place.pk == old.pk
+
+    def test_a_second_word_is_not_a_suffix(self):
+        from django.http import Http404
+
+        self.place('Milton', 'milton')
+        with pytest.raises(Http404):
+            self.answer('milton-keynes.example.com')
+
+    def test_a_number_is(self):
+        self.place('Bielsko-Biała', 'bielsko-biala')
+        response, _ = self.answer('bielsko-biala-2.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://bielsko-biala.example.com/'

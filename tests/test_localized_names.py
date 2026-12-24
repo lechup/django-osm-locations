@@ -382,11 +382,72 @@ class TestANamesakeInAnotherCountry:
     def test_room_for_namesakes_in_one_country(self):
         # asking for as many documents as slugs let two Londons of one
         # country crowd out the slug asked beside them
-        names = {('united-kingdom', 'london', 1): {'pl': 'Londyn'},
-                 ('united-kingdom', 'london', 2): {'pl': 'Londyn'},
-                 ('united-kingdom', 'york'): {'pl': 'Jork'}}
-        hit = {'type': 'streets', 'ancestry': [{'level': 'country', 'slug': 'united-kingdom'},
-                                               {'level': 'place', 'slug': 'london'},
-                                               {'level': 'place', 'slug': 'york'}]}
-        found = fetch_ancestor_names(FakeSearch(names), ancestor_keys([hit]), 'pl', 'p')
-        assert found[('places', 'united-kingdom', 'york')] == 'Jork'
+        names = {('england', 'london', 1): {'pl': 'Londyn'},
+                 ('england', 'london', 2): {'pl': 'Londyn'},
+                 ('england', 'york'): {'pl': 'Jork'}}
+        hits = [{'type': 'streets', 'ancestry': [{'level': 'country', 'slug': 'united-kingdom'},
+                                                 {'level': 'countrysubarea', 'slug': 'england'},
+                                                 {'level': 'place', 'slug': town}]}
+                for town in ('london', 'york')]
+        found = fetch_ancestor_names(FakeSearch(names), ancestor_keys(hits), 'pl', 'p')
+        assert found[('places', 'england', 'york')] == 'Jork'
+
+
+class TestANamesakeUnderAnotherParent:
+    """
+    The United States is 53 packs of one country: Moscow, Idaho and Moscow,
+    Pennsylvania share it, and its slug, so the country does not tell them
+    apart. The entry above each in the hit's ancestry does.
+    """
+
+    @pytest.fixture(autouse=True)
+    def empty_cache(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        yield
+        cache.clear()
+
+    def hit(self, state, county):
+        return {'type': 'streets', 'name': 'Main Street', 'ancestry': [
+            {'level': 'country', 'slug': 'united-states', 'name': 'United States'},
+            {'level': 'countrysubarea', 'slug': state, 'name': state},
+            {'level': 'countrysubarea', 'slug': county, 'name': county},
+            {'level': 'place', 'slug': 'moscow', 'name': 'Moscow'}]}
+
+    def test_each_under_its_own(self):
+        hits = [self.hit('idaho', 'latah-county'), self.hit('pennsylvania', 'lackawanna-county')]
+        names = {('latah-county', 'moscow'): {'ru': 'Москоу (Айдахо)'},
+                 ('lackawanna-county', 'moscow'): {'de': 'Moscow'}}
+        found = fetch_ancestor_names(FakeSearch(names), ancestor_keys(hits), 'ru', 'p')
+        apply_language(hits, 'ru', found)
+        assert [hit['ancestry_names'][3] for hit in hits] == ['Москоу (Айдахо)', 'Moscow']
+
+    def test_the_keys_name_the_parent(self):
+        assert ('places', 'latah-county', 'moscow') in ancestor_keys([self.hit('idaho', 'latah-county')])
+        assert ('countries', None, 'united-states') in ancestor_keys([self.hit('idaho', 'latah-county')])
+
+
+class TestAnAnswerCutShort:
+    """More documents than were read: what was not read is not remembered as untranslated."""
+
+    @pytest.fixture(autouse=True)
+    def empty_cache(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        yield
+        cache.clear()
+
+    def test_asked_again(self):
+        class Short(FakeSearch):
+            def search(self, index, body, ignore_unavailable):
+                found = super().search(index, body, ignore_unavailable)
+                found['hits']['hits'] = []
+                found['hits']['total'] = {'value': 500}
+                return found
+
+        client = Short({})
+        fetch_ancestor_names(client, {('places', 'polska', 'krakow')}, 'en', 'p')
+        fetch_ancestor_names(client, {('places', 'polska', 'krakow')}, 'en', 'p')
+        assert len(client.asked) == 2

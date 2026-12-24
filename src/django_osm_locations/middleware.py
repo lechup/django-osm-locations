@@ -58,23 +58,29 @@ class PlaceSubdomainMiddleware:
         merged into another, otherwise ``None``. Raises ``Http404`` when
         nothing matches.
 
-        Only places not merged answer, as only those are searched: a merged
-        duplicate is the place it was merged into, and two rows with one slug
-        were a MultipleObjectsReturned, a 500. Of namesakes left with one slug
-        -- in two countries of one database -- the first by id answers.
+        A place not merged answers before one merged, and two rows with one
+        slug -- a merged duplicate and its place -- were a
+        MultipleObjectsReturned, a 500. Where only a merged one has the slug,
+        it redirects to the place it was merged into, if that is still there;
+        merged into nothing -- a duplicate of a division, kept out of search
+        -- it answers itself, as before. Of namesakes with one slug, in two
+        countries of one database, the first by id answers.
         """
         places = Place.objects.not_merged()
         try:
             request.place = places.filter(slug=request.subdomain).order_by('pk').first()
             if request.place is None:
+                merged = Place.objects.merged().filter(slug=request.subdomain).order_by('pk').first()
+                target = merged and merged.merged_into_id and \
+                    places.filter(pk=merged.merged_into_id).first()
+                if target and target.slug != request.subdomain:
+                    return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
+                        self.get_protocol(request), target.slug, settings.ROOT_URL,
+                        request.get_full_path()))
+                request.place = merged
+            if request.place is None:
                 raise Http404('No place {}'.format(request.subdomain))
         except Http404:
-            merged = Place.objects.merged().filter(slug=request.subdomain, merged_into__isnull=False) \
-                .select_related('merged_into').order_by('pk').first()
-            if merged is not None and merged.merged_into.slug != request.subdomain:
-                return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
-                    self.get_protocol(request), merged.merged_into.slug, settings.ROOT_URL,
-                    request.get_full_path()))
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
                 # cutting the id off finds whichever Wieliczka has the bare slug
@@ -85,8 +91,9 @@ class PlaceSubdomainMiddleware:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
                         request.get_full_path()))
-            parts = request.subdomain.split('-')
-            if len(parts) == 2 and parts[0]:
+            # krakow-2 is a suffixed Kraków; milton-keynes is not Milton
+            parts = request.subdomain.rsplit('-', 1)
+            if len(parts) == 2 and parts[0] and parts[1].isdigit():
                 place = places.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
                     request.place = place
