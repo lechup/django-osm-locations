@@ -40,7 +40,20 @@ and Shapely wheels, which the Makefile points `GDAL_LIBRARY_PATH` and
 
 Extracts are downloaded into `LOCATIONS_DATA_DIR` and the importer's node index
 is written under `LOCATIONS_CACHE_DIR`; both default to the project's
-`BASE_DIR`, which installed from PyPI is the wrong place for gigabytes. A
+`BASE_DIR`, which installed from PyPI is the wrong place for gigabytes.
+An extract is downloaded from Geofabrik over https (`--repo` names another
+server) into a `.part` of its own, checked against the `.md5` published beside it,
+and only then moved into place: an extract that is there is read as it is, so
+a cut or corrupt download is not kept, and the old copy stays until the new
+one is whole: `--update` needs room for both. One that does not match is
+downloaded again once, as the server may have replaced it, or its `.md5`,
+meanwhile; a server with no `.md5` (404, 403, 410) is said and trusted. A
+replaced extract is a new file in its place: it keeps its mode and group, but
+a hard link elsewhere keeps the old copy, and the directory has to be
+writable. An extract mounted in place as a file (a container's bind mount of
+the file) is refused before it downloads: mount its directory. A run killed
+mid-download leaves its `.part`, which the next run on that host deletes; one
+it cannot tell is dead (another host's or container's) it names. A
 large country needs memory too: see [Memory during large imports](#memory-during-large-imports).
 
 ## The coastline, once

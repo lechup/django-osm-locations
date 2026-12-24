@@ -4,15 +4,15 @@ from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
 from ...conf import get_data_dir
+from ...utils.download import download_extract
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
 
 
 class Command(BaseCommand):
-    osm_repository = 'http://download.geofabrik.de/'
+    osm_repository = 'https://download.geofabrik.de/'
     osm_repository_file_name = '%(country)s-latest.osm.pbf'
-    osm_repository_url = '%s%%(country_path)s%%(file_name)s' % (osm_repository,)
 
     help = "Import OSM extracts into PostGIS. The extracts are read from LOCATIONS_DATA_DIR " \
            "(<BASE_DIR>/osm_data by default); a country's that is not there is downloaded from " \
@@ -55,6 +55,14 @@ class Command(BaseCommand):
             'country',
             nargs='+'
         )
+
+    @property
+    def osm_repository_url(self):
+        # of the repository given (--repo), not the default: a class
+        # attribute made from the default ignored --repo. Given with or
+        # without its last slash, and a % in it is the URL's, not a template's
+        repository = self.osm_repository.rstrip('/') + '/'
+        return repository.replace('%', '%%') + '%(country_path)s%(file_name)s'
 
     def _get_osm_file_name(self, country):
         return self.osm_repository_file_name % {
@@ -181,25 +189,8 @@ class Command(BaseCommand):
         return merged
 
     def _download(self, osm_url, osm_file):
-        import requests  # optional: only needed when actually downloading an extract
-
-        r = requests.head(osm_url)
-        if 'content-length' in r.headers:
-            osm_file_size = '%.02f MB' % (float(r.headers['content-length']) / (1024 * 1024),)
-        else:
-            osm_file_size = 'unknown size'
-
-        print("Starting downloading %s (%s) to %s. It may take a while!" % (osm_url, osm_file_size, osm_file))
-
-        r = requests.get(osm_url, stream=True)
-        with open(osm_file, 'wb') as f:
-            for chunk in r.iter_content(chunk_size=1024):
-                # filter out keep-alive new chunks
-                if chunk:
-                    f.write(chunk)
-                    f.flush()
-        print("Download successful!")
-        return True
+        """Download an extract, whole and matching its .md5 (see utils.download)."""
+        return download_extract(osm_url, osm_file, data_dir=self.data_dir)
 
     @classmethod
     def is_country_defined(cls, country):
