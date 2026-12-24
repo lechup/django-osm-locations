@@ -205,54 +205,94 @@ def test_another_runs_live_part_is_left_alone(served, tmp_path):
     assert live.read_bytes() == b'half of it'
 
 
-def test_a_part_from_before_the_boot_is_a_dead_runs(served, tmp_path):
-    # its pid may be another process's since
-    import os
-
+def test_a_part_from_before_the_boot_is_named_not_deleted(served, tmp_path, monkeypatch, capsys):
+    # its pid may be another process's since: this boot is another owner
     from django_osm_locations.utils import download
 
-    boot = download.booted_at()
-    if boot is None:
-        pytest.skip('no boot time here')
-    old = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', os.getppid())
+    old = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid())
     old.write_bytes(b'x' * 3000)
-    os.utime(old, (boot - 60, boot - 60))
-    # another host's, as old by this host's boot: its own runs, its own clock
-    theirs = part_of(tmp_path, 'france-latest.osm.pbf', os.getppid(), host='other_host_00000000')
-    theirs.write_bytes(b'x' * 3000)
-    os.utime(theirs, (boot - 60, boot - 60))
+    name, machine, boot, namespace = download.identity()
+    monkeypatch.setattr(download, 'identity', lambda: (name, machine or 'm', 'another boot', namespace))
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]
     Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
-    assert not old.exists()
-    assert theirs.exists()
+    assert old.exists()
+    assert '{} may be a live download'.format(old) in capsys.readouterr().out
+
+
+def test_where_the_host_cannot_be_told_nothing_is_deleted(served, tmp_path, monkeypatch, capsys):
+    # macOS: no machine id, no boot id; two Macs of one name on one share
+    from django_osm_locations.utils import download
+
+    monkeypatch.setattr(download, 'identity', lambda: ('mac', '', '', ''))
+    left = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid())
+    left.write_bytes(b'x' * 3000)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert left.exists()
+    assert 'may be a live download' in capsys.readouterr().out
 
 
 def test_cloned_machines_of_one_name_are_other_owners(monkeypatch):
-    # macOS has no machine id; cloned VMs share one: the hardware address differs
+    # a clone shares the machine id, not the boot
     from django_osm_locations.utils import download
 
+    name, machine, boot, namespace = download.identity()
     here = download.owner_token()
-    monkeypatch.setattr(download.uuid, 'getnode', lambda: 0x0242ac110002)
+    monkeypatch.setattr(download, 'identity', lambda: (name, machine, boot + 'x', namespace))
     assert download.owner_token() != here
 
 
 def test_a_container_with_the_hosts_name_is_another_owner(monkeypatch):
     from django_osm_locations.utils import download
 
+    name, machine, boot, namespace = download.identity()
     here = download.owner_token()
-    real = download.os.stat
-
-    def other_namespace(path, *args, **kwargs):
-        if path == '/proc/self/ns/pid':
-            class Stat:
-                st_ino = 4026531836 + 7
-            return Stat()
-        return real(path, *args, **kwargs)
-
-    monkeypatch.setattr(download.os, 'stat', other_namespace)
+    monkeypatch.setattr(download, 'identity', lambda: (name, machine, boot, namespace + '7'))
     assert download.owner_token() != here
     assert download.owner_token().split('_')[0] == here.split('_')[0]
+
+
+def test_a_mounted_extract_is_written_through(served, tmp_path, monkeypatch):
+    # docker -v germany.pbf:/app/osm_data/germany-latest.osm.pbf: no rename over a mount
+    import errno
+    import os
+
+    from django_osm_locations.utils import download
+
+    def busy(source, target):
+        raise OSError(errno.EBUSY, 'Device or resource busy')
+
+    monkeypatch.setattr(download.os, 'replace', busy)
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    path.write_bytes(b'the old copy')
+    inode = path.stat().st_ino
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+    assert path.stat().st_ino == inode
+    assert list(tmp_path.glob('*.part')) == []
+    assert os.path.exists(path)
+
+
+def test_a_directory_not_writable_is_said(served, tmp_path):
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip('root writes anywhere')
+    locked = tmp_path / 'locked'
+    locked.mkdir()
+    (locked / 'isle-of-man-latest.osm.pbf').write_bytes(b'the old copy')
+    locked.chmod(0o555)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    try:
+        with pytest.raises(CommandError, match='has to be writable'):
+            Command()._download(URL, str(locked / 'isle-of-man-latest.osm.pbf'))
+    finally:
+        locked.chmod(0o755)
 
 
 def test_short_of_room_it_names_the_parts_left(served, tmp_path, monkeypatch):

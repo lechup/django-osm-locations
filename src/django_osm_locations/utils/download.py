@@ -10,12 +10,13 @@ every extract), synced to disk, and only then moved into place.
 
 Two runs may download one extract at once (two importers reading Italy's):
 each writes a ``.part`` of its own, named by who writes it --
-``<extract>.<owner>-<pid>.<random>.part``, the owner this host and its pid
-namespace -- and a run deletes only the ``.part`` files of its own owner
-whose process is gone, or that are older than the last boot: those of runs
-killed mid-download, which run no cleanup. One it cannot tell about (another
-owner's, or on Windows, where a process is not asked) it names instead, and
-names again where the disk is short.
+``<extract>.<owner>-<pid>.<random>.part``, the owner this host, this boot
+of it and its pid namespace -- and a run deletes only the ``.part`` files of
+its own owner whose process is gone: those of runs killed mid-download,
+which run no cleanup. One it cannot tell about (another owner's, one from
+before the boot, any where the host cannot be told for sure, or on Windows,
+where a process is not asked) it names instead, and names again where the
+disk is short.
 """
 import errno
 import hashlib
@@ -25,7 +26,6 @@ import secrets
 import shutil
 import socket
 import stat
-import uuid
 
 from django.core.management.base import CommandError
 
@@ -121,30 +121,48 @@ def download_extract(osm_url, osm_file, say=print):
                            'not kept. Run the import again.' % (osm_url, expected, digest.hexdigest()))
 
 
-def owner_token():
+def identity():
     """
-    Who writes a .part, as a part of its name: this host's name, for whoever
-    reads it, and a digest of the name, the machine id, the hardware address
-    and the pid namespace, for this module -- containers with the host's
-    network share its name and not its pids, hosts on one NFS may share a
-    default name, cloned VMs a machine id, and macOS has none.
+    ``(host name, machine id, boot id, pid namespace)`` of this process, each
+    '' where it cannot be read: the boot id and the namespace are Linux's.
     """
-    name = socket.gethostname()
-    machine = ''
-    for source in ('/etc/machine-id', '/var/lib/dbus/machine-id'):
-        try:
-            with open(source) as f:
-                machine = f.read().strip()
-            break
-        except OSError:
-            continue
+    def first(*paths):
+        for path in paths:
+            try:
+                with open(path) as f:
+                    found = f.read().strip()
+                if found:
+                    return found
+            except OSError:
+                continue
+        return ''
+
     try:
         namespace = str(os.stat('/proc/self/ns/pid').st_ino)
     except OSError:
         namespace = ''
-    digest = hashlib.sha1('{}\0{}\0{}\0{}'.format(name, machine, uuid.getnode(), namespace).encode(),
+    return (socket.gethostname(), first('/etc/machine-id', '/var/lib/dbus/machine-id'),
+            first('/proc/sys/kernel/random/boot_id'), namespace)
+
+
+def owner_token():
+    """
+    Who writes a .part, as a part of its name: this host's name, for whoever
+    reads it, and a digest of the name, the machine id, the boot and the pid
+    namespace, for this module. Containers with the host's network share its
+    name and not its pids; a pid is used again after a boot; cloned VMs may
+    share a machine id, but not a boot.
+    """
+    name, machine, boot, namespace = identity()
+    digest = hashlib.sha1('\0'.join((name, machine, boot, namespace)).encode(),
                           usedforsecurity=False).hexdigest()[:8]
     return '{}_{}'.format(re.sub(r'[^A-Za-z0-9]', '_', name)[:40] or 'host', digest)
+
+
+def owner_known():
+    """Whether this host and boot can be told for sure: Linux's machine and boot ids read."""
+    _, machine, boot, _ = identity()
+    return bool(machine and boot)
 
 
 #: A download in progress of any file: ``<file>.<owner>-<pid>.<random>.part``.
@@ -168,6 +186,11 @@ class Part:
                 break
             except FileExistsError:
                 continue
+            except PermissionError as error:
+                raise CommandError(
+                    'Cannot write beside %s (%s): a download is written beside the extract and '
+                    'moved over it once checked, so its directory has to be writable.' % (
+                        osm_file, error.strerror))
         self.file, self.path = os.fdopen(fd, 'wb'), path
 
     def move_to(self, osm_file):
@@ -182,10 +205,27 @@ class Part:
         except FileNotFoundError:
             raise CommandError('%s was deleted while it downloaded, by another run or by hand: '
                                'run the import again.' % self.path)
+        except OSError as error:
+            if error.errno not in (errno.EBUSY, errno.EXDEV):
+                raise
+            # a file mounted in place (a container's bind mount) is not
+            # renamed over: the checked download is written through it, as
+            # opening it with 'wb' always did
+            self._copy_into(osm_file)
+            return
         self.path = None
         self._close()
         if old is not None:
             keep_owner_and_mode(osm_file, old)
+
+    def _copy_into(self, osm_file):
+        self._close()
+        with open(self.path, 'rb') as source, open(osm_file, 'wb') as target:
+            shutil.copyfileobj(source, target, DOWNLOAD_CHUNK)
+            target.flush()
+            os.fsync(target.fileno())
+        os.remove(self.path)
+        self.path = None
 
     def discard(self):
         """Close it and delete it, whatever closing it says (a full disk does)."""
@@ -208,24 +248,20 @@ def remove_stale_parts(osm_file, say=print):
     """
     Delete the ``.part`` files of runs killed mid-download, of any file in
     the directory ``osm_file`` is downloaded to, as they take the room it is
-    measured by: those of this owner whose process is gone, or older than its
-    last boot, as a pid is used again after one. Another owner's, or any on
-    Windows, are named for whoever knows: this host's boot says nothing of
-    another's runs, nor its clock of the file server's.
+    measured by: those of this owner whose process is gone. Another owner's
+    -- another host's, container's, or this host's before its last boot --
+    or any where this host cannot be told for sure, or on Windows, are named
+    for whoever knows.
     """
     directory = os.path.dirname(osm_file)
-    here, boot = owner_token(), booted_at()
+    here, sure = owner_token(), owner_known() and not WINDOWS
     for path, found in parts_in(directory):
         pid = int(found.group('pid'))
-        if found.group('owner') != here or WINDOWS:
-            say("%s may be a live download, of another host, container or run: delete it "
-                "if nothing is downloading %s." % (path, found.group('extract')))
+        if found.group('owner') != here or not sure:
+            say("%s may be a live download, of another host, container, boot or run: delete "
+                "it if nothing is downloading %s." % (path, found.group('extract')))
             continue
-        try:
-            before_boot = boot is not None and os.path.getmtime(path) < boot
-        except OSError:
-            continue   # gone meanwhile
-        if not before_boot and (pid == os.getpid() or process_alive(pid)):
+        if pid == os.getpid() or process_alive(pid):
             continue
         try:
             os.remove(path)
@@ -239,18 +275,6 @@ def parts_in(directory):
         found = PART_NAME.match(entry)
         if found:
             yield os.path.join(directory, entry), found
-
-
-def booted_at():
-    """When this host last booted (Linux), or None where that is not known."""
-    try:
-        with open('/proc/stat') as f:
-            for line in f:
-                if line.startswith('btime '):
-                    return float(line.split()[1])
-    except (OSError, ValueError):
-        pass
-    return None
 
 
 def process_alive(pid):
