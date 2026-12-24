@@ -1,37 +1,13 @@
-import errno
-import hashlib
 import os
-import re
-import shutil
-import stat
-import tempfile
-
-try:
-    import fcntl   # POSIX: a .part being written is locked
-except ImportError:   # Windows: a file open in another process cannot be deleted anyway
-    fcntl = None
 
 from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
 from ...conf import get_data_dir
+from ...utils.download import download_extract
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
-
-#: Seconds to connect, and then to wait for each piece of an extract.
-DOWNLOAD_TIMEOUT = 60
-
-#: Bytes written, and hashed, at a time.
-DOWNLOAD_CHUNK = 1024 * 1024
-
-
-#: Answers for a checksum file that mean there is none: S3 and CloudFront
-#: answer a missing object with 403.
-NO_CHECKSUM = (403, 404, 410)
-
-#: ``<md5>  <file>`` as md5sum writes it, or ``MD5 (<file>) = <md5>`` as BSD md5 does.
-MD5_LINE = re.compile(r'^\s*(?:([0-9a-fA-F]{32})\b|MD5 \(.*\) = ([0-9a-fA-F]{32})\s*$)')
 
 
 class Command(BaseCommand):
@@ -213,183 +189,8 @@ class Command(BaseCommand):
         return merged
 
     def _download(self, osm_url, osm_file):
-        """
-        Download an extract to ``osm_file`` and check it against the ``.md5``
-        published beside it, as Geofabrik publishes one beside every extract.
-
-        It is written to ``<osm_file>.<random>.part`` and moved into place only whole
-        and matching: an extract that is there is read as complete, so a cut
-        download, an error page or a corrupt copy left there would be imported
-        as the country. Without a ``.md5`` (another --repo) it says so and keeps
-        what arrived whole.
-        """
-        import requests  # optional: only needed when actually downloading an extract
-
-        # a link's target is replaced, on its own disk, not the link
-        osm_file = os.path.realpath(osm_file)
-        expected = self._published_md5(osm_url)
-        for attempt in (1, 2):
-            self._remove_stale_parts(osm_file)
-            digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
-            matched, part, f = False, None, None
-            try:
-                # a .pbf is compressed already: asked as it is, so its length is the file's
-                with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
-                                  headers={'Accept-Encoding': 'identity'}) as r:
-                    r.raise_for_status()
-                    size = r.headers.get('content-length')
-                    if r.headers.get('content-encoding', 'identity') != 'identity':
-                        # encoded anyway: the length is of the encoding, not the file
-                        size = None
-                    print("Starting downloading %s (%s) to %s. It may take a while!" % (
-                        osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
-                        osm_file))
-                    self._room_for(osm_file, int(size) if size else None)
-                    # a name of its own, locked while it is written until it is
-                    # in place: another run may be downloading it too
-                    fd, part = tempfile.mkstemp(prefix=os.path.basename(osm_file) + '.', suffix='.part',
-                                                dir=os.path.dirname(osm_file))
-                    f = os.fdopen(fd, 'wb')
-                    if fcntl:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                    self._give_mode(f, osm_file)
-                    written = 0
-                    for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
-                        if chunk:
-                            f.write(chunk)
-                            digest.update(chunk)
-                            written += len(chunk)
-                    # on disk before it is moved into place: after a crash
-                    # an extract there is read as whole
-                    f.flush()
-                    os.fsync(f.fileno())
-                    if size and written != int(size):
-                        raise CommandError('%s ended after %d of %s bytes.' % (osm_url, written, size))
-                # the -latest extracts are replaced once a day: the .md5 read
-                # before may be of the one before, and the extract the new one
-                newer = None
-                if expected is not None and digest.hexdigest() != expected:
-                    newer = self._published_md5(osm_url)
-                matched = expected is None or digest.hexdigest() in (expected, newer)
-                if matched:
-                    os.replace(part, osm_file)
-            except BaseException as error:
-                # nothing left of a download that did not go into place
-                if f:
-                    f.close()
-                if part and os.path.exists(part):
-                    os.remove(part)
-                if isinstance(error, requests.RequestException):
-                    raise CommandError('Could not download %s: %s' % (osm_url, error))
-                if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-                    raise CommandError('The disk filled while %s downloaded, beside %s: %s' % (
-                        osm_url, osm_file, self._delete_first(osm_file)))
-                raise
-            f.close()
-            if matched:
-                self._sync_directory(osm_file)
-                print("Download successful%s!" % (', its md5 matches' if expected else ''))
-                return True
-            os.remove(part)
-            # replaced while it downloaded, or its .md5 written before or
-            # after it: downloaded again, once, against the .md5 now. A .md5
-            # gone meanwhile is no reason to trust the next one
-            if attempt == 1 and newer is not None:
-                print("%s does not match its .md5; downloading it again." % osm_url)
-                expected = newer
-                continue
-            raise CommandError('%s does not match its .md5 (%s expected, %s downloaded): '
-                               'not kept. Run the import again.' % (
-                                   osm_url, expected, digest.hexdigest()))
-
-    @staticmethod
-    def _remove_stale_parts(osm_file):
-        """
-        Delete the ``.part`` files of runs killed mid-download, which run no
-        cleanup: those no run holds locked. On Windows, one open in a live run
-        cannot be deleted.
-        """
-        directory, name = os.path.split(osm_file)
-        for entry in os.listdir(directory):
-            if not (entry.startswith(name + '.') and entry.endswith('.part')):
-                continue
-            path = os.path.join(directory, entry)
-            try:
-                if fcntl:
-                    with open(path, 'rb') as held:
-                        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        os.remove(path)
-                else:
-                    os.remove(path)
-            except OSError:
-                pass   # locked by a live run, or gone meanwhile
-
-    @staticmethod
-    def _give_mode(f, osm_file):
-        """
-        The mode the extract had, or a new file's under the umask: mkstemp
-        makes a .part 0600, where opening the extract with 'wb' kept its mode.
-        """
-        if not hasattr(os, 'fchmod'):
-            return
-        if os.path.exists(osm_file):
-            mode = stat.S_IMODE(os.stat(osm_file).st_mode)
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
-        os.fchmod(f.fileno(), mode)
-
-    @classmethod
-    def _room_for(cls, osm_file, size):
-        """Stop before a download the disk has no room for, beside the copy it replaces."""
-        if size is None:
-            return
-        free = shutil.disk_usage(os.path.dirname(osm_file)).free
-        if free < size:
-            raise CommandError('%s needs %.0f MB, and %.0f MB are free: %s' % (
-                os.path.basename(osm_file), size / 1048576, free / 1048576, cls._delete_first(osm_file)))
-
-    @staticmethod
-    def _delete_first(osm_file):
-        if os.path.exists(osm_file):
-            # the old copy stays until the new one is whole and checked
-            return ('the extract there stays until the new one is whole. Delete %s first '
-                    'to download it in its place.' % osm_file)
-        return 'free some space and run it again.'
-
-    @staticmethod
-    def _sync_directory(path):
-        """The move to ``path`` on disk too, where a directory can be synced (POSIX)."""
-        if os.name != 'posix':
-            return
-        try:
-            directory = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            # some network filesystems refuse it; the file itself is synced
-            pass
-
-    @staticmethod
-    def _published_md5(osm_url):
-        """The md5 in ``<osm_url>.md5``, or None where there is no such file."""
-        import requests
-
-        try:
-            r = requests.get(osm_url + '.md5', timeout=DOWNLOAD_TIMEOUT)
-            if r.status_code in NO_CHECKSUM:
-                print("No %s.md5 to check the download against (%d)." % (osm_url, r.status_code))
-                return None
-            r.raise_for_status()
-        except requests.RequestException as error:
-            raise CommandError('Could not read %s.md5: %s' % (osm_url, error))
-        found = MD5_LINE.match(r.text)
-        if not found:
-            raise CommandError('%s.md5 holds no md5: %r' % (osm_url, r.text[:80]))
-        return (found.group(1) or found.group(2)).lower()
+        """Download an extract, whole and matching its .md5 (see utils.download)."""
+        return download_extract(osm_url, osm_file)
 
     @classmethod
     def is_country_defined(cls, country):

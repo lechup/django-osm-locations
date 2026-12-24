@@ -106,7 +106,7 @@ def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
 def test_a_part_left_by_a_killed_run_is_not_counted(served, tmp_path, monkeypatch):
     from collections import namedtuple
 
-    from django_osm_locations.management.commands import locations_import
+    from django_osm_locations.utils import download
 
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
     # held by no run, however new
@@ -114,7 +114,7 @@ def test_a_part_left_by_a_killed_run_is_not_counted(served, tmp_path, monkeypatc
     stale.write_bytes(b'x' * 3000)
     usage = namedtuple('usage', 'total used free')
     # room for the extract only once the stale part is gone
-    monkeypatch.setattr(locations_import.shutil, 'disk_usage',
+    monkeypatch.setattr(download.shutil, 'disk_usage',
                         lambda where: usage(10 ** 9, 0, 3000 if stale.exists() else 6000))
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]
@@ -148,10 +148,10 @@ def test_a_linked_extract_is_replaced_where_it_is(served, tmp_path):
 def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
     from collections import namedtuple
 
-    from django_osm_locations.management.commands import locations_import
+    from django_osm_locations.utils import download
 
     usage = namedtuple('usage', 'total used free')
-    monkeypatch.setattr(locations_import.shutil, 'disk_usage', lambda path: usage(10 ** 9, 0, 1000))
+    monkeypatch.setattr(download.shutil, 'disk_usage', lambda path: usage(10 ** 9, 0, 1000))
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
@@ -306,3 +306,117 @@ def test_a_directory_that_cannot_be_synced_is_no_failure(served, tmp_path, monke
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
     Command()._download(URL, str(path))
     assert path.read_bytes() == EXTRACT
+
+
+class TestWhereFilesBehaveOtherwise:
+    """Windows, NFS, FAT and full disks: the download goes on, or stops leaving nothing."""
+
+    @pytest.fixture
+    def one(self, served):
+        served['extract'] = [Answer(EXTRACT)]
+        served['md5'] = [checksum(EXTRACT)]
+        return served
+
+    def test_without_locks_it_is_closed_before_it_is_moved(self, one, tmp_path, monkeypatch):
+        # Windows: no fcntl, and an open file is not renamed
+        import os
+
+        from django_osm_locations.utils import download
+
+        monkeypatch.setattr(download, 'fcntl', None)
+        real = os.replace
+        opened = []
+
+        def replace(source, target):
+            assert all(f.closed for f in opened), 'renamed while open'
+            return real(source, target)
+
+        real_fdopen = os.fdopen
+
+        def fdopen(*args, **kwargs):
+            opened.append(real_fdopen(*args, **kwargs))
+            return opened[-1]
+
+        monkeypatch.setattr(download.os, 'replace', replace)
+        monkeypatch.setattr(download.os, 'fdopen', fdopen)
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        Command()._download(URL, str(path))
+        assert path.read_bytes() == EXTRACT
+
+    def test_a_filesystem_without_locks_downloads_anyway(self, one, tmp_path, monkeypatch, capsys):
+        import errno
+
+        fcntl = pytest.importorskip('fcntl')
+        from django_osm_locations.utils import download
+
+        real = fcntl.flock
+
+        def no_lock_manager(fd, operation):
+            if not operation & fcntl.LOCK_NB:
+                raise OSError(errno.ENOLCK, 'No locks available')
+            return real(fd, operation)
+
+        monkeypatch.setattr(download.fcntl, 'flock', no_lock_manager)
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        Command()._download(URL, str(path))
+        assert path.read_bytes() == EXTRACT
+        assert 'Could not lock' in capsys.readouterr().out
+
+    def test_a_filesystem_refusing_modes_downloads_anyway(self, one, tmp_path, monkeypatch):
+        import os
+
+        def refuse(*args):
+            raise PermissionError(1, 'Operation not permitted')
+
+        monkeypatch.setattr(os, 'fchmod', refuse)
+        monkeypatch.setattr(os, 'fchown', refuse)
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        Command()._download(URL, str(path))
+        assert path.read_bytes() == EXTRACT
+
+    def test_a_disk_full_even_at_closing_leaves_nothing(self, one, tmp_path, monkeypatch):
+        import errno
+        import os
+
+        from django_osm_locations.utils import download
+
+        real_fdopen = os.fdopen
+
+        class Full:
+            def __init__(self, *args, **kwargs):
+                self.real = real_fdopen(*args, **kwargs)
+
+            def fileno(self):
+                return self.real.fileno()
+
+            def write(self, data):
+                raise OSError(errno.ENOSPC, 'No space left on device')
+
+            def close(self):
+                self.real.close()
+                raise OSError(errno.ENOSPC, 'No space left on device')
+
+        monkeypatch.setattr(download.os, 'fdopen', Full)
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        with pytest.raises(CommandError, match='The disk filled'):
+            Command()._download(URL, str(path))
+        assert list(tmp_path.iterdir()) == []
+
+    def test_one_being_created_is_no_cleanups(self, tmp_path):
+        # .new until it is locked: between creating it and locking it, it is no .part
+        from django_osm_locations.utils import download
+
+        being = tmp_path / 'isle-of-man-latest.osm.pbf.q7w8.new'
+        being.write_bytes(b'')
+        download.remove_stale_parts(str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+        assert being.exists()
+
+    def test_a_part_gone_before_it_is_discarded_is_no_error(self, tmp_path):
+        import os
+
+        from django_osm_locations.utils import download
+
+        held = download.Part(str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+        os.remove(held.path)   # another run's cleanup, once its lock was let go
+        held.discard()
+        assert list(tmp_path.iterdir()) == []

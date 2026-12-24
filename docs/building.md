@@ -48,6 +48,9 @@ a cut or corrupt download is not kept, and the old copy stays until the new
 one is whole: `--update` needs room for both. One that does not match is
 downloaded again once, as the server may have replaced it, or its `.md5`,
 meanwhile; a server with no `.md5` (404, 403, 410) is said and trusted. A
+replaced extract is a new file in its place: it keeps its mode and group, but
+a hard link elsewhere keeps the old copy, and the directory has to be
+writable. A
 large country needs memory too: see [Memory during large imports](#memory-during-large-imports).
 
 ## The coastline, once
