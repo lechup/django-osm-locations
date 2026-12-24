@@ -1,6 +1,8 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from ...search.indexer import BULK_THREADS, evictions, evictions_message, new_index_suffix, reindexers
+from ...search.indexer import (
+    BULK_THREADS, CountFailed, evictions, evictions_message, new_index_suffix, reindexers,
+)
 
 
 class Command(BaseCommand):
@@ -160,7 +162,10 @@ class Command(BaseCommand):
         if guarded:
             # before hours of building, where the database says it already
             rows = {reindexer.index.name: reindexer.database_count() for reindexer in targets}
-            found = evictions(targets, rows=rows)
+            try:
+                found = evictions(targets, rows=rows)
+            except CountFailed as error:
+                raise CommandError(str(error))
             if found:
                 if options['dry_run']:
                     self.stdout.write(evictions_message(found, 'pass --replace-all'))
@@ -220,11 +225,17 @@ class Command(BaseCommand):
                     found = evictions([reindexer], built=True)
                     found.update(evictions(targets[position + 1:], rows=rows))
                 except Exception as error:
-                    raise CommandError('Could not check what promoting it would replace ({}: {}). {}'.format(
-                        type(error).__name__, error, evictions_message(
-                            {}, 'run it again with --replace-all', [reindexer.index_name], promoted,
-                            header=False)))
+                    # kept: nothing found wrong with it. But it is the newest
+                    # of its kind, and --forward would promote it unchecked
+                    raise CommandError(
+                        'Could not check what promoting {} would replace ({}: {}). {}It is kept, '
+                        'under no alias; locations_index_cleanup --forward would promote it '
+                        'without this check. Run the rebuild again once the cluster answers, '
+                        'or with --replace-all.'.format(
+                            reindexer.index_name, type(error).__name__, error,
+                            'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else ''))
             if found:
+                reindexer.delete()
                 raise CommandError(evictions_message(
                     found, 'run it again with --replace-all', [reindexer.index_name], promoted))
             replaced = reindexer.promote()

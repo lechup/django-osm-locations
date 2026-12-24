@@ -418,12 +418,11 @@ class Reindexer:
             if self.replaces(name):
                 try:
                     counted[name] = self.indexed_count(name)
-                except Exception:
-                    # red or closed: nothing served to lose, and a rebuild is
-                    # how a broken index is mended -- it is not counted. Any
-                    # other failure, a timeout, is not a count of nothing
-                    if not self.unservable(name):
-                        raise
+                except Exception as error:
+                    # not a count of nothing: red while it recovers after a
+                    # restart, closed to be opened again, a timeout -- each
+                    # still holds what it serves. --replace-all mends a broken one
+                    raise CountFailed(name, error)
         served = sum(counted.values())
         # a few documents fewer of a small type -- three subareas become one
         # -- is a rebuild; a pack's is thousands. None at all is not, however
@@ -433,13 +432,10 @@ class Reindexer:
                 ', '.join(sorted(counted)), served, documents))
         return found
 
-    def unservable(self, name):
-        """Whether an index is closed or red: one that serves nothing as it is."""
-        try:
-            rows = self.client.cat.indices(index=name, format='json', h='health,status')
-        except Exception:
-            return False
-        return any(row.get('health') == 'red' or row.get('status') == 'close' for row in rows)
+    def delete(self):
+        """Delete the index this run built: one refused, never one served."""
+        if self.client.indices.exists(index=self.index_name) and self.index_name not in self.aliased_indexes():
+            self.client.indices.delete(index=self.index_name)
 
     def promote(self):
         """
@@ -469,6 +465,15 @@ class Reindexer:
         return sorted(self.client.indices.get(index=pattern))
 
 
+class CountFailed(Exception):
+    """A served index the content rule could not count."""
+
+    def __init__(self, name, error):
+        super().__init__('{} could not be counted ({}: {}): red while it recovers, closed, or '
+                         'the cluster busy. Wait for it, or replace it anyway with '
+                         '--replace-all.'.format(name, type(error).__name__, error))
+
+
 #: Documents a build may lack of what it replaces, however small a share, before
 #: the content rule counts it as a database that does not hold what is served.
 EVICTION_LEAST = 100
@@ -495,7 +500,7 @@ def evictions(targets, built=False, rows=None):
     return found
 
 
-def evictions_message(found, how, pending=(), promoted=(), header=True):
+def evictions_message(found, how, pending=(), promoted=()):
     """
     Why a rebuild stops before the aliases are touched, and what to do: ``how``
     to replace them anyway; ``pending``, the indexes built and left out of
@@ -503,17 +508,15 @@ def evictions_message(found, how, pending=(), promoted=(), header=True):
     """
     lines = ['This rebuild would take what is served out of search, which this database '
              'does not hold -- packs loaded, countries built with --country, or a country '
-             'rebuilt from none of its data:'] if header else []
+             'rebuilt from none of its data:']
     for name in sorted(found):
         lines.extend('  {}: {}'.format(name, why) for why in found[name])
     if promoted:
         lines.append('Promoted before that: {}.'.format(', '.join(promoted)))
     if pending:
-        # nothing promotes them as they are: locations_index_cleanup --forward
-        # needs one of their kind under the alias, and there is none
-        lines.append('Built and left out of search, under no alias: {}; '
-                     'locations_index_cleanup --list shows them, --delete removes them once '
-                     'superseded.'.format(', '.join(pending)))
+        # what was refused is deleted: left, it is the newest of its country,
+        # which locations_index_cleanup --forward promotes unchecked
+        lines.append('Built, refused and deleted: {}.'.format(', '.join(pending)))
     lines.append('Rebuild a country this database holds with --country <importer name> -- unless '
                  'an index of everything answers for it too, beside which it would answer twice -- '
                  'or {} to replace them anyway.'.format(how))

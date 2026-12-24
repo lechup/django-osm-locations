@@ -253,28 +253,19 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
         assert self.reindexer(poland, index='country-subareas', aliases=aliases,
                               counts=counts).evictions(1) == []
 
-    def failing(self, poland, health):
-        class Cat:
-            def indices(self, index, format, h):
-                return [{'health': health, 'status': 'open'}]
+    def test_a_count_that_fails_stops(self, poland):
+        # red while it recovers after a restart, closed, a timeout: each still
+        # holds what it serves, and counted as nothing a pack would go
+        from django_osm_locations.search.indexer import CountFailed
 
         class Failing(self.Client):
-            cat = Cat()
-
             def count(self, index):
                 raise RuntimeError('search_phase_execution_exception')
 
-        return Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
-                         suffix='20261224000000', country=poland, show_progress=False)
-
-    def test_a_broken_index_is_not_counted(self, poland):
-        # red, its only primary unassigned: a rebuild is how it is mended
-        assert self.failing(poland, 'red').evictions(0) == []
-
-    def test_a_count_that_fails_otherwise_is_not_nothing(self, poland):
-        # a busy cluster's timeout: counted as nothing, a pack would go
-        with pytest.raises(RuntimeError):
-            self.failing(poland, 'green').evictions(0)
+        reindexer = Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
+                              suffix='20261224000000', country=poland, show_progress=False)
+        with pytest.raises(CountFailed, match='--replace-all'):
+            reindexer.evictions(0)
 
     def test_nothing_served_nothing_in_the_way(self):
         assert self.reindexer(aliases={'locations-x': []}).evictions(0) == []
@@ -329,9 +320,9 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
 
 class TestTheLastCheckIsOfWhatWasBuilt:
     """
-    Checked again once built, against what is served then -- a pack may have
-    been loaded in the hours between -- and for every type before any is
-    promoted.
+    Checked again before each type is promoted, against what is served then
+    -- a pack may have been loaded in the hours between -- that type as
+    built, and the types to come by the rows they will have.
     """
 
     @pytest.fixture
@@ -340,6 +331,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
 
         promoted = []
         checks = []
+        deleted = []
 
         class Built:
             def __init__(self, name, problem):
@@ -372,6 +364,9 @@ class TestTheLastCheckIsOfWhatWasBuilt:
                 promoted.append(self.index.name)
                 return []
 
+            def delete(self):
+                deleted.append(self.index_name)
+
         def go(problem=None, *args, after=2):
             Built.after = after
             monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: [
@@ -381,6 +376,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             call_command('locations_reindex', *args)
             return promoted
         go.promoted = promoted
+        go.deleted = deleted
         return go
 
     def test_a_type_to_come_that_would_evict_stops_the_first(self, run):
@@ -391,7 +387,10 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         with pytest.raises(CommandError) as stopped:
             run('locations-places-pl-20261224000000: a country index')
         assert run.promoted == []
-        assert 'under no alias: locations-streets-20261224000000' in str(stopped.value)
+        # refused, and deleted: left, it is the newest of its kind, which
+        # locations_index_cleanup --forward would promote unchecked
+        assert run.deleted == ['locations-streets-20261224000000']
+        assert 'Built, refused and deleted: locations-streets-20261224000000.' in str(stopped.value)
 
     def test_one_found_once_built_keeps_what_was_promoted(self, run):
         from django.core.management import CommandError
@@ -402,7 +401,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             run('locations-places-pl-20261224000000: a country index', after=4)
         assert run.promoted == ['streets']
         assert 'Promoted before that: locations-streets-20261224000000.' in str(stopped.value)
-        assert 'under no alias: locations-places-20261224000000' in str(stopped.value)
+        assert 'Built, refused and deleted: locations-places-20261224000000.' in str(stopped.value)
 
     def test_a_check_that_fails_says_what_was_built(self, run):
         from django.core.management import CommandError
@@ -410,9 +409,12 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         with pytest.raises(CommandError) as stopped:
             run('timeout', after=4)
         message = str(stopped.value)
-        assert message.startswith('Could not check what promoting it would replace (RuntimeError')
+        assert message.startswith('Could not check what promoting locations-places-20261224000000 would '
+                                  'replace (RuntimeError')
         assert 'Promoted before that: locations-streets-20261224000000.' in message
-        assert 'under no alias: locations-places-20261224000000' in message
+        # kept: nothing was found wrong with it
+        assert 'It is kept, under no alias' in message
+        assert run.deleted == []
 
     def test_all_promoted_where_none_would(self, run):
         assert run() == ['streets', 'places']
