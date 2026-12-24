@@ -259,6 +259,20 @@ class TestCountryRows:
         assert Country.objects.filter(slug='nederland').exists()
 
 
+class TestAStoppedRebuild:
+    def test_it_says_the_update_is_done(self, extract, replication):
+        # run again, the update finds nothing to download and rebuilds nothing
+        def chained(name, **kwargs):
+            if name == 'locations_reindex':
+                raise CommandError('This rebuild would take what is served out of search')
+
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.call_command'.format(UPDATE), side_effect=chained):
+            with pytest.raises(CommandError, match='The update itself is done') as raised:
+                run('isle-of-man')
+        assert 'locations_reindex (make reindex)' in str(raised.value)
+
+
 class TestTheRebuildIsChecked:
     """
     The rebuild at the end of an update is of everything, and in a database

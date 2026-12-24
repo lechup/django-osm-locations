@@ -239,15 +239,28 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
     def test_some_rows_fewer_is_a_rebuild(self):
         assert self.reindexer(index='places').evictions(25) == []
 
-    def test_a_broken_index_is_not_counted(self, poland):
-        # red, its only primary unassigned: a rebuild is how it is mended
-        class Red(self.Client):
+    def failing(self, poland, health):
+        class Cat:
+            def indices(self, index, format, h):
+                return [{'health': health, 'status': 'open'}]
+
+        class Failing(self.Client):
+            cat = Cat()
+
             def count(self, index):
                 raise RuntimeError('search_phase_execution_exception')
 
-        reindexer = Reindexer(INDEXES['streets'], client=Red(self.ALIASES, self.COUNTS), prefix='locations',
-                              suffix='20261224000000', country=poland, show_progress=False)
-        assert reindexer.evictions(0) == []
+        return Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
+                         suffix='20261224000000', country=poland, show_progress=False)
+
+    def test_a_broken_index_is_not_counted(self, poland):
+        # red, its only primary unassigned: a rebuild is how it is mended
+        assert self.failing(poland, 'red').evictions(0) == []
+
+    def test_a_count_that_fails_otherwise_is_not_nothing(self, poland):
+        # a busy cluster's timeout: counted as nothing, a pack would go
+        with pytest.raises(RuntimeError):
+            self.failing(poland, 'green').evictions(0)
 
     def test_nothing_served_nothing_in_the_way(self):
         assert self.reindexer(aliases={'locations-x': []}).evictions(0) == []
@@ -336,14 +349,15 @@ class TestTheLastCheckIsOfWhatWasBuilt:
 
             def evictions(self, documents):
                 checks.append(documents)
-                # nothing before the build; a pack loaded by the end of it
-                return [self.problem] if self.problem and len(checks) > 2 else []
+                # nothing before the build; a pack loaded after so many checks
+                return [self.problem] if self.problem and len(checks) > self.after else []
 
             def promote(self):
                 promoted.append(self.index.name)
                 return []
 
-        def go(problem=None, *args):
+        def go(problem=None, *args, after=2):
+            Built.after = after
             monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: [
                 Built('streets', None), Built('places', problem)])
             from django.core.management import call_command
@@ -353,13 +367,23 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         go.promoted = promoted
         return go
 
-    def test_the_type_that_would_evict_is_not_promoted(self, run):
+    def test_a_type_to_come_that_would_evict_stops_the_first(self, run):
         from django.core.management import CommandError
 
+        # a pack loaded once the run began: streets, built, pass, but places,
+        # still to build, would take the pack's out -- neither is promoted
         with pytest.raises(CommandError) as stopped:
             run('locations-places-pl-20261224000000: a country index')
-        # streets, built and checked first, kept: a run that stops days in
-        # keeps what it finished, as a failure in a later type always did
+        assert run.promoted == []
+        assert 'under no alias: locations-streets-20261224000000' in str(stopped.value)
+
+    def test_one_found_once_built_keeps_what_was_promoted(self, run):
+        from django.core.management import CommandError
+
+        # loaded once streets were promoted: they stay, as a failure in a
+        # later type always left them
+        with pytest.raises(CommandError) as stopped:
+            run('locations-places-pl-20261224000000: a country index', after=4)
         assert run.promoted == ['streets']
         assert 'Promoted before that: locations-streets-20261224000000.' in str(stopped.value)
         assert 'under no alias: locations-places-20261224000000' in str(stopped.value)

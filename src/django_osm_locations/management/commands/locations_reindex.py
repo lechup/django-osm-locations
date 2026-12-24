@@ -156,9 +156,11 @@ class Command(BaseCommand):
             raise CommandError(str(exc))
 
         guarded = not options.get('replace_all') and not options['no_promote']
+        rows = {}
         if guarded:
             # before hours of building, where the database says it already
-            found = evictions(targets)
+            rows = {reindexer.index.name: reindexer.database_count() for reindexer in targets}
+            found = evictions(targets, rows=rows)
             if found:
                 if options['dry_run']:
                     self.stdout.write(evictions_message(found, 'pass --replace-all'))
@@ -170,9 +172,9 @@ class Command(BaseCommand):
 
         failures = []
         promoted = []
-        for reindexer in targets:
+        for position, reindexer in enumerate(targets):
             name = reindexer.index.name
-            expected = reindexer.database_count()
+            expected = rows[name] if name in rows else reindexer.database_count()
             self.stdout.write('{}: {} rows in the database'.format(name, expected))
 
             reindexer.create()
@@ -207,8 +209,14 @@ class Command(BaseCommand):
 
             # once more with what was built, and what is served now: a pack
             # may have been loaded meanwhile. Each type as it is built, as
-            # before: a run that fails in addresses, days in, keeps the rest
-            found = evictions([reindexer], built=True) if guarded else {}
+            # before: a run that fails in addresses, days in, keeps the rest.
+            # And the types still to build, by the rows they will have: the
+            # countries, seeded in every database, pass on their own, and
+            # promoted would take a pack's country out before its streets stopped
+            found = {}
+            if guarded:
+                found = evictions([reindexer], built=True)
+                found.update(evictions(targets[position + 1:], rows=rows))
             if found:
                 raise CommandError(evictions_message(
                     found, 'run it again with --replace-all', [reindexer.index_name], promoted))

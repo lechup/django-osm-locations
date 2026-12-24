@@ -420,13 +420,23 @@ class Reindexer:
                     counted[name] = self.indexed_count(name)
                 except Exception:
                     # red or closed: nothing served to lose, and a rebuild is
-                    # how a broken index is mended -- it is not counted
-                    pass
+                    # how a broken index is mended -- it is not counted. Any
+                    # other failure, a timeout, is not a count of nothing
+                    if not self.unservable(name):
+                        raise
         served = sum(counted.values())
         if counted and documents * 2 < served:
             found.append('{}: {} documents served, {} from this database'.format(
                 ', '.join(sorted(counted)), served, documents))
         return found
+
+    def unservable(self, name):
+        """Whether an index is closed or red: one that serves nothing as it is."""
+        try:
+            rows = self.client.cat.indices(index=name, format='json', h='health,status')
+        except Exception:
+            return False
+        return any(row.get('health') == 'red' or row.get('status') == 'close' for row in rows)
 
     def promote(self):
         """
@@ -456,15 +466,22 @@ class Reindexer:
         return sorted(self.client.indices.get(index=pattern))
 
 
-def evictions(targets, built=False):
+def evictions(targets, built=False, rows=None):
     """
     ``{type: [why, ...]}`` of what promoting the rebuilds ``targets`` would
     take out of search (see Reindexer.evictions): with the rows the database
-    holds, before a build, or with what was ``built``.
+    holds, before a build -- ``rows``, ``{type: count}``, where counted
+    already -- or with what was ``built``.
     """
     found = {}
     for reindexer in targets:
-        why = reindexer.evictions(reindexer.indexed_count() if built else reindexer.database_count())
+        if built:
+            documents = reindexer.indexed_count()
+        elif rows is not None and reindexer.index.name in rows:
+            documents = rows[reindexer.index.name]
+        else:
+            documents = reindexer.database_count()
+        why = reindexer.evictions(documents)
         if why:
             found[reindexer.index.name] = why
     return found

@@ -164,7 +164,14 @@ class Command(BaseCommand):
 
         if not options['no_reindex']:
             self.stdout.write('Rebuilding the search index ...')
-            call_command('locations_reindex', replace_all=options['replace_all'])
+            try:
+                call_command('locations_reindex', replace_all=options['replace_all'])
+            except CommandError as stopped:
+                raise CommandError(
+                    '{}\nThe update itself is done: the extracts and the database hold the new '
+                    'data, and run again it finds nothing to download. Rebuild the search on its '
+                    'own: locations_reindex (make reindex), with --replace-all or --country '
+                    '<importer name>.'.format(stopped))
 
     @staticmethod
     def _check_the_rebuild():
