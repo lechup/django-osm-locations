@@ -183,12 +183,17 @@ class Command(BaseCommand):
 
         # by name only: the counts are of the database before the update
         found = {}
-        for reindexer in reindexers(show_progress=False):
-            names = reindexer.country_indexes_under_alias()
-            if names:
-                found[reindexer.index.name] = [
-                    '{}: a country index, which a rebuild of everything does not bring back'.format(name)
-                    for name in names]
+        try:
+            for reindexer in reindexers(show_progress=False):
+                why = reindexer.by_name()
+                if why:
+                    found[reindexer.index.name] = why
+        except Exception as error:
+            # the update itself needs no search; its rebuild at the end does
+            raise CommandError(
+                'Could not check what the rebuild at the end would replace ({}: {}). Start the '
+                'search cluster, or update without it, --no-reindex, and rebuild it later.'.format(
+                    type(error).__name__, error))
         if found:
             raise CommandError(evictions_message(
                 found, 'pass --replace-all (or --no-reindex, and rebuild by country)'))

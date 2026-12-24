@@ -293,8 +293,9 @@ class TestTheRebuildIsChecked:
             class index:
                 name = 'streets'
 
-            def country_indexes_under_alias(self):
-                return ['locations-streets-pl-20261217000000']
+            def by_name(self):
+                return ['locations-streets-pl-20261217000000: a country index, which a rebuild of '
+                        'everything does not bring back']
 
         with mock.patch('django_osm_locations.search.indexer.reindexers', return_value=[Reindexer()]):
             yield
@@ -304,6 +305,14 @@ class TestTheRebuildIsChecked:
         with pytest.raises(CommandError, match='locations-streets-pl-20261217000000: a country index'):
             run('isle-of-man')
         server.apply_diffs_to_file.assert_not_called()
+
+    def test_no_cluster_says_how_to_go_on(self, extract, replication):
+        def unreachable(**kwargs):
+            raise ConnectionError('localhost:59201')
+
+        with mock.patch('django_osm_locations.search.indexer.reindexers', side_effect=unreachable):
+            with pytest.raises(CommandError, match='--no-reindex'):
+                run('isle-of-man')
 
     def test_nothing_to_download_is_not_checked(self, extract, replication, in_the_way):
         # nothing rebuilt, so nothing to stop: a daily update of a current

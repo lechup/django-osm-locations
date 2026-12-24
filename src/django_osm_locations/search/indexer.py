@@ -406,6 +406,22 @@ class Reindexer:
         return sorted(name for name in self.aliased_indexes()
                       if name.startswith(stem) and name[len(stem):].isdigit())
 
+    def by_name(self):
+        """
+        What a rebuild of everything would evict, told by the names under the
+        alias alone: the country indexes, and more than one index of
+        everything, one of them a pack.
+        """
+        found = ['{}: a country index, which a rebuild of everything does not bring back'.format(name)
+                 for name in self.country_indexes_under_alias()]
+        everything = self.indexes_of_everything_under_alias()
+        if len(everything) > 1:
+            # one database builds one; more is a pack beside it, and the sum
+            # of both would hide a pack smaller than the database's own
+            found.append('{}: indexes of everything, more than one database builds -- one a pack, '
+                         'which a rebuild of everything replaces too'.format(', '.join(everything)))
+        return found
+
     def evictions(self, documents):
         """
         Why promoting this build, with ``documents`` in it, would take what is
@@ -419,14 +435,7 @@ class Reindexer:
         with or without a country in its name, or a country whose row the
         migrations seed in every database, rebuilt from none of its data.
         """
-        found = ['{}: a country index, which a rebuild of everything does not bring back'.format(name)
-                 for name in self.country_indexes_under_alias()]
-        everything = self.indexes_of_everything_under_alias()
-        if len(everything) > 1:
-            # one database builds one; more is a pack beside it, and the sum
-            # of both would hide a pack smaller than the database's own
-            found.append('{}: indexes of everything, more than one database builds -- one a pack, '
-                         'which a rebuild of everything replaces too'.format(', '.join(everything)))
+        found = self.by_name()
         counted = {}
         for name in self.aliased_indexes():
             if self.replaces(name):
