@@ -74,7 +74,8 @@ class Command(BaseCommand):
             help='Rebuild the index of everything even where that takes out of search '
                  'what this database does not hold (see locations_reindex --replace-all). '
                  'Without it the update stops before downloading anything where '
-                 'country indexes are under the aliases.',
+                 'the names under the aliases say so: country indexes, or more than '
+                 'one index of everything.',
         )
 
     def handle(self, *args, **options):
