@@ -462,21 +462,25 @@ def evictions(targets, built=False):
     return found
 
 
-def evictions_message(found, how, pending=()):
+def evictions_message(found, how, pending=(), promoted=()):
     """
     Why a rebuild stops before the aliases are touched, and what to do: ``how``
     to replace them anyway; ``pending``, the indexes built and left out of
-    search.
+    search; ``promoted``, those of the run already under their aliases.
     """
     lines = ['This rebuild would take what is served out of search, which this database '
              'does not hold -- packs loaded, countries built with --country, or a country '
              'rebuilt from none of its data:']
     for name in sorted(found):
         lines.extend('  {}: {}'.format(name, why) for why in found[name])
+    if promoted:
+        lines.append('Promoted before that: {}.'.format(', '.join(promoted)))
     if pending:
-        lines.append('Built and left out of search: {}. locations_index_cleanup --forward '
-                     '--country all puts an index of everything beside the countries.'.format(
-                         ', '.join(pending)))
+        # nothing promotes them as they are: locations_index_cleanup --forward
+        # needs one of their kind under the alias, and there is none
+        lines.append('Built and left out of search, under no alias: {}; '
+                     'locations_index_cleanup --list shows them, --delete removes them once '
+                     'superseded.'.format(', '.join(pending)))
     lines.append('Rebuild a country this database holds with --country <importer name>, '
                  'or {} to replace them anyway.'.format(how))
     return '\n'.join(lines)

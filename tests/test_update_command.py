@@ -291,6 +291,13 @@ class TestTheRebuildIsChecked:
             run('isle-of-man')
         server.apply_diffs_to_file.assert_not_called()
 
+    def test_nothing_to_download_is_not_checked(self, extract, replication, in_the_way):
+        # nothing rebuilt, so nothing to stop: a daily update of a current
+        # extract goes on saying so
+        server, _ = replication
+        server.get_state_info.return_value = FakeState(100)
+        assert 'already up to date' in run('isle-of-man')
+
     def test_replace_all_goes_on(self, extract, replication, in_the_way):
         with mock.patch('{}.Command._reimport'.format(UPDATE)), \
                 mock.patch('{}.call_command'.format(UPDATE)) as chained:

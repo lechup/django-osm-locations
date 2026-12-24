@@ -169,7 +169,7 @@ class Command(BaseCommand):
             return self._report(targets)
 
         failures = []
-        ready = []
+        promoted = []
         for reindexer in targets:
             name = reindexer.index.name
             expected = reindexer.database_count()
@@ -204,20 +204,17 @@ class Command(BaseCommand):
             if options['no_promote']:
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue
-            ready.append(reindexer)
 
-        # once more with what was built, and what is served now -- a pack may
-        # have been loaded meanwhile -- and for every type before any: a
-        # search with streets of one build and places of another is worse
-        found = evictions(ready, built=True) if guarded else {}
-        if found:
-            raise CommandError(evictions_message(
-                found, 'run it again with --replace-all', [r.index_name for r in ready]))
-        for reindexer in ready:
+            # once more with what was built, and what is served now: a pack
+            # may have been loaded meanwhile. Each type as it is built, as
+            # before: a run that fails in addresses, days in, keeps the rest
+            found = evictions([reindexer], built=True) if guarded else {}
+            if found:
+                raise CommandError(evictions_message(
+                    found, 'run it again with --replace-all', [reindexer.index_name], promoted))
             replaced = reindexer.promote()
-            self.stdout.write('{}: alias {} -> {}'.format(
-                reindexer.index.name, reindexer.alias, reindexer.index_name
-            ))
+            promoted.append(reindexer.index_name)
+            self.stdout.write('  alias {} -> {}'.format(reindexer.alias, reindexer.index_name))
             for old in replaced:
                 if old != reindexer.index_name:
                     self.stdout.write('  previous index kept: {}'.format(old))

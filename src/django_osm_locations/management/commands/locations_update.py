@@ -80,8 +80,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         utils, ReplicationServer = _load_replication()
         importer_command = ImportCommand()
-        if not options['no_reindex'] and not options['dry_run'] and not options['replace_all']:
-            self._check_the_rebuild()
+        # checked once, before the first download: an update with nothing to
+        # download rebuilds nothing, and needs no search cluster to say so
+        unchecked = not options['no_reindex'] and not options['dry_run'] and not options['replace_all']
 
         updated = []
         for country in options['country']:
@@ -121,6 +122,9 @@ class Command(BaseCommand):
                 if options['dry_run']:
                     self.stdout.write('  would download diffs and reimport')
                     continue
+                if unchecked:
+                    self._check_the_rebuild()
+                    unchecked = False
 
                 # libosmium picks the output format from the extension, so the
                 # temporary name has to keep a recognisable one

@@ -340,14 +340,23 @@ class TestTheLastCheckIsOfWhatWasBuilt:
 
             call_command('locations_reindex', *args)
             return promoted
+        go.promoted = promoted
         return go
 
-    def test_nothing_promoted_where_one_type_would_evict(self, run):
+    def test_the_type_that_would_evict_is_not_promoted(self, run):
         from django.core.management import CommandError
 
-        with pytest.raises(CommandError, match='Built and left out of search: locations-streets-'):
+        with pytest.raises(CommandError) as stopped:
             run('locations-places-pl-20261224000000: a country index')
-        # neither, not streets alone
+        # streets, built and checked first, kept: a run that stops days in
+        # keeps what it finished, as a failure in a later type always did
+        assert run.promoted == ['streets']
+        assert 'Promoted before that: locations-streets-20261224000000.' in str(stopped.value)
+        assert 'under no alias: locations-places-20261224000000' in str(stopped.value)
 
     def test_all_promoted_where_none_would(self, run):
         assert run() == ['streets', 'places']
+
+    def test_replace_all_is_not_checked(self, run):
+        assert run('locations-places-pl-20261224000000: a country index', '--replace-all') == \
+            ['streets', 'places']
