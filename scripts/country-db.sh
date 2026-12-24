@@ -128,6 +128,9 @@ if [ "$FROM" = import ] || [ "$FROM" = clip ]; then
     # pack of it is published: the report says how much they do, and what
     # holds the gaps. It stops nothing here; whoever publishes reads it.
     step "coverage $COUNTRY"
+    # a report of an earlier build would be read as this one's where the
+    # check fails: none, and the pack is held as not measured
+    rm -f "$LOGS/coverage-$ISO.json"
     guarded "coverage-$ISO" locations_check_coverage "$COUNTRY" --json "$LOGS/coverage-$ISO.json" \
         || echo "the coverage check failed: $LOGS/coverage-$ISO.log"
 fi
