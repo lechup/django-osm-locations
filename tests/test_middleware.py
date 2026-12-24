@@ -179,6 +179,13 @@ class TestWhatIsLeft:
         assert response.status_code == 200
         assert place.pk == old.pk
 
+    def test_of_namesakes_the_one_slugs_rank_first(self):
+        # in a database of Canada and then Britain, London is London, England
+        self.place('London', 'london', population=383000)
+        england = self.place('London', 'london', population=8900000)
+        response, place = self.answer('london.example.com')
+        assert (response.status_code, place.pk) == (200, england.pk)
+
     def test_of_two_merged_the_first_answers(self):
         first = self.place('Lipno Stare', 'lipno-stare')
         first.mark_as_merged()

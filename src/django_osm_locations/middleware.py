@@ -1,9 +1,15 @@
 from django.conf import settings
+from django.db.models import F
 from django.http import Http404, HttpResponsePermanentRedirect
 from django.utils.encoding import iri_to_uri
 
 from .conf import get_reserved_subdomains, old_slug_redirects
 from .models import Place
+
+#: Which of the rows with one slug answers: the one that keeps the bare slug
+#: when slugs are derived (locations_recalculate_slugs._rank), so London,
+#: England before London, Ontario, in a database holding both countries.
+RANK = (F('is_merged').asc(), F('population').desc(nulls_last=True), '-area', 'pk')
 
 
 class PlaceSubdomainMiddleware:
@@ -61,17 +67,17 @@ class PlaceSubdomainMiddleware:
         -- a merged duplicate and its place -- were a MultipleObjectsReturned,
         a 500. Where only merged rows have the slug, the first answers itself,
         as before. Of namesakes with one slug, in two countries of one
-        database, the first by id answers.
+        database, the one deriving slugs ranks first (``RANK``).
         """
         places = Place.objects.not_merged()
         try:
-            request.place = places.filter(slug=request.subdomain).order_by('pk').first()
+            request.place = places.filter(slug=request.subdomain).order_by(*RANK).first()
             if request.place is None:
                 # merged, at a slug of its own: it answers itself, as it did.
                 # A redirect to its survivor would be cached by browsers for a
                 # merge a later pack may undo
                 request.place = Place.objects.merged().filter(
-                    slug=request.subdomain).order_by('pk').first()
+                    slug=request.subdomain).order_by(*RANK).first()
             if request.place is None:
                 raise Http404('No place {}'.format(request.subdomain))
         except Http404:
@@ -92,7 +98,7 @@ class PlaceSubdomainMiddleware:
             parts = request.subdomain.split('-')
             if len(parts) == 2 and parts[0] and parts[1].isdigit():
                 # any row of the bare slug, merged too: it answers there
-                place = Place.objects.filter(slug=parts[0]).order_by('pk').first()
+                place = Place.objects.filter(slug=parts[0]).order_by(*RANK).first()
                 if place is not None:
                     request.place = place
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
