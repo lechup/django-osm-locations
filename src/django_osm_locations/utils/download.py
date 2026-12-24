@@ -48,6 +48,17 @@ MD5_LINE = re.compile(r'^\s*(?:([0-9a-fA-F]{32})\b|MD5 \(.*\) = ([0-9a-fA-F]{32}
 #: The suffix of a download in progress.
 PART = '.part'
 
+#: Beside an extract written through (mounted in place) until the write is done.
+INCOMPLETE = '.incomplete'
+
+
+def is_whole(osm_file):
+    """
+    Whether an extract is there to be read as complete: one being written
+    through, or left cut short so, is not, and is downloaded again.
+    """
+    return os.path.exists(osm_file) and not os.path.exists(osm_file + INCOMPLETE)
+
 
 def download_extract(osm_url, osm_file, say=print):
     """
@@ -217,13 +228,23 @@ class Part:
         self._close()
         if old is not None:
             keep_owner_and_mode(osm_file, old)
+        forget_incomplete(osm_file)
 
     def _copy_into(self, osm_file):
+        # 'wb' empties the old extract first: marked incomplete until the
+        # copy is whole, so one cut short there is not read as the country
         self._close()
+        with open(osm_file + INCOMPLETE, 'w') as marker:
+            marker.write('%s is being written, or was left cut short: it is downloaded again.\n'
+                         % osm_file)
+            marker.flush()
+            os.fsync(marker.fileno())
+        sync_directory(osm_file)
         with open(self.path, 'rb') as source, open(osm_file, 'wb') as target:
             shutil.copyfileobj(source, target, DOWNLOAD_CHUNK)
             target.flush()
             os.fsync(target.fileno())
+        forget_incomplete(osm_file)
         os.remove(self.path)
         self.path = None
 
@@ -244,6 +265,15 @@ class Part:
             pass
 
 
+def forget_incomplete(osm_file):
+    """The extract is whole: its mark, if any, goes."""
+    try:
+        os.remove(osm_file + INCOMPLETE)
+    except FileNotFoundError:
+        return
+    sync_directory(osm_file)
+
+
 def remove_stale_parts(osm_file, say=print):
     """
     Delete the ``.part`` files of runs killed mid-download, of any file in
@@ -261,7 +291,9 @@ def remove_stale_parts(osm_file, say=print):
             say("%s may be a live download, of another host, container, boot or run: delete "
                 "it if nothing is downloading %s." % (path, found.group('extract')))
             continue
-        if pid == os.getpid() or process_alive(pid):
+        # this run holds no .part while it cleans: one of its pid is a dead
+        # one's, of a namespace whose number came back
+        if process_alive(pid) and pid != os.getpid():
             continue
         try:
             os.remove(path)
@@ -315,6 +347,9 @@ def room_for(osm_file, size):
 
 
 def delete_first(osm_file):
+    if os.path.exists(osm_file + INCOMPLETE):
+        return ('the extract there was being written through and is cut short, marked so: '
+                'the next run downloads it again. Free some space first.')
     left = []
     for path, _ in parts_in(os.path.dirname(osm_file)):
         try:

@@ -3,6 +3,7 @@ import os
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
+from ...utils.download import is_whole
 from .importers import get_importer
 from .locations_import import Command as ImportCommand
 
@@ -92,9 +93,9 @@ class Command(BaseCommand):
                 raise CommandError("'{}' is not a known country".format(country))
 
             path = importer_command._get_osm_file_path(country)
-            if not os.path.exists(path):
+            if not is_whole(path):
                 raise CommandError(
-                    "No extract at {}. Run locations_import {} first.".format(path, country)
+                    "No whole extract at {}. Run locations_import {} first.".format(path, country)
                 )
 
             header = utils.get_replication_header(path)

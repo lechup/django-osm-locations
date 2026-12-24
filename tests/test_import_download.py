@@ -59,6 +59,15 @@ def served(monkeypatch):
     return answers
 
 
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """A request that is not the fake's fails rather than download a real extract."""
+    def refuse(self, request, **kwargs):
+        raise AssertionError('a test reached the network: {}'.format(request.url))
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', refuse)
+
+
 def dead_pid():
     """The pid of a process that has just ended, so of none."""
     import subprocess
@@ -275,6 +284,51 @@ def test_a_mounted_extract_is_written_through(served, tmp_path, monkeypatch):
     assert path.stat().st_ino == inode
     assert list(tmp_path.glob('*.part')) == []
     assert os.path.exists(path)
+
+
+def test_a_write_through_cut_short_is_not_whole(served, tmp_path, monkeypatch):
+    # killed at 40% of copying into a mounted extract: 'wb' had emptied it
+    import errno
+
+    from django_osm_locations.utils import download
+
+    def busy(source, target):
+        raise OSError(errno.EBUSY, 'Device or resource busy')
+
+    def killed(source, target, length):
+        target.write(source.read(2000))
+        raise KeyboardInterrupt
+
+    real_replace, real_copy = download.os.replace, download.shutil.copyfileobj
+    monkeypatch.setattr(download.os, 'replace', busy)
+    monkeypatch.setattr(download.shutil, 'copyfileobj', killed)
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    path.write_bytes(b'the old copy')
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    with pytest.raises(KeyboardInterrupt):
+        Command()._download(URL, str(path))
+    assert not download.is_whole(str(path))
+    assert list(tmp_path.glob('*.part')) == []
+    # downloaded again, whole: the mark goes (the fake server stays)
+    monkeypatch.setattr(download.os, 'replace', real_replace)
+    monkeypatch.setattr(download.shutil, 'copyfileobj', real_copy)
+    served['extract'] = [Answer(EXTRACT)]
+    Command()._download(URL, str(path))
+    assert download.is_whole(str(path))
+    assert path.read_bytes() == EXTRACT
+
+
+def test_a_part_of_this_runs_pid_is_a_dead_ones(served, tmp_path):
+    # a container restarted with the same pid, in a namespace whose number came back
+    import os
+
+    left = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', os.getpid())
+    left.write_bytes(b'x' * 3000)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert not left.exists()
 
 
 def test_a_directory_not_writable_is_said(served, tmp_path):
