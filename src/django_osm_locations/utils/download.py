@@ -16,7 +16,12 @@ its own owner whose process is gone: those of runs killed mid-download,
 which run no cleanup. One it cannot tell about (another owner's, one from
 before the boot, any where the host cannot be told for sure, or on Windows,
 where a process is not asked) it names instead, and names again where the
-disk is short.
+disk is short. The downloads of other threads of the process stay, and those
+of every folder of the data directory on the extract's filesystem count.
+
+An extract mounted in place as a file (a container's bind mount of it) is
+refused before it is downloaded: nothing can be moved over a mount, and
+writing through it would leave it cut where the write stops.
 """
 import errno
 import hashlib
@@ -48,30 +53,30 @@ MD5_LINE = re.compile(r'^\s*(?:([0-9a-fA-F]{32})\b|MD5 \(.*\) = ([0-9a-fA-F]{32}
 #: The suffix of a download in progress.
 PART = '.part'
 
-#: Beside an extract written through (mounted in place) until the write is done.
-INCOMPLETE = '.incomplete'
+#: The .part files this process holds open, for the cleanups of its other threads.
+HELD = set()
+
+MOUNTED = ('%s is mounted in place, as a file (a container\'s bind mount of it): a download '
+           'is moved over the extract once checked, which a mount refuses. Mount the directory '
+           'it is in instead.')
 
 
-def is_whole(osm_file):
-    """
-    Whether an extract is there to be read as complete: one being written
-    through, or left cut short so, is not, and is downloaded again.
-    """
-    return os.path.exists(osm_file) and not os.path.exists(osm_file + INCOMPLETE)
-
-
-def download_extract(osm_url, osm_file, say=print):
+def download_extract(osm_url, osm_file, say=print, data_dir=None):
     """
     Download ``osm_url`` to ``osm_file``; raise CommandError, leaving nothing
-    behind, where it does not arrive whole and matching.
+    behind, where it does not arrive whole and matching. The dead runs'
+    downloads in ``data_dir`` on its filesystem are cleaned too, as they take
+    its room.
     """
     import requests  # optional: only needed when actually downloading an extract
 
     # a link's target is replaced, on its own disk, not the link
     osm_file = os.path.realpath(osm_file)
+    if os.path.isfile(osm_file) and mounted_in_place(osm_file):
+        raise CommandError(MOUNTED % osm_file)
     expected = published_md5(osm_url, say)
     for attempt in (1, 2):
-        remove_stale_parts(osm_file, say)
+        remove_stale_parts(osm_file, say, data_dir)
         digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
         held = None
         try:
@@ -86,7 +91,7 @@ def download_extract(osm_url, osm_file, say=print):
                 say("Starting downloading %s (%s) to %s. It may take a while!" % (
                     osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
                     osm_file))
-                room_for(osm_file, int(size) if size else None)
+                room_for(osm_file, int(size) if size else None, data_dir)
                 held = Part(osm_file, say)
                 written = 0
                 for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
@@ -119,7 +124,7 @@ def download_extract(osm_url, osm_file, say=print):
                 raise CommandError('Could not download %s: %s' % (osm_url, error))
             if isinstance(error, OSError) and error.errno == errno.ENOSPC:
                 raise CommandError('The disk filled while %s downloaded, beside %s: %s' % (
-                    osm_url, osm_file, delete_first(osm_file)))
+                    osm_url, osm_file, delete_first(osm_file, data_dir)))
             raise
         # replaced while it downloaded, or its .md5 written before or after
         # it: downloaded again, once, against the .md5 now. A .md5 gone
@@ -171,9 +176,13 @@ def owner_token():
 
 
 def owner_known():
-    """Whether this host and boot can be told for sure: Linux's machine and boot ids read."""
-    _, machine, boot, _ = identity()
-    return bool(machine and boot)
+    """
+    Whether this host, boot and pid namespace can be told for sure: Linux's
+    machine and boot ids and the namespace read. Without the namespace, two
+    containers of the host's name and ids would be one owner.
+    """
+    _, machine, boot, namespace = identity()
+    return bool(machine and boot and namespace)
 
 
 #: A download in progress of any file: ``<file>.<owner>-<pid>.<random>.part``.
@@ -190,14 +199,18 @@ class Part:
         while True:
             path = os.path.join(directory, '%s.%s-%d.%s%s' % (
                 name, owner_token(), os.getpid(), secrets.token_hex(4), PART))
+            # held before it is made: another thread's cleanup sees it so
+            HELD.add(path)
             try:
                 # 0666 under the umask, as the kernel gives it: what opening
                 # the extract with 'wb' gave a new one
                 fd = os.open(path, flags, 0o666)
                 break
             except FileExistsError:
+                HELD.discard(path)
                 continue
             except PermissionError as error:
+                HELD.discard(path)
                 raise CommandError(
                     'Cannot write beside %s (%s): a download is written beside the extract and '
                     'moved over it once checked, so its directory has to be writable.' % (
@@ -217,36 +230,15 @@ class Part:
             raise CommandError('%s was deleted while it downloaded, by another run or by hand: '
                                'run the import again.' % self.path)
         except OSError as error:
-            if error.errno not in (errno.EBUSY, errno.EXDEV):
-                raise
-            # a file mounted in place (a container's bind mount) is not
-            # renamed over: the checked download is written through it, as
-            # opening it with 'wb' always did
-            self._copy_into(osm_file)
-            return
+            if error.errno in (errno.EBUSY, errno.EXDEV):
+                # a mount the probe did not see: the old extract stays whole
+                raise CommandError(MOUNTED % osm_file)
+            raise
+        HELD.discard(self.path)
         self.path = None
         self._close()
         if old is not None:
             keep_owner_and_mode(osm_file, old)
-        forget_incomplete(osm_file)
-
-    def _copy_into(self, osm_file):
-        # 'wb' empties the old extract first: marked incomplete until the
-        # copy is whole, so one cut short there is not read as the country
-        self._close()
-        with open(osm_file + INCOMPLETE, 'w') as marker:
-            marker.write('%s is being written, or was left cut short: it is downloaded again.\n'
-                         % osm_file)
-            marker.flush()
-            os.fsync(marker.fileno())
-        sync_directory(osm_file)
-        with open(self.path, 'rb') as source, open(osm_file, 'wb') as target:
-            shutil.copyfileobj(source, target, DOWNLOAD_CHUNK)
-            target.flush()
-            os.fsync(target.fileno())
-        forget_incomplete(osm_file)
-        os.remove(self.path)
-        self.path = None
 
     def discard(self):
         """Close it and delete it, whatever closing it says (a full disk does)."""
@@ -256,6 +248,7 @@ class Part:
                 os.remove(self.path)
             except FileNotFoundError:
                 pass
+            HELD.discard(self.path)
             self.path = None
 
     def _close(self):
@@ -265,45 +258,92 @@ class Part:
             pass
 
 
-def forget_incomplete(osm_file):
-    """The extract is whole: its mark, if any, goes."""
+def mounted_in_place(osm_file, mountinfo='/proc/self/mountinfo'):
+    """
+    Whether ``osm_file`` is itself a mount point -- a container's bind mount
+    of the file -- which a download cannot be moved over (Linux; elsewhere
+    the move says it).
+    """
     try:
-        os.remove(osm_file + INCOMPLETE)
-    except FileNotFoundError:
-        return
-    sync_directory(osm_file)
+        with open(mountinfo) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+
+    def unescaped(field):
+        # spaces, tabs, newlines and backslashes are written as octal escapes
+        return re.sub(r'\\([0-7]{3})', lambda found: chr(int(found.group(1), 8)), field)
+
+    for line in lines:
+        fields = line.split(' ')
+        if len(fields) > 4 and unescaped(fields[4]) == osm_file:
+            return True
+    return False
 
 
-def remove_stale_parts(osm_file, say=print):
+def remove_stale_parts(osm_file, say=print, data_dir=None):
     """
     Delete the ``.part`` files of runs killed mid-download, of any file in
-    the directory ``osm_file`` is downloaded to, as they take the room it is
-    measured by: those of this owner whose process is gone. Another owner's
-    -- another host's, container's, or this host's before its last boot --
-    or any where this host cannot be told for sure, or on Windows, are named
-    for whoever knows.
+    the directories whose room ``osm_file`` is measured by: those of this
+    owner whose process is gone. Another thread's of this process stays.
+    Another owner's -- another host's, container's, or this host's before
+    its last boot -- or any where this host cannot be told for sure, or on
+    Windows, are named for whoever knows.
     """
-    directory = os.path.dirname(osm_file)
     here, sure = owner_token(), owner_known() and not WINDOWS
-    for path, found in parts_in(directory):
-        pid = int(found.group('pid'))
-        if found.group('owner') != here or not sure:
-            say("%s may be a live download, of another host, container, boot or run: delete "
-                "it if nothing is downloading %s." % (path, found.group('extract')))
-            continue
-        # this run holds no .part while it cleans: one of its pid is a dead
-        # one's, of a namespace whose number came back
-        if process_alive(pid) and pid != os.getpid():
-            continue
+    for directory in directories_of(osm_file, data_dir):
+        for path, found in parts_in(directory):
+            if path in HELD:
+                continue   # another thread's download
+            pid = int(found.group('pid'))
+            if found.group('owner') != here or not sure:
+                say("%s may be a live download, of another host, container, boot or run: "
+                    "delete it if nothing is downloading %s." % (path, found.group('extract')))
+                continue
+            # not held: one of this pid is a dead one's, of a namespace
+            # whose number came back
+            if pid != os.getpid() and process_alive(pid):
+                continue
+            try:
+                os.remove(path)
+            except OSError:
+                pass   # gone meanwhile, or not ours to delete
+
+
+def directories_of(osm_file, data_dir=None):
+    """
+    The directories whose downloads take the room ``osm_file`` is measured
+    by: its own, and those of the data directory on its filesystem, as the
+    extracts of one data directory sit in folders of their regions.
+    """
+    own = os.path.dirname(osm_file)
+    found = [own]
+    if not data_dir:
+        return found
+    try:
+        device = os.stat(own).st_dev
+    except OSError:
+        return found
+    for root, folders, _ in os.walk(os.path.realpath(data_dir)):
         try:
-            os.remove(path)
+            same = os.stat(root).st_dev == device
         except OSError:
-            pass   # gone meanwhile, or not ours to delete
+            same = False
+        if not same:
+            folders[:] = []   # another filesystem: its room is its own
+            continue
+        if root != own:
+            found.append(root)
+    return found
 
 
 def parts_in(directory):
     """``(path, match)`` of every download in progress, live or dead, in ``directory``."""
-    for entry in sorted(os.listdir(directory)):
+    try:
+        entries = sorted(os.listdir(directory))
+    except OSError:
+        return   # gone, or not ours to read
+    for entry in entries:
         found = PART_NAME.match(entry)
         if found:
             yield os.path.join(directory, entry), found
@@ -336,26 +376,27 @@ def keep_owner_and_mode(osm_file, old):
             pass   # not a group of this user's
 
 
-def room_for(osm_file, size):
+def room_for(osm_file, size, data_dir=None):
     """Stop before a download the disk has no room for, beside the copy it replaces."""
     if size is None:
         return
     free = shutil.disk_usage(os.path.dirname(osm_file)).free
     if free < size:
         raise CommandError('%s needs %.0f MB, and %.0f MB are free: %s' % (
-            os.path.basename(osm_file), size / 1048576, free / 1048576, delete_first(osm_file)))
+            os.path.basename(osm_file), size / 1048576, free / 1048576,
+            delete_first(osm_file, data_dir)))
 
 
-def delete_first(osm_file):
-    if os.path.exists(osm_file + INCOMPLETE):
-        return ('the extract there was being written through and is cut short, marked so: '
-                'the next run downloads it again. Free some space first.')
+def delete_first(osm_file, data_dir=None):
     left = []
-    for path, _ in parts_in(os.path.dirname(osm_file)):
-        try:
-            left.append('%s (%.0f MB)' % (path, os.path.getsize(path) / 1048576))
-        except OSError:
-            pass
+    for directory in directories_of(osm_file, data_dir):
+        for path, _ in parts_in(directory):
+            if path in HELD:
+                continue
+            try:
+                left.append('%s (%.0f MB)' % (path, os.path.getsize(path) / 1048576))
+            except OSError:
+                pass
     if left:
         # the space a dead run left, before the extract that is good
         return ('downloads left in progress take room there: %s. Delete those no run is '

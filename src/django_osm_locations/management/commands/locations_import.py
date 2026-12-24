@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
 from ...conf import get_data_dir
-from ...utils.download import download_extract, is_whole
+from ...utils.download import download_extract
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
@@ -133,7 +133,7 @@ class Command(BaseCommand):
         if not extras:
             return main
         for url, path in extras:
-            if not is_whole(path) or update:
+            if not os.path.exists(path) or update:
                 self._download(url, path)
         sources = [main] + [path for _, path in extras]
         merged = self._merged_osm_file_path(country)
@@ -159,7 +159,7 @@ class Command(BaseCommand):
         for fill in importer.borders_fill_from:
             fill_path, _, fill_name = fill.rpartition('/')
             local = os.path.join(self.data_dir, fill_path, self._get_osm_file_name(fill_name))
-            if not is_whole(local) or update:
+            if not os.path.exists(local) or update:
                 os.makedirs(os.path.dirname(local), exist_ok=True)
                 self._download(self.osm_repository_url % {
                     'country_path': fill_path + '/', 'file_name': self._get_osm_file_name(fill_name)},
@@ -168,7 +168,7 @@ class Command(BaseCommand):
         # a neighbour added since the borders were read means reading them again
         rebuild = rebuild or is_stale(borders, fills)
         if rebuild:
-            if not is_whole(whole) or update:
+            if not os.path.exists(whole) or update:
                 self._download(self.osm_repository_url % {
                     'country_path': path + '/', 'file_name': self._get_osm_file_name(name)}, whole)
             print("Reading the borders out of %s ..." % os.path.basename(whole))
@@ -190,7 +190,7 @@ class Command(BaseCommand):
 
     def _download(self, osm_url, osm_file):
         """Download an extract, whole and matching its .md5 (see utils.download)."""
-        return download_extract(osm_url, osm_file)
+        return download_extract(osm_url, osm_file, data_dir=self.data_dir)
 
     @classmethod
     def is_country_defined(cls, country):
@@ -231,7 +231,7 @@ class Command(BaseCommand):
                 self.ensure_country(get_importer(name))
 
             for osm_repository_country in countries:
-                is_osm_file_downloaded = is_whole(
+                is_osm_file_downloaded = os.path.exists(
                     self._get_osm_file_path(osm_repository_country)
                 )
 

@@ -60,6 +60,12 @@ def served(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def data_dir_of_the_test(settings, tmp_path):
+    """The data directory whose dead downloads are cleaned is the test's own."""
+    settings.LOCATIONS_DATA_DIR = str(tmp_path)
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     """A request that is not the fake's fails rather than download a real extract."""
     def refuse(self, request, **kwargs):
@@ -263,62 +269,6 @@ def test_a_container_with_the_hosts_name_is_another_owner(monkeypatch):
     assert download.owner_token().split('_')[0] == here.split('_')[0]
 
 
-def test_a_mounted_extract_is_written_through(served, tmp_path, monkeypatch):
-    # docker -v germany.pbf:/app/osm_data/germany-latest.osm.pbf: no rename over a mount
-    import errno
-    import os
-
-    from django_osm_locations.utils import download
-
-    def busy(source, target):
-        raise OSError(errno.EBUSY, 'Device or resource busy')
-
-    monkeypatch.setattr(download.os, 'replace', busy)
-    path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    path.write_bytes(b'the old copy')
-    inode = path.stat().st_ino
-    served['extract'] = [Answer(EXTRACT)]
-    served['md5'] = [checksum(EXTRACT)]
-    Command()._download(URL, str(path))
-    assert path.read_bytes() == EXTRACT
-    assert path.stat().st_ino == inode
-    assert list(tmp_path.glob('*.part')) == []
-    assert os.path.exists(path)
-
-
-def test_a_write_through_cut_short_is_not_whole(served, tmp_path, monkeypatch):
-    # killed at 40% of copying into a mounted extract: 'wb' had emptied it
-    import errno
-
-    from django_osm_locations.utils import download
-
-    def busy(source, target):
-        raise OSError(errno.EBUSY, 'Device or resource busy')
-
-    def killed(source, target, length):
-        target.write(source.read(2000))
-        raise KeyboardInterrupt
-
-    real_replace, real_copy = download.os.replace, download.shutil.copyfileobj
-    monkeypatch.setattr(download.os, 'replace', busy)
-    monkeypatch.setattr(download.shutil, 'copyfileobj', killed)
-    path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    path.write_bytes(b'the old copy')
-    served['extract'] = [Answer(EXTRACT)]
-    served['md5'] = [checksum(EXTRACT)]
-    with pytest.raises(KeyboardInterrupt):
-        Command()._download(URL, str(path))
-    assert not download.is_whole(str(path))
-    assert list(tmp_path.glob('*.part')) == []
-    # downloaded again, whole: the mark goes (the fake server stays)
-    monkeypatch.setattr(download.os, 'replace', real_replace)
-    monkeypatch.setattr(download.shutil, 'copyfileobj', real_copy)
-    served['extract'] = [Answer(EXTRACT)]
-    Command()._download(URL, str(path))
-    assert download.is_whole(str(path))
-    assert path.read_bytes() == EXTRACT
-
-
 def test_a_part_of_this_runs_pid_is_a_dead_ones(served, tmp_path):
     # a container restarted with the same pid, in a namespace whose number came back
     import os
@@ -329,6 +279,114 @@ def test_a_part_of_this_runs_pid_is_a_dead_ones(served, tmp_path):
     served['md5'] = [checksum(EXTRACT)]
     Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
     assert not left.exists()
+
+
+def test_a_mounted_extract_is_refused_before_it_downloads(served, tmp_path, monkeypatch):
+    # docker -v germany.pbf:/app/osm_data/germany-latest.osm.pbf
+    from django_osm_locations.utils import download
+
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    path.write_bytes(b'the old copy')
+    monkeypatch.setattr(download, 'mounted_in_place', lambda found: found == str(path))
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    with pytest.raises(CommandError, match='Mount the directory'):
+        Command()._download(URL, str(path))
+    assert served['asked'] == []
+    assert path.read_bytes() == b'the old copy'
+
+
+def test_a_mount_the_move_finds_is_said_and_the_extract_kept(served, tmp_path, monkeypatch):
+    import errno
+
+    from django_osm_locations.utils import download
+
+    def busy(source, target):
+        raise OSError(errno.EBUSY, 'Device or resource busy')
+
+    monkeypatch.setattr(download.os, 'replace', busy)
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    path.write_bytes(b'the old copy')
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    with pytest.raises(CommandError, match='mounted in place'):
+        Command()._download(URL, str(path))
+    assert path.read_bytes() == b'the old copy'
+    assert list(tmp_path.glob('*.part')) == []
+    assert download.HELD == set()
+
+
+def test_a_mount_is_read_from_the_mount_table(tmp_path):
+    from django_osm_locations.utils import download
+
+    table = tmp_path / 'mountinfo'
+    table.write_text(
+        '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n'
+        '412 22 8:1 /data/de.pbf /app/osm\\040data/germany-latest.osm.pbf rw - ext4 /dev/sda1 rw\n')
+    assert download.mounted_in_place('/app/osm data/germany-latest.osm.pbf', str(table))
+    assert not download.mounted_in_place('/app/osm data/france-latest.osm.pbf', str(table))
+    assert not download.mounted_in_place('/x', str(tmp_path / 'none'))
+
+
+def test_another_threads_part_stays(tmp_path):
+    # two threads of one process import Italy and Austria into one directory
+    from django_osm_locations.utils import download
+
+    held = download.Part(str(tmp_path / 'italy-latest.osm.pbf'))
+    try:
+        download.remove_stale_parts(str(tmp_path / 'austria-latest.osm.pbf'))
+        assert (tmp_path / held.path).exists()
+    finally:
+        held.discard()
+    assert download.HELD == set()
+
+
+def test_without_the_pid_namespace_nothing_is_deleted(served, tmp_path, monkeypatch, capsys):
+    # two containers of the host's name and ids, where the namespace is not read
+    from django_osm_locations.utils import download
+
+    name, machine, boot, _ = download.identity()
+    monkeypatch.setattr(download, 'identity', lambda: (name, machine or 'm', boot or 'b', ''))
+    left = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', dead_pid())
+    left.write_bytes(b'x' * 3000)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+    assert left.exists()
+    assert 'may be a live download' in capsys.readouterr().out
+
+
+def test_a_dead_part_in_another_folder_of_the_data_dir_is_cleaned(served, tmp_path):
+    # a killed download of the whole US, then a state's into north-america/us
+    from django_osm_locations.utils import download
+
+    (tmp_path / 'north-america' / 'us').mkdir(parents=True)
+    left = part_of(tmp_path / 'north-america', 'us-latest.osm.pbf', dead_pid())
+    left.write_bytes(b'x' * 3000)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'north-america' / 'us' / 'wyoming-latest.osm.pbf'
+    download.download_extract(URL, str(path), data_dir=str(tmp_path))
+    assert not left.exists()
+    assert path.read_bytes() == EXTRACT
+
+
+def test_short_of_room_the_parts_of_other_folders_are_named(served, tmp_path, monkeypatch):
+    from collections import namedtuple
+
+    from django_osm_locations.utils import download
+
+    (tmp_path / 'north-america' / 'us').mkdir(parents=True)
+    theirs = part_of(tmp_path / 'north-america', 'us-latest.osm.pbf', 1, host='container_abc12345')
+    theirs.write_bytes(b'x' * 3000)
+    usage = namedtuple('usage', 'total used free')
+    monkeypatch.setattr(download.shutil, 'disk_usage', lambda where: usage(10 ** 9, 0, 1000))
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    with pytest.raises(CommandError) as stopped:
+        download.download_extract(URL, str(tmp_path / 'north-america' / 'us' / 'wyoming-latest.osm.pbf'),
+                                  data_dir=str(tmp_path))
+    assert str(theirs) in str(stopped.value)
 
 
 def test_a_directory_not_writable_is_said(served, tmp_path):
