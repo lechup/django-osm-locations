@@ -398,6 +398,14 @@ class Reindexer:
                 found.append(name)
         return found
 
+    def indexes_of_everything_under_alias(self):
+        """For a rebuild of everything, the token-less indexes under the alias, <stem><digits>."""
+        if self.country is not None:
+            return []
+        stem = '{}-'.format(self.alias)
+        return sorted(name for name in self.aliased_indexes()
+                      if name.startswith(stem) and name[len(stem):].isdigit())
+
     def evictions(self, documents):
         """
         Why promoting this build, with ``documents`` in it, would take what is
@@ -413,6 +421,12 @@ class Reindexer:
         """
         found = ['{}: a country index, which a rebuild of everything does not bring back'.format(name)
                  for name in self.country_indexes_under_alias()]
+        everything = self.indexes_of_everything_under_alias()
+        if len(everything) > 1:
+            # one database builds one; more is a pack beside it, and the sum
+            # of both would hide a pack smaller than the database's own
+            found.append('{}: indexes of everything, more than one database builds -- one a pack, '
+                         'which a rebuild of everything replaces too'.format(', '.join(everything)))
         counted = {}
         for name in self.aliased_indexes():
             if self.replaces(name):

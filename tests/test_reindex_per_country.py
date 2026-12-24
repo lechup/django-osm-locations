@@ -236,6 +236,16 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
         assert self.reindexer(index='places', aliases=aliases, counts=counts).evictions(3) == [
             'locations-places-20261201000000: 40000 documents served, 3 from this database']
 
+    def test_two_indexes_of_everything(self):
+        # the database's own and a pack's: summed, a pack smaller than the
+        # database's own index passed the content rule
+        aliases = {'locations-places': ['locations-places-20261201000000', 'locations-places-20261224000000']}
+        counts = {'locations-places-20261201000000': 20000, 'locations-places-20261224000000': 50000}
+        why = self.reindexer(index='places', aliases=aliases, counts=counts).evictions(50000)
+        assert why == ['locations-places-20261201000000, locations-places-20261224000000: indexes of '
+                       'everything, more than one database builds -- one a pack, which a rebuild of '
+                       'everything replaces too']
+
     def test_some_rows_fewer_is_a_rebuild(self):
         assert self.reindexer(index='places').evictions(25) == []
 
@@ -380,9 +390,9 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             def delete(self):
                 deleted.append(self.index_name)
 
-        def go(problem=None, *args, after=2, short=()):
+        def go(problem=None, *args, after=2, short=(), problem_on='places'):
             Built.after = after
-            built = [Built('streets', None), Built('places', problem)]
+            built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
             for each in built:
                 if each.index.name in short:
                     each.indexed_count = lambda: 2
@@ -393,6 +403,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             return promoted
         go.promoted = promoted
         go.deleted = deleted
+        go.checks = checks
         return go
 
     def test_a_type_to_come_that_would_evict_stops_the_first(self, run):
@@ -452,6 +463,24 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         assert run.deleted == []
         assert 'Built and kept, under no alias: locations-places-20261224000000' in message
         assert '--replace-all' not in message
+
+    def test_a_look_ahead_that_fails_keeps_what_was_found(self, run, monkeypatch):
+        from django.core.management import CommandError
+        from django_osm_locations.management.commands import locations_reindex as command
+
+        real = command.evictions
+
+        def ahead_fails(targets, built=False, rows=None):
+            if not built and rows is not None and len(run.checks) > 2:
+                raise RuntimeError('ConnectionTimeout')
+            return real(targets, built=built, rows=rows)
+
+        monkeypatch.setattr(command, 'evictions', ahead_fails)
+        with pytest.raises(CommandError) as stopped:
+            run('locations-streets-pl-20261224000000: a country index', short=(), after=2, problem_on='streets')
+        # streets' own check found the pack: refused and deleted, not kept
+        assert run.deleted == ['locations-streets-20261224000000']
+        assert 'Built, refused and deleted' in str(stopped.value)
 
     def test_all_promoted_where_none_would(self, run):
         assert run() == ['streets', 'places']

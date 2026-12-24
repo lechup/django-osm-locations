@@ -220,17 +220,15 @@ class Command(BaseCommand):
             if guarded:
                 try:
                     found = evictions([reindexer], built=True)
+                except Exception as error:
+                    self._unchecked(reindexer, error, promoted, failures)
+                try:
                     found.update(evictions(targets[position + 1:], rows=rows))
                 except Exception as error:
-                    # kept: nothing found wrong with it. But it is the newest
-                    # of its kind, and --forward would promote it unchecked
-                    raise CommandError(
-                        'Could not check what promoting {} would replace ({}: {}). {}It is kept, '
-                        'under no alias; locations_index_cleanup --forward would promote it '
-                        'without this check. Run the rebuild again once the cluster answers.{}'.format(
-                            reindexer.index_name, type(error).__name__, error,
-                            'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else '',
-                            self._short(failures)))
+                    # what this type's own check found stands: refused
+                    # below, deleted; with nothing found, kept
+                    if not found or only_uncounted(found):
+                        self._unchecked(reindexer, error, promoted, failures)
             if found and only_uncounted(found):
                 # nothing found wrong with the build, only not looked for:
                 # kept, as days of addresses are not deleted for a timeout
@@ -253,6 +251,17 @@ class Command(BaseCommand):
             raise CommandError(
                 'Reindex incomplete:\n  ' + '\n  '.join(failures)
             )
+
+    def _unchecked(self, reindexer, error, promoted, failures):
+        """Stop where the check itself failed: the build kept, nothing found wrong with it."""
+        # it is the newest of its kind, and --forward would promote it unchecked
+        raise CommandError(
+            'Could not check what promoting {} would replace ({}: {}). {}It is kept, '
+            'under no alias; locations_index_cleanup --forward would promote it '
+            'without this check. Run the rebuild again once the cluster answers.{}'.format(
+                reindexer.index_name, type(error).__name__, error,
+                'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else '',
+                self._short(failures)))
 
     @staticmethod
     def _short(failures):
