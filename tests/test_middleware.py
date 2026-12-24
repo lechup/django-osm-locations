@@ -191,6 +191,23 @@ class TestWhatIsLeft:
         with pytest.raises(Http404):
             self.answer('nowa-wies-25986049.example.com')
 
+    def test_an_old_slug_of_one_word_goes_to_the_bare_one(self):
+        # as it always did, where OldSlugRedirectMiddleware is not there to say
+        self.place('Wieliczka', 'wieliczka')
+        response, _ = self.answer('wieliczka-25986049.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://wieliczka.example.com/'
+
+    def test_merged_into_a_namesake_not_first_answers_here(self):
+        # Lipno in Czechia has the lower id: the redirect would land there
+        self.place('Lipno', 'lipno')
+        polish = self.place('Lipno', 'lipno')
+        old = self.place('Lipno Stare', 'lipno-stare')
+        old.mark_as_merged(polish)
+        response, place = self.answer('lipno-stare.example.com')
+        assert response.status_code == 200
+        assert place.pk == polish.pk
+
     def test_a_number_is(self):
         self.place('Bielsko-Biała', 'bielsko-biala')
         response, _ = self.answer('bielsko-biala-2.example.com')

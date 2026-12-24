@@ -76,6 +76,11 @@ class PlaceSubdomainMiddleware:
                 target = merged and merged.merged_into_id and \
                     places.filter(pk=merged.merged_into_id).first()
                 if target and target.slug != request.subdomain:
+                    # to its slug where that answers with it; where a namesake
+                    # first by id would answer instead, it answers here
+                    if places.filter(slug=target.slug).order_by('pk').first() != target:
+                        request.place = target
+                        return None
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), target.slug, settings.ROOT_URL,
                         request.get_full_path()))
@@ -93,10 +98,14 @@ class PlaceSubdomainMiddleware:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
                         request.get_full_path()))
-            # krakow-2 is a suffixed Kraków; milton-keynes is not Milton, nor
-            # nowa-wies-25986049, an old slug by OSM id, the biggest Nowa Wieś
+            # krakow-2 and bielsko-biala-2 are suffixed; wieliczka-25986049, an
+            # old slug by OSM id, goes to the bare slug as it always did, but
+            # milton-keynes is not Milton, nor nowa-wies-25986049 the biggest
+            # Nowa Wieś of hundreds
             parts = request.subdomain.rsplit('-', 1)
-            if len(parts) == 2 and parts[0] and re.fullmatch(r'\d{1,3}', parts[1]):
+            counter = len(parts) == 2 and re.fullmatch(r'\d{1,3}', parts[1])
+            one_word = len(parts) == 2 and '-' not in parts[0] and parts[1].isdigit()
+            if len(parts) == 2 and parts[0] and (counter or one_word):
                 place = places.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
                     request.place = place
