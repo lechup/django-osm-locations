@@ -117,7 +117,8 @@ GeoDjango still needs GDAL and GEOS to load — for example the query parsing,
 scoring, host parsing and importer tag predicates:
 
 ```bash
-pytest tests/test_queries.py tests/test_scoring.py tests/test_middleware.py tests/test_importers.py
+pytest tests/test_queries.py tests/test_scoring.py tests/test_middleware.py tests/test_importers.py \
+    -m 'not django_db and not search'    # the middleware's place lookups need the database
 ```
 
 CI (`.github/workflows/tests.yml`) runs `pytest` and then `pytest -m search`
