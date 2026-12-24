@@ -167,11 +167,11 @@ class Command(BaseCommand):
             try:
                 call_command('locations_reindex', replace_all=options['replace_all'])
             except CommandError as stopped:
+                # what to rebuild with is the rebuild's to say, above
                 raise CommandError(
                     '{}\nThe update itself is done: the extracts and the database hold the new '
                     'data, and run again it finds nothing to download. Rebuild the search on its '
-                    'own: locations_reindex (make reindex), with --replace-all or --country '
-                    '<importer name>.'.format(stopped))
+                    'own, with locations_reindex (make reindex).'.format(stopped))
 
     @staticmethod
     def _check_the_rebuild():

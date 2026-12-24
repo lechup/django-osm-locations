@@ -228,21 +228,43 @@ class Command(BaseCommand):
         """
         from ...search.snapshots import _alias_for
 
-        away = []
+        def token(index, alias):
+            # us-ca of <alias>-us-ca-<stamp>; '' of an index of everything
+            rest = index[len(alias) + 1:]
+            return rest.rsplit('-', 1)[0] if '-' in rest else ''
+
+        away, replaced, beside = [], set(), set()
         for index in indexes:
             alias = _alias_for(index, prefix)
-            if alias and not (client.indices.exists_alias(name=alias)
-                              and index in client.indices.get_alias(name=alias)):
-                away.append(index)
+            served = set(client.indices.get_alias(name=alias)) if alias and \
+                client.indices.exists_alias(name=alias) else set()
+            if not alias or index in served:
+                continue
+            away.append(index)
+            for other in served:
+                if token(other, alias) == token(index, alias):
+                    replaced.add(other)
+                elif not token(other, alias):
+                    beside.add(other)
         if not away:
             self.stdout.write('{}: already loaded'.format(name))
             return
+        # what loading it again does to what answers now, which is the
+        # person's to weigh: the same part is retired, deleted; an index of
+        # everything stays, and holds the country too
+        then = ''
+        if replaced:
+            then += (' Loaded again, it replaces what answers for it now, which is then deleted: '
+                     '{}.'.format(', '.join(sorted(replaced))))
+        if beside:
+            then += (' It would answer beside an index of everything, which holds its country '
+                     'too, so twice: {}.'.format(', '.join(sorted(beside))))
         # every index of it: one left in the cluster stops the load as partial
         raise self.NotSearched(
             '{} is in the cluster, but under no alias, so not searched: {}. Something took it out '
             'of search -- a rebuild of everything, a rollback, a newer pack -- and loading it '
             'again changes nothing while it is there. To serve it again, delete every index of it '
-            '(DELETE /{}) and load it again.'.format(name, ', '.join(away), ','.join(indexes)))
+            '(DELETE /{}) and load it again.{}'.format(name, ', '.join(away), ','.join(indexes), then))
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

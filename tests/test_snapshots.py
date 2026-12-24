@@ -1110,6 +1110,8 @@ class TestASiteOfItsOwnPrefix:
         assert 'under no alias, so not searched: {}, {}'.format(self.LOADED[0], self.LOADED[2]) in message
         # all of it: one left behind stops the next load as partly loaded
         assert 'DELETE /{}'.format(','.join(self.LOADED)) in message
+        # nothing about what answers now: nothing else is under those aliases
+        assert 'replaces what answers' not in message and 'beside an index' not in message
         # nothing put back: what answers instead was chosen
         assert client.snapshot.restored == []
         assert client.indices.alias_actions == []
@@ -1122,6 +1124,33 @@ class TestASiteOfItsOwnPrefix:
         with pytest.raises(CommandError, match='Partly loaded: locations-de-place-subareas'):
             self._load(monkeypatch, client)
         assert client.snapshot.restored == []
+
+
+class TestWhatLoadingAgainDoes:
+    """The stop for a pack off its aliases says what loading it again would do to what answers now."""
+
+    LOADED, PACKED = TestASiteOfItsOwnPrefix.LOADED, TestASiteOfItsOwnPrefix.PACKED
+    _load = TestASiteOfItsOwnPrefix._load
+
+    def stop(self, monkeypatch, aliases):
+        from django.core.management.base import CommandError
+
+        client = FakeClient(aliases=aliases, existing=self.LOADED + sorted(
+            {index for served in aliases.values() for index in served}))
+        with pytest.raises(CommandError) as stopped:
+            self._load(monkeypatch, client)
+        return str(stopped.value)
+
+    def test_a_newer_build_of_it_is_replaced_and_deleted(self, monkeypatch):
+        newer = 'locations-de-places-de-20261222000000'
+        message = self.stop(monkeypatch, {'locations-de-places': [newer]})
+        assert 'replaces what answers for it now, which is then deleted: {}'.format(newer) in message
+
+    def test_an_index_of_everything_answers_twice(self, monkeypatch):
+        everything = 'locations-de-places-20261224000000'
+        message = self.stop(monkeypatch, {'locations-de-places': [everything]})
+        assert 'beside an index of everything, which holds its country too, so twice: {}'.format(
+            everything) in message
 
 
 class TestAGroupWithAPartOutOfSearch:
