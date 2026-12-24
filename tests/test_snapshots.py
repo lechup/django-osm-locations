@@ -1108,7 +1108,8 @@ class TestASiteOfItsOwnPrefix:
             self._load(monkeypatch, client)
         message = str(stopped.value)
         assert 'under no alias, so not searched: {}, {}'.format(self.LOADED[0], self.LOADED[2]) in message
-        assert 'DELETE /{},{}'.format(self.LOADED[0], self.LOADED[2]) in message
+        # all of it: one left behind stops the next load as partly loaded
+        assert 'DELETE /{}'.format(','.join(self.LOADED)) in message
         # nothing put back: what answers instead was chosen
         assert client.snapshot.restored == []
         assert client.indices.alias_actions == []
@@ -1121,3 +1122,28 @@ class TestASiteOfItsOwnPrefix:
         with pytest.raises(CommandError, match='Partly loaded: locations-de-place-subareas'):
             self._load(monkeypatch, client)
         assert client.snapshot.restored == []
+
+
+class TestAGroupWithAPartOutOfSearch:
+    """One state loaded and out of search does not keep the next from loading."""
+
+    def test_the_rest_are_loaded_and_it_is_said_at_the_end(self, monkeypatch):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        loaded = []
+
+        def load(self, client, prefix, directory, name, options):
+            if directory == 'us-al':
+                raise command.Command.NotSearched('us-al-2026-10-18 is in the cluster, but under no alias')
+            loaded.append(directory)
+
+        monkeypatch.setattr(command, 'get_client', lambda: None)
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: 'locations')
+        monkeypatch.setattr(command.Command, '_load', load)
+        monkeypatch.setattr(command.Command, 'group_directories',
+                            staticmethod(lambda group, host_root: ['us-al', 'us-wy']))
+        with pytest.raises(CommandError, match='us-al-2026-10-18 is in the cluster, but under no alias'):
+            call_command('locations_import_snapshot', '--group', 'us')
+        assert loaded == ['us-wy']

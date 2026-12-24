@@ -140,8 +140,20 @@ class Command(BaseCommand):
         if not directories:
             # not unpacked here, or unpacked where only the cluster can see
             directories = [target]
+        # a part loaded and out of search does not stop the rest: said at the end
+        unsearched = []
         for directory in directories:
-            self._load(client, prefix, directory, None, options)
+            try:
+                self._load(client, prefix, directory, None, options)
+            except self.NotSearched as error:
+                if len(directories) == 1:
+                    raise
+                unsearched.append(str(error))
+        if unsearched:
+            raise CommandError('\n'.join(unsearched))
+
+    class NotSearched(CommandError):
+        """A pack in the cluster with indexes under no alias."""
 
     def _register(self, client, directory, options):
         repository, location = repository_for(directory, root=options['root'])
@@ -225,11 +237,12 @@ class Command(BaseCommand):
         if not away:
             self.stdout.write('{}: already loaded'.format(name))
             return
-        raise CommandError(
+        # every index of it: one left in the cluster stops the load as partial
+        raise self.NotSearched(
             '{} is in the cluster, but under no alias, so not searched: {}. Something took it out '
             'of search -- a rebuild of everything, a rollback, a newer pack -- and loading it '
-            'again changes nothing while these are there. To serve it again, delete them '
-            '(DELETE /{}) and load it again.'.format(name, ', '.join(away), ','.join(away)))
+            'again changes nothing while it is there. To serve it again, delete every index of it '
+            '(DELETE /{}) and load it again.'.format(name, ', '.join(away), ','.join(indexes)))
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

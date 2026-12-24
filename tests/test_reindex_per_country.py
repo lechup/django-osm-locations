@@ -239,6 +239,13 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
     def test_some_rows_fewer_is_a_rebuild(self):
         assert self.reindexer(index='places').evictions(25) == []
 
+    def test_a_small_pack_and_none_of_its_data(self, poland):
+        # the Vatican's: under a hundred of a type, and the build has none
+        aliases = {'locations-streets': ['locations-streets-pl-20261201000000']}
+        counts = {'locations-streets-pl-20261201000000': 40}
+        assert self.reindexer(poland, aliases=aliases, counts=counts).evictions(0) == [
+            'locations-streets-pl-20261201000000: 40 documents served, 0 from this database']
+
     def test_a_small_type_more_than_halved_is_a_rebuild(self, poland):
         # three subareas become one, as #88 made kommuner towns: a rebuild, not a pack
         aliases = {'locations-country-subareas': ['locations-country-subareas-pl-20261201000000']}

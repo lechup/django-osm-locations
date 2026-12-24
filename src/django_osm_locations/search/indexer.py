@@ -425,9 +425,10 @@ class Reindexer:
                     if not self.unservable(name):
                         raise
         served = sum(counted.values())
-        # a few documents fewer of a small type -- three kommuner become one
-        # -- is a rebuild; a pack's is thousands
-        if counted and documents * 2 < served and served - documents > EVICTION_LEAST:
+        # a few documents fewer of a small type -- three subareas become one
+        # -- is a rebuild; a pack's is thousands. None at all is not, however
+        # small: the Vatican's pack has under a hundred addresses
+        if counted and documents * 2 < served and (served - documents > EVICTION_LEAST or not documents):
             found.append('{}: {} documents served, {} from this database'.format(
                 ', '.join(sorted(counted)), served, documents))
         return found
