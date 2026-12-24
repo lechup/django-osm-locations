@@ -45,8 +45,8 @@ An extract is downloaded from Geofabrik over https (`--repo` names another
 server) into `<extract>.part`, checked against the `.md5` published beside it,
 and only then moved into place: an extract that is there is read as it is, so
 a cut or corrupt download is not kept. One replaced on the server while it
-downloaded is downloaded again once; a server with no `.md5` is said and
-trusted. A
+downloaded is downloaded again once; a server with no `.md5` (404, 403, 410)
+is said and trusted. A
 large country needs memory too: see [Memory during large imports](#memory-during-large-imports).
 
 ## The coastline, once

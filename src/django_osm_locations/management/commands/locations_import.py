@@ -16,6 +16,13 @@ DOWNLOAD_TIMEOUT = 60
 #: Bytes written, and hashed, at a time.
 DOWNLOAD_CHUNK = 1024 * 1024
 
+#: Answers for a checksum file that mean there is none: S3 and CloudFront
+#: answer a missing object with 403.
+NO_CHECKSUM = (403, 404, 410)
+
+#: ``<md5>  <file>`` as md5sum writes it, or ``MD5 (<file>) = <md5>`` as BSD md5 does.
+MD5_LINE = re.compile(r'^\s*(?:([0-9a-fA-F]{32})\b|MD5 \(.*\) = ([0-9a-fA-F]{32})\s*$)')
+
 
 class Command(BaseCommand):
     osm_repository = 'https://download.geofabrik.de/'
@@ -209,11 +216,16 @@ class Command(BaseCommand):
         expected = self._published_md5(osm_url)
         part = osm_file + '.part'
         for attempt in (1, 2):
-            digest = hashlib.md5()
+            digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
             try:
-                with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT) as r:
+                # a .pbf is compressed already: asked as it is, so its length is the file's
+                with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
+                                  headers={'Accept-Encoding': 'identity'}) as r:
                     r.raise_for_status()
                     size = r.headers.get('content-length')
+                    if r.headers.get('content-encoding', 'identity') != 'identity':
+                        # encoded anyway: the length is of the encoding, not the file
+                        size = None
                     print("Starting downloading %s (%s) to %s. It may take a while!" % (
                         osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
                         osm_file))
@@ -224,6 +236,10 @@ class Command(BaseCommand):
                                 f.write(chunk)
                                 digest.update(chunk)
                                 written += len(chunk)
+                        # on disk before it is moved into place: after a crash
+                        # an extract there is read as whole
+                        f.flush()
+                        os.fsync(f.fileno())
                     if size and written != int(size):
                         raise CommandError('%s ended after %d of %s bytes.' % (osm_url, written, size))
             except BaseException as error:
@@ -234,13 +250,19 @@ class Command(BaseCommand):
                 raise
             if expected is None or digest.hexdigest() == expected:
                 os.replace(part, osm_file)
+                directory = os.open(os.path.dirname(os.path.abspath(osm_file)), os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
                 print("Download successful%s!" % (', its md5 matches' if expected else ''))
                 return True
             os.remove(part)
             # the -latest extracts are replaced once a day: one replaced
-            # while it downloaded has a new .md5, and is downloaded again
+            # while it downloaded has a new .md5, and is downloaded again.
+            # A .md5 gone meanwhile is no reason to trust the next one
             newer = self._published_md5(osm_url)
-            if attempt == 1 and newer != expected:
+            if attempt == 1 and newer is not None and newer != expected:
                 print("%s was replaced while it downloaded; downloading it again." % osm_url)
                 expected = newer
                 continue
@@ -255,17 +277,16 @@ class Command(BaseCommand):
 
         try:
             r = requests.get(osm_url + '.md5', timeout=DOWNLOAD_TIMEOUT)
-            if r.status_code == 404:
-                print("No %s.md5 to check the download against." % osm_url)
+            if r.status_code in NO_CHECKSUM:
+                print("No %s.md5 to check the download against (%d)." % (osm_url, r.status_code))
                 return None
             r.raise_for_status()
         except requests.RequestException as error:
             raise CommandError('Could not read %s.md5: %s' % (osm_url, error))
-        words = r.text.split()
-        value = words[0].lower() if words else ''
-        if not re.fullmatch(r'[0-9a-f]{32}', value):
+        found = MD5_LINE.match(r.text)
+        if not found:
             raise CommandError('%s.md5 holds no md5: %r' % (osm_url, r.text[:80]))
-        return value
+        return (found.group(1) or found.group(2)).lower()
 
     @classmethod
     def is_country_defined(cls, country):

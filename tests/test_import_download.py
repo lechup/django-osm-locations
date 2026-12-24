@@ -22,9 +22,11 @@ def md5(data):
 
 
 class Answer:
-    def __init__(self, body=b'', status=200, length=None):
+    def __init__(self, body=b'', status=200, length=None, encoding=None):
         self.body, self.status_code = body, status
         self.headers = {'content-length': str(len(body) if length is None else length)}
+        if encoding:
+            self.headers['content-encoding'] = encoding
         self.text = body.decode('latin-1')
 
     def __enter__(self):
@@ -47,7 +49,7 @@ def served(monkeypatch):
     """What the server answers, in turn, for the extract and for its .md5."""
     answers = {'extract': [], 'md5': []}
 
-    def get(url, stream=False, timeout=None):
+    def get(url, stream=False, timeout=None, headers=None):
         assert timeout, 'a download that stalls has to end'
         queue = answers['md5' if url.endswith('.md5') else 'extract']
         return queue.pop(0) if len(queue) > 1 else queue[0]
@@ -86,6 +88,41 @@ def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
     Command()._download(URL, str(path))
     assert path.read_bytes() == newer
+
+
+def test_a_checksum_gone_after_a_mismatch_is_no_reason_to_trust(served, tmp_path):
+    served['extract'] = [Answer(EXTRACT[:-1] + b'y')]
+    served['md5'] = [checksum(EXTRACT), Answer(b'', status=404)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    with pytest.raises(CommandError, match='does not match its .md5'):
+        Command()._download(URL, str(path))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('status', [403, 410])
+def test_a_mirror_answering_otherwise_has_none_either(served, tmp_path, status):
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [Answer(b'<Error>AccessDenied</Error>', status=status)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+
+
+def test_the_bsd_form_is_read(served, tmp_path):
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [Answer('MD5 (isle-of-man-latest.osm.pbf) = {}\n'.format(md5(EXTRACT).upper()).encode())]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+
+
+def test_an_encoded_answer_is_not_measured_by_its_length(served, tmp_path):
+    # the length of a gzipped answer is of the gzip, the bytes read are the file's
+    served['extract'] = [Answer(EXTRACT, length=1200, encoding='gzip')]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
 
 
 def test_a_cut_download_is_not_kept(served, tmp_path):
