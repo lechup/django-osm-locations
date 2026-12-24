@@ -413,11 +413,19 @@ class Reindexer:
         """
         found = ['{}: a country index, which a rebuild of everything does not bring back'.format(name)
                  for name in self.country_indexes_under_alias()]
-        replaced = [name for name in self.aliased_indexes() if self.replaces(name)]
-        served = sum(self.indexed_count(name) for name in replaced)
-        if replaced and documents * 2 < served:
+        counted = {}
+        for name in self.aliased_indexes():
+            if self.replaces(name):
+                try:
+                    counted[name] = self.indexed_count(name)
+                except Exception:
+                    # red or closed: nothing served to lose, and a rebuild is
+                    # how a broken index is mended -- it is not counted
+                    pass
+        served = sum(counted.values())
+        if counted and documents * 2 < served:
             found.append('{}: {} documents served, {} from this database'.format(
-                ', '.join(replaced), served, documents))
+                ', '.join(sorted(counted)), served, documents))
         return found
 
     def promote(self):

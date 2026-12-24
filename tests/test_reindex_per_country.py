@@ -239,6 +239,16 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
     def test_some_rows_fewer_is_a_rebuild(self):
         assert self.reindexer(index='places').evictions(25) == []
 
+    def test_a_broken_index_is_not_counted(self, poland):
+        # red, its only primary unassigned: a rebuild is how it is mended
+        class Red(self.Client):
+            def count(self, index):
+                raise RuntimeError('search_phase_execution_exception')
+
+        reindexer = Reindexer(INDEXES['streets'], client=Red(self.ALIASES, self.COUNTS), prefix='locations',
+                              suffix='20261224000000', country=poland, show_progress=False)
+        assert reindexer.evictions(0) == []
+
     def test_nothing_served_nothing_in_the_way(self):
         assert self.reindexer(aliases={'locations-x': []}).evictions(0) == []
 
