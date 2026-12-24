@@ -367,10 +367,13 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             def delete(self):
                 deleted.append(self.index_name)
 
-        def go(problem=None, *args, after=2):
+        def go(problem=None, *args, after=2, short=()):
             Built.after = after
-            monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: [
-                Built('streets', None), Built('places', problem)])
+            built = [Built('streets', None), Built('places', problem)]
+            for each in built:
+                if each.index.name in short:
+                    each.indexed_count = lambda: 2
+            monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: built)
             from django.core.management import call_command
 
             call_command('locations_reindex', *args)
@@ -415,6 +418,14 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         # kept: nothing was found wrong with it
         assert 'It is kept, under no alias' in message
         assert run.deleted == []
+
+    def test_a_stop_names_a_type_short_before_it(self, run):
+        from django.core.management import CommandError
+
+        # streets short, so not promoted; places then stopped: both said
+        with pytest.raises(CommandError) as stopped:
+            run('locations-places-pl-20261224000000: a country index', short=('streets',))
+        assert 'Not promoted either, short: streets: indexed 2 of 5 rows' in str(stopped.value)
 
     def test_all_promoted_where_none_would(self, run):
         assert run() == ['streets', 'places']

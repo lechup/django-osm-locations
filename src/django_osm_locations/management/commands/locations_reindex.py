@@ -231,13 +231,15 @@ class Command(BaseCommand):
                         'Could not check what promoting {} would replace ({}: {}). {}It is kept, '
                         'under no alias; locations_index_cleanup --forward would promote it '
                         'without this check. Run the rebuild again once the cluster answers, '
-                        'or with --replace-all.'.format(
+                        'or with --replace-all.{}'.format(
                             reindexer.index_name, type(error).__name__, error,
-                            'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else ''))
+                            'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else '',
+                            self._short(failures)))
             if found:
                 reindexer.delete()
                 raise CommandError(evictions_message(
-                    found, 'run it again with --replace-all', [reindexer.index_name], promoted))
+                    found, 'run it again with --replace-all', [reindexer.index_name], promoted)
+                    + self._short(failures))
             replaced = reindexer.promote()
             promoted.append(reindexer.index_name)
             self.stdout.write('  alias {} -> {}'.format(reindexer.alias, reindexer.index_name))
@@ -249,6 +251,11 @@ class Command(BaseCommand):
             raise CommandError(
                 'Reindex incomplete:\n  ' + '\n  '.join(failures)
             )
+
+    @staticmethod
+    def _short(failures):
+        """The types refused before a stop for being short, which the stop would leave unsaid."""
+        return ''.join('\nNot promoted either, short: ' + failure for failure in failures)
 
     def _report(self, targets):
         for reindexer in targets:
