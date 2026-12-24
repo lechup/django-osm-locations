@@ -402,6 +402,48 @@ class TestWhereFilesBehaveOtherwise:
             Command()._download(URL, str(path))
         assert list(tmp_path.iterdir()) == []
 
+    def test_a_read_only_extracts_part_stays_writable_until_it_is_moved(self, served, tmp_path):
+        # a stale .part of a read-only extract could not be opened to be locked
+        import os
+        import stat
+
+        from django_osm_locations.utils import download
+
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        path.write_bytes(b'the old copy')
+        path.chmod(0o444)
+        held = download.Part(str(path))
+        assert stat.S_IMODE(os.stat(held.path).st_mode) & stat.S_IWUSR
+        held.file.write(EXTRACT)
+        held.move_to(str(path))
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
+        assert path.read_bytes() == EXTRACT
+
+    def test_where_nothing_locks_a_part_is_named(self, tmp_path, monkeypatch, capsys):
+        import errno
+
+        fcntl = pytest.importorskip('fcntl')
+        from django_osm_locations.utils import download
+
+        def no_lock_manager(fd, operation):
+            raise OSError(errno.ENOLCK, 'No locks available')
+
+        monkeypatch.setattr(download.fcntl, 'flock', no_lock_manager)
+        left = tmp_path / 'isle-of-man-latest.osm.pbf.z9z9.part'
+        left.write_bytes(b'half of it')
+        download.remove_stale_parts(str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+        assert left.exists()
+        assert '{} may be a live download'.format(left) in capsys.readouterr().out
+
+    def test_windows_with_fchmod_and_no_fchown(self, one, tmp_path, monkeypatch):
+        import os
+
+        monkeypatch.delattr(os, 'fchown')
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        path.write_bytes(b'the old copy')
+        Command()._download(URL, str(path))
+        assert path.read_bytes() == EXTRACT
+
     def test_one_being_created_is_no_cleanups(self, tmp_path):
         # .new until it is locked: between creating it and locking it, it is no .part
         from django_osm_locations.utils import download

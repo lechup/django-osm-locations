@@ -57,7 +57,7 @@ def download_extract(osm_url, osm_file, say=print):
     osm_file = os.path.realpath(osm_file)
     expected = published_md5(osm_url, say)
     for attempt in (1, 2):
-        remove_stale_parts(osm_file)
+        remove_stale_parts(osm_file, say)
         digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
         held = None
         try:
@@ -136,18 +136,21 @@ class Part:
                     fcntl.flock(self.file.fileno(), fcntl.LOCK_EX)
                 except OSError as error:
                     # NFS without its lock manager, some FUSE mounts: a lock
-                    # is a courtesy to other runs, not a condition of this one
-                    say("Could not lock %s (%s): another run downloading it at once could "
-                        "delete it." % (path, error.strerror))
+                    # is a courtesy to other runs, not a condition of this one.
+                    # No run can lock it either, so none deletes it
+                    say("Could not lock %s (%s): if this run is killed, it is left for you "
+                        "to delete." % (path, error.strerror))
                 part = path[:-len(NEW)] + PART
                 os.rename(path, part)
                 self.path = part
-            keep_owner_and_mode(self.file, osm_file)
         except BaseException:
             self.discard()
             raise
 
     def move_to(self, osm_file):
+        # the extract's mode only now: a read-only one given to the .part at
+        # its creation would keep a cleanup from opening it to lock it
+        keep_owner_and_mode(self.file, osm_file)
         if fcntl is None:
             # Windows renames no open file; closed, it is anyone's for a moment
             self._close()
@@ -182,10 +185,16 @@ class Part:
             pass
 
 
-def remove_stale_parts(osm_file):
+#: What flock answers where the filesystem cannot lock at all.
+NO_LOCKS = (errno.ENOLCK, errno.EOPNOTSUPP, errno.EINVAL)
+
+
+def remove_stale_parts(osm_file, say=print):
     """
     Delete the ``.part`` files of runs killed mid-download: those no run holds
-    locked. On Windows, one open in a live run cannot be deleted.
+    locked. On Windows, one open in a live run cannot be deleted. Where the
+    filesystem cannot lock, a live run's cannot be told from a dead one's:
+    they are named for whoever knows.
     """
     directory, name = os.path.split(osm_file)
     for entry in os.listdir(directory):
@@ -200,8 +209,11 @@ def remove_stale_parts(osm_file):
                     os.remove(path)
             else:
                 os.remove(path)
-        except OSError:
-            pass   # locked by a live run, gone meanwhile, or not ours to delete
+        except OSError as error:
+            if fcntl and error.errno in NO_LOCKS:
+                say("%s may be a live download or one killed: this filesystem cannot lock "
+                    "it to tell. Delete it if no run is downloading %s." % (path, name))
+            # else locked by a live run, gone meanwhile, or not ours to delete
 
 
 def keep_owner_and_mode(f, osm_file):
@@ -216,10 +228,11 @@ def keep_owner_and_mode(f, osm_file):
         if os.path.exists(osm_file):
             old = os.stat(osm_file)
             mode = stat.S_IMODE(old.st_mode)
-            try:
-                os.fchown(f.fileno(), -1, old.st_gid)
-            except OSError:
-                pass   # not a group of this user's
+            if hasattr(os, 'fchown'):   # Windows has fchmod since 3.13, and no fchown
+                try:
+                    os.fchown(f.fileno(), -1, old.st_gid)
+                except OSError:
+                    pass   # not a group of this user's
         else:
             umask = os.umask(0)
             os.umask(umask)
