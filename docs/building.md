@@ -53,15 +53,19 @@ first:
 
 ```bash
 make coastline
+make clip
 ```
 
 That downloads `land-polygons-complete-4326` from osmdata.openstreetmap.de
 (about 900 MB) into `local/osm_data/coastline/`, and loads it with
 `locations_load_land_polygons` into the table `LOCATIONS_LAND_POLYGONS_TABLE`
 names (`locations_land` in `local/settings.py`) of the main database. The clip
-cuts it into small tiles the first time it runs, `<table>_subdivided`. Do it
-before the first `make country-db`: the template database every country is
-made from copies both tables from the main database once.
+cuts it into small tiles the first time it runs, `<table>_subdivided`, so run
+`make clip` once too, on the main database: with no borders there yet, cutting
+the tiles is all it does. Do both before the first `make country-db`: the
+template database every country is made from copies both tables from the main
+database once, and without the tiles every country cuts them again in its own
+database, slowly.
 
 ## make country-db
 
