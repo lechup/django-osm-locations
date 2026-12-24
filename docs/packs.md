@@ -326,13 +326,15 @@ anyway:
 
 ```bash
 scripts/pack_quality.py notes check/pl/quality.json >> notes.md   # the checks, as a table
-gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* \
+gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* --latest=false \
     --target <commit that built it> --title "Poland · pl-2026-12-22" --notes-file notes.md
 scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
 scripts/pack_index.py --publish
 gh release delete pl-2026-12-17 --cleanup-tag                      # the pack it replaces
 ```
 
+- **`--latest=false`**: GitHub makes a new release the Latest unless told
+  not to, and the Latest is the code's release, `vX.Y.Z`, not a pack.
 - **The tag** is the pack's name, `<iso>-<date>`; `scripts/pack_index.py`
   takes only tags of that shape for packs.
 - **The title** is the country's name, ` · `, and the tag: the index names

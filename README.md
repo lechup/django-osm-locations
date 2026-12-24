@@ -35,8 +35,9 @@ flowchart LR
 - GDAL and GEOS, which GeoDjango loads: the system packages, or the copies in
   the pyogrio and Shapely wheels named by `GDAL_LIBRARY_PATH` and
   `GEOS_LIBRARY_PATH` (see [Development](docs/development.md#the-makefile)).
-- A PostgreSQL driver, such as `psycopg2`; the package leaves it to the
-  project.
+- A PostgreSQL driver: `psycopg2` to build countries, as the land clip, the
+  denormalised fields and the slug redirects use it directly; any driver Django
+  takes (psycopg 3 too) to serve packs. The package leaves it to the project.
 
 ## Installation
 
@@ -96,7 +97,7 @@ registers it, so the directory is its. For a trial on your own machine:
 
 ```bash
 sudo mkdir -p /srv/snapshots && sudo chown 1000:1000 /srv/snapshots
-docker run -d --name opensearch -p 9200:9200 \
+docker run -d --name opensearch -p 127.0.0.1:9200:9200 \
     -e discovery.type=single-node \
     -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true \
     -e path.repo=/snapshots -v /srv/snapshots:/snapshots \
