@@ -602,6 +602,16 @@ class TestPaging:
     def test_caps_page_size(self):
         assert parse_page(1, 10_000)[1] == 200
 
+    def test_as_far_as_the_index_pages(self):
+        assert parse_page(50, 200) == (50, 200)
+        assert parse_page(500, None) == (500, 20)
+
+    @pytest.mark.parametrize('page,size', [(51, 200), (501, None), (10_001, 1), (51, 10_000)])
+    def test_not_past_it(self, page, size):
+        # OpenSearch refuses from + size past 10,000, which was a 500
+        with pytest.raises(QueryError, match='10,000'):
+            parse_page(page, size)
+
     @pytest.mark.parametrize('page,size', [('x', 10), (1, 'x'), (1, 0)])
     def test_rejects_junk(self, page, size):
         with pytest.raises(QueryError):

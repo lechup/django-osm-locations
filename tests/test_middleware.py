@@ -98,3 +98,139 @@ def test_foreign_host_redirects_to_root():
     response = middleware(request_for('evil.com'))
     assert response.status_code == 301
     assert response['Location'] == 'http://example.com'
+
+
+@pytest.mark.django_db
+class TestWhichPlaceAnswers:
+    """A place not merged answers first, as only those are searched."""
+
+    @pytest.fixture
+    def places(self):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Place
+
+        kept = Place.objects.create(name='Wieliczka', slug='wieliczka', center=Point(20.06, 49.98))
+        twin = Place.objects.create(name='Wieliczka', slug='wieliczka', center=Point(20.061, 49.981))
+        twin.mark_as_merged(kept)
+        old = Place.objects.create(name='Wieliczka Stara', slug='wieliczka-stara', center=Point(20.07, 49.99))
+        old.mark_as_merged(kept)
+        return kept
+
+    def answer(self, host):
+        captured = {}
+
+        def view(request):
+            from django.http import HttpResponse
+
+            captured['place'] = request.place
+            return HttpResponse('ok')
+
+        with override_settings(ROOT_URL='example.com'):
+            response = PlaceSubdomainMiddleware(view)(request_for(host))
+        return response, captured.get('place')
+
+    def test_a_merged_twin_is_not_a_500(self, places):
+        response, place = self.answer('wieliczka.example.com')
+        assert response.status_code == 200
+        assert place == places
+
+    def test_a_merged_place_answers_itself(self, places):
+        # as before: a redirect to where it went would be cached for good,
+        # and a later pack may undo the merge
+        response, place = self.answer('wieliczka-stara.example.com')
+        assert response.status_code == 200
+        assert place.slug == 'wieliczka-stara'
+
+    def test_nothing_is_a_404(self, places):
+        from django.http import Http404
+
+        with pytest.raises(Http404):
+            self.answer('nigdzie.example.com')
+
+
+@pytest.mark.django_db
+class TestWhatIsLeft:
+    def answer(self, host):
+        return TestWhichPlaceAnswers.answer(None, host)
+
+    def place(self, name, slug, **fields):
+        from django.contrib.gis.geos import Point
+
+        from django_osm_locations.models import Place
+
+        return Place.objects.create(name=name, slug=slug, center=Point(19.0, 50.0), **fields)
+
+    def test_merged_into_nothing_answers_itself(self):
+        # a duplicate of a division, merged with no place to go to
+        kept = self.place('Milton Keynes', 'milton-keynes')
+        kept.mark_as_merged()
+        response, place = self.answer('milton-keynes.example.com')
+        assert (response.status_code, place) == (200, kept)
+
+    def test_merged_into_a_row_gone_answers_itself(self):
+        from django_osm_locations.models import Place
+
+        gone = self.place('Lipno', 'lipno')
+        old = self.place('Lipno Stare', 'lipno-stare')
+        old.mark_as_merged(gone)
+        Place.objects.filter(pk=gone.pk).delete()
+        response, place = self.answer('lipno-stare.example.com')
+        assert response.status_code == 200
+        assert place.pk == old.pk
+
+    def test_of_namesakes_the_one_slugs_rank_first(self):
+        # in a database of Canada and then Britain, London is London, England
+        self.place('London', 'london', population=383000)
+        england = self.place('London', 'london', population=8900000)
+        response, place = self.answer('london.example.com')
+        assert (response.status_code, place.pk) == (200, england.pk)
+
+    def test_of_two_merged_the_first_answers(self):
+        first = self.place('Lipno Stare', 'lipno-stare')
+        first.mark_as_merged()
+        self.place('Lipno Stare', 'lipno-stare').mark_as_merged()
+        response, place = self.answer('lipno-stare.example.com')
+        assert (response.status_code, place.pk) == (200, first.pk)
+
+    def test_a_suffix_of_a_merged_slug_goes_to_it(self):
+        # douglas merged into nothing answers at its slug; so douglas-2 goes there
+        self.place('Douglas', 'douglas').mark_as_merged()
+        response, _ = self.answer('douglas-2.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://douglas.example.com/'
+
+    def test_a_second_word_is_not_a_suffix(self):
+        from django.http import Http404
+
+        self.place('Milton', 'milton')
+        with pytest.raises(Http404):
+            self.answer('milton-keynes.example.com')
+
+    def test_nor_an_old_slug_by_osm_id(self):
+        from django.http import Http404
+
+        self.place('Nowa Wieś', 'nowa-wies')
+        with pytest.raises(Http404):
+            self.answer('nowa-wies-25986049.example.com')
+
+    def test_an_old_slug_of_one_word_goes_to_the_bare_one(self):
+        # as it always did, where OldSlugRedirectMiddleware is not there to say
+        self.place('Wieliczka', 'wieliczka')
+        response, _ = self.answer('wieliczka-25986049.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://wieliczka.example.com/'
+
+    def test_a_number_is(self):
+        self.place('Kraków', 'krakow')
+        response, _ = self.answer('krakow-2.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://krakow.example.com/'
+
+    def test_not_after_more_words_than_one(self):
+        # nowa-wies-2 is no one Nowa Wieś of hundreds, and a 301 is kept for good
+        from django.http import Http404
+
+        self.place('Bielsko-Biała', 'bielsko-biala')
+        with pytest.raises(Http404):
+            self.answer('bielsko-biala-2.example.com')
