@@ -165,3 +165,29 @@ def test_https_and_the_repository_given():
     command.osm_repository = 'https://mirror.example/'
     assert command._get_osm_url('isle-of-man') == \
         'https://mirror.example/europe/isle-of-man-latest.osm.pbf'
+
+
+@pytest.mark.parametrize('repository', ['https://mirror.example/osm%20files', 'https://mirror.example/osm%20files/'])
+def test_a_repository_as_typed(repository):
+    command = Command()
+    command.osm_repository = repository
+    assert command._get_osm_url('isle-of-man') == \
+        'https://mirror.example/osm%20files/europe/isle-of-man-latest.osm.pbf'
+
+
+def test_a_directory_that_cannot_be_synced_is_no_failure(served, tmp_path, monkeypatch):
+    import os
+
+    real = os.fsync
+
+    def refuse_directories(fd):
+        if os.path.isdir('/proc/self/fd/{}'.format(fd)):
+            raise OSError(22, 'Invalid argument')
+        return real(fd)
+
+    monkeypatch.setattr(os, 'fsync', refuse_directories)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT

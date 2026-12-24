@@ -73,8 +73,10 @@ class Command(BaseCommand):
     @property
     def osm_repository_url(self):
         # of the repository given (--repo), not the default: a class
-        # attribute made from the default ignored --repo
-        return '%s%%(country_path)s%%(file_name)s' % (self.osm_repository,)
+        # attribute made from the default ignored --repo. Given with or
+        # without its last slash, and a % in it is the URL's, not a template's
+        repository = self.osm_repository.rstrip('/') + '/'
+        return repository.replace('%', '%%') + '%(country_path)s%(file_name)s'
 
     def _get_osm_file_name(self, country):
         return self.osm_repository_file_name % {
@@ -250,11 +252,7 @@ class Command(BaseCommand):
                 raise
             if expected is None or digest.hexdigest() == expected:
                 os.replace(part, osm_file)
-                directory = os.open(os.path.dirname(os.path.abspath(osm_file)), os.O_RDONLY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
+                self._sync_directory(osm_file)
                 print("Download successful%s!" % (', its md5 matches' if expected else ''))
                 return True
             os.remove(part)
@@ -269,6 +267,21 @@ class Command(BaseCommand):
             raise CommandError('%s does not match its .md5 (%s expected, %s downloaded): '
                                'not kept. Run the import again.' % (
                                    osm_url, expected, digest.hexdigest()))
+
+    @staticmethod
+    def _sync_directory(path):
+        """The move to ``path`` on disk too, where a directory can be synced (POSIX)."""
+        if os.name != 'posix':
+            return
+        try:
+            directory = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except OSError:
+            # some network filesystems refuse it; the file itself is synced
+            pass
 
     @staticmethod
     def _published_md5(osm_url):
