@@ -1090,10 +1090,32 @@ class TestASiteOfItsOwnPrefix:
         assert {a['add']['index'] for a in client.indices.alias_actions} == set(self.PACKED)
 
     def test_already_loaded_is_asked_of_the_new_names(self, monkeypatch):
-        client = FakeClient(existing=self.LOADED)
+        aliases = {'locations-de-place-subareas': [self.LOADED[0]], 'locations-de-places': [self.LOADED[1]],
+                   'locations-de-streets': [self.LOADED[2]]}
+        client = FakeClient(aliases=aliases, existing=self.LOADED)
         out = self._load(monkeypatch, client)
         assert 'de-2026-12-14: already loaded' in out
         assert client.snapshot.restored == []
+        assert client.indices.alias_actions == []
+
+    def test_restored_but_out_of_search_says_so(self, monkeypatch):
+        # a rebuild of everything took the pack's indexes off the aliases and
+        # left them in the cluster: "already loaded" was all it said
+        from django.core.management.base import CommandError
+
+        client = FakeClient(aliases={'locations-de-places': [self.LOADED[1]]}, existing=self.LOADED)
+        with pytest.raises(CommandError) as stopped:
+            self._load(monkeypatch, client)
+        message = str(stopped.value)
+        assert 'under no alias, so not searched: {}, {}'.format(self.LOADED[0], self.LOADED[2]) in message
+        # all of it: one left behind stops the next load as partly loaded
+        assert 'DELETE /{}'.format(','.join(self.LOADED)) in message
+        # nothing about what answers now: nothing else is under those aliases
+        assert 'replaces what answers' not in message and 'beside an index' not in message
+        # nothing put back: what answers instead was chosen
+        assert client.snapshot.restored == []
+        assert client.indices.alias_actions == []
+        assert client.indices.deleted == []
 
     def test_a_clash_is_found_among_the_new_names(self, monkeypatch):
         from django.core.management.base import CommandError
@@ -1102,3 +1124,74 @@ class TestASiteOfItsOwnPrefix:
         with pytest.raises(CommandError, match='Partly loaded: locations-de-place-subareas'):
             self._load(monkeypatch, client)
         assert client.snapshot.restored == []
+
+
+class TestWhatLoadingAgainDoes:
+    """The stop for a pack off its aliases says what loading it again would do to what answers now."""
+
+    LOADED, PACKED = TestASiteOfItsOwnPrefix.LOADED, TestASiteOfItsOwnPrefix.PACKED
+    _load = TestASiteOfItsOwnPrefix._load
+
+    def stop(self, monkeypatch, aliases):
+        from django.core.management.base import CommandError
+
+        client = FakeClient(aliases=aliases, existing=self.LOADED + sorted(
+            {index for served in aliases.values() for index in served}))
+        with pytest.raises(CommandError) as stopped:
+            self._load(monkeypatch, client)
+        return str(stopped.value)
+
+    def test_a_newer_build_of_it_is_replaced_and_deleted(self, monkeypatch):
+        newer = 'locations-de-places-de-20261222000000'
+        message = self.stop(monkeypatch, {'locations-de-places': [newer]})
+        assert 'replaces what answers for it now, which is then deleted: {}'.format(newer) in message
+
+    def test_an_index_of_everything_answers_twice(self, monkeypatch):
+        everything = 'locations-de-places-20261224000000'
+        message = self.stop(monkeypatch, {'locations-de-places': [everything]})
+        assert 'beside an index of everything, which holds its country too, so twice: {}'.format(
+            everything) in message
+
+
+class TestAnIndexOfEverythingLoadedAgain:
+    """A pack with no country in its names retires nothing when loaded, and holds every country."""
+
+    def test_it_says_it_would_answer_beside_what_answers(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        pack = ['locations-places-20261201000000']
+        now = ['locations-places-20261224000000', 'locations-places-pl-20261217000000']
+        client = FakeClient(aliases={'locations-places': now}, existing=pack + now)
+        with pytest.raises(CommandError) as stopped:
+            self._load(monkeypatch, client, prefix='locations')
+        message = str(stopped.value)
+        assert 'replaces what answers' not in message
+        assert 'replacing none of it, so what both hold twice: {}'.format(', '.join(now)) in message
+
+    PACKED = ['locations-places-20261201000000']
+    _load = TestASiteOfItsOwnPrefix._load
+
+
+class TestAGroupWithAPartOutOfSearch:
+    """One state loaded and out of search does not keep the next from loading."""
+
+    def test_the_rest_are_loaded_and_it_is_said_at_the_end(self, monkeypatch):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        loaded = []
+
+        def load(self, client, prefix, directory, name, options):
+            if directory == 'us-al':
+                raise command.Command.NotSearched('us-al-2026-10-18 is in the cluster, but under no alias')
+            loaded.append(directory)
+
+        monkeypatch.setattr(command, 'get_client', lambda: None)
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: 'locations')
+        monkeypatch.setattr(command.Command, '_load', load)
+        monkeypatch.setattr(command.Command, 'group_directories',
+                            staticmethod(lambda group, host_root: ['us-al', 'us-wy']))
+        with pytest.raises(CommandError, match='us-al-2026-10-18 is in the cluster, but under no alias'):
+            call_command('locations_import_snapshot', '--group', 'us')
+        assert loaded == ['us-wy']

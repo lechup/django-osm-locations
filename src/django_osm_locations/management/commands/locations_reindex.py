@@ -1,6 +1,8 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from ...search.indexer import BULK_THREADS, new_index_suffix, reindexers
+from ...search.indexer import (
+    BULK_THREADS, evictions, evictions_message, new_index_suffix, only_uncounted, reindexers,
+)
 
 
 class Command(BaseCommand):
@@ -23,6 +25,16 @@ class Command(BaseCommand):
                  'poland, united-kingdom. Its index is kept apart from the '
                  'others and the alias covers them all, so countries can be '
                  'built, published and replaced one at a time.',
+        )
+        parser.add_argument(
+            '--replace-all',
+            action='store_true',
+            help='Promote even where that takes out of search what this database does '
+                 'not hold: country indexes under the aliases, for a rebuild of '
+                 'everything (packs loaded, countries built with --country), or an index '
+                 'with more than twice the documents of the build replacing it. Without '
+                 'it the rebuild stops, before building where the database already says '
+                 'so, and leaves what it built out of search otherwise.',
         )
         parser.add_argument(
             '-n', '--dry-run',
@@ -145,12 +157,26 @@ class Command(BaseCommand):
         except ValueError as exc:
             raise CommandError(str(exc))
 
+        guarded = not options.get('replace_all') and not options['no_promote']
+        rows = {}
+        if guarded:
+            # before hours of building, where the database says it already
+            rows = {reindexer.index.name: reindexer.database_count() for reindexer in targets}
+            found = evictions(targets, rows=rows)
+            if found:
+                if options['dry_run']:
+                    self.stdout.write(evictions_message(found, 'pass --replace-all'))
+                else:
+                    raise CommandError(evictions_message(found, 'pass --replace-all'))
+
         if options['dry_run']:
             return self._report(targets)
 
         failures = []
-        for reindexer in targets:
+        promoted = []
+        for position, reindexer in enumerate(targets):
             name = reindexer.index.name
+            # counted again: an hour's build of places may see rows merged away
             expected = reindexer.database_count()
             self.stdout.write('{}: {} rows in the database'.format(name, expected))
 
@@ -184,10 +210,39 @@ class Command(BaseCommand):
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue
 
+            # once more with what was built, and what is served now: a pack
+            # may have been loaded meanwhile. Each type as it is built, as
+            # before: a run that fails in addresses, days in, keeps the rest.
+            # And the types still to build, by the rows they will have: the
+            # countries, seeded in every database, pass on their own, and
+            # promoted would take a pack's country out before its streets stopped
+            found = {}
+            if guarded:
+                try:
+                    found = evictions([reindexer], built=True)
+                except Exception as error:
+                    self._unchecked(reindexer, error, promoted, failures)
+                try:
+                    found.update(evictions(targets[position + 1:], rows=rows))
+                except Exception as error:
+                    # what this type's own check found stands: refused
+                    # below, deleted; with nothing found, kept
+                    if not found or only_uncounted(found):
+                        self._unchecked(reindexer, error, promoted, failures)
+            if found and only_uncounted(found):
+                # nothing found wrong with the build, only not looked for:
+                # kept, as days of addresses are not deleted for a timeout
+                raise CommandError(evictions_message(
+                    found, 'run it again with --replace-all', promoted=promoted,
+                    kept=[reindexer.index_name]) + self._short(failures))
+            if found:
+                reindexer.delete()
+                raise CommandError(evictions_message(
+                    found, 'run it again with --replace-all', [reindexer.index_name], promoted)
+                    + self._short(failures))
             replaced = reindexer.promote()
-            self.stdout.write('  alias {} -> {}'.format(
-                reindexer.alias, reindexer.index_name
-            ))
+            promoted.append(reindexer.index_name)
+            self.stdout.write('  alias {} -> {}'.format(reindexer.alias, reindexer.index_name))
             for old in replaced:
                 if old != reindexer.index_name:
                     self.stdout.write('  previous index kept: {}'.format(old))
@@ -196,6 +251,22 @@ class Command(BaseCommand):
             raise CommandError(
                 'Reindex incomplete:\n  ' + '\n  '.join(failures)
             )
+
+    def _unchecked(self, reindexer, error, promoted, failures):
+        """Stop where the check itself failed: the build kept, nothing found wrong with it."""
+        # it is the newest of its kind, and --forward would promote it unchecked
+        raise CommandError(
+            'Could not check what promoting {} would replace ({}: {}). {}It is kept, '
+            'under no alias; locations_index_cleanup --forward would promote it '
+            'without this check. Run the rebuild again once the cluster answers.{}'.format(
+                reindexer.index_name, type(error).__name__, error,
+                'Promoted before that: {}. '.format(', '.join(promoted)) if promoted else '',
+                self._short(failures)))
+
+    @staticmethod
+    def _short(failures):
+        """The types refused before a stop for being short, which the stop would leave unsaid."""
+        return ''.join('\nNot promoted either, short: ' + failure for failure in failures)
 
     def _report(self, targets):
         for reindexer in targets:

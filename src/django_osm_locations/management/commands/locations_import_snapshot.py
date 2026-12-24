@@ -140,8 +140,20 @@ class Command(BaseCommand):
         if not directories:
             # not unpacked here, or unpacked where only the cluster can see
             directories = [target]
+        # a part loaded and out of search does not stop the rest: said at the end
+        unsearched = []
         for directory in directories:
-            self._load(client, prefix, directory, None, options)
+            try:
+                self._load(client, prefix, directory, None, options)
+            except self.NotSearched as error:
+                if len(directories) == 1:
+                    raise
+                unsearched.append(str(error))
+        if unsearched:
+            raise CommandError('\n'.join(unsearched))
+
+    class NotSearched(CommandError):
+        """A pack in the cluster with indexes under no alias."""
 
     def _register(self, client, directory, options):
         repository, location = repository_for(directory, root=options['root'])
@@ -183,8 +195,7 @@ class Command(BaseCommand):
         if rename:
             self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
         if all(client.indices.exists(index=i) for i in indexes):
-            self.stdout.write('{}: already loaded'.format(name))
-            return
+            return self._already_loaded(client, prefix, name, indexes)
         clashes = [i for i in indexes if client.indices.exists(index=i)]
         if clashes:
             raise CommandError(
@@ -207,6 +218,61 @@ class Command(BaseCommand):
         for index in retire_older(indexes, client=client, prefix=prefix):
             self.stdout.write('  replaces {}'.format(index))
         self.stdout.write('aliases now serving: {}'.format(', '.join(sorted(set(aliased)))))
+
+    def _already_loaded(self, client, prefix, name, indexes):
+        """
+        A pack restored before: said so, and which of its indexes are under
+        no alias -- taken out of search since, by a rebuild of everything, a
+        rollback, or a newer pack. Nothing is put back: what answers instead
+        was chosen, or an index of everything that holds this country too.
+        """
+        from ...search.snapshots import _alias_for
+
+        def token(index, alias):
+            # us-ca of <alias>-us-ca-<stamp>; '' of an index of everything
+            rest = index[len(alias) + 1:]
+            return rest.rsplit('-', 1)[0] if '-' in rest else ''
+
+        away, replaced, beside, overlapping = [], set(), set(), set()
+        for index in indexes:
+            alias = _alias_for(index, prefix)
+            served = set(client.indices.get_alias(name=alias)) if alias and \
+                client.indices.exists_alias(name=alias) else set()
+            if not alias or index in served:
+                continue
+            away.append(index)
+            for other in served:
+                if not token(index, alias):
+                    # an index of everything retires nothing when loaded
+                    # (retire_older matches a token), and holds every country
+                    overlapping.add(other)
+                elif token(other, alias) == token(index, alias):
+                    replaced.add(other)
+                elif not token(other, alias):
+                    beside.add(other)
+        if not away:
+            self.stdout.write('{}: already loaded'.format(name))
+            return
+        # what loading it again does to what answers now, which is the
+        # person's to weigh: the same part is retired, deleted; an index of
+        # everything stays, and holds the country too
+        then = ''
+        if replaced:
+            then += (' Loaded again, it replaces what answers for it now, which is then deleted: '
+                     '{}.'.format(', '.join(sorted(replaced))))
+        if beside:
+            then += (' It would answer beside an index of everything, which holds its country '
+                     'too, so twice: {}.'.format(', '.join(sorted(beside))))
+        if overlapping:
+            then += (' It is an index of everything, and would answer beside what answers now, '
+                     'replacing none of it, so what both hold twice: {}.'.format(
+                         ', '.join(sorted(overlapping))))
+        # every index of it: one left in the cluster stops the load as partial
+        raise self.NotSearched(
+            '{} is in the cluster, but under no alias, so not searched: {}. Something took it out '
+            'of search -- a rebuild of everything, a rollback, a newer pack -- and loading it '
+            'again changes nothing while it is there. To serve it again, delete every index of it '
+            '(DELETE /{}) and load it again.{}'.format(name, ', '.join(away), ','.join(indexes), then))
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

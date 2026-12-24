@@ -150,7 +150,10 @@ FORMER_SLUGS=${FORMER_SLUGS-$(ls "$SLUGS/$ISO"-20*.jsonl.gz 2>/dev/null | sort |
 former=()
 for file in $FORMER_SLUGS; do former+=(--former-slugs "$file"); done
 step "reindex $COUNTRY${FORMER_SLUGS:+, former slugs from $FORMER_SLUGS}"
-guarded "reindex-$ISO" locations_reindex --country "$COUNTRY" "${former[@]}"
+# --replace-all: the build is of this country's pack, and replaces whatever
+# of the country the local cluster serves -- an earlier pack of it, loaded
+# to be judged -- however much smaller; the judge compares the two after
+guarded "reindex-$ISO" locations_reindex --country "$COUNTRY" --replace-all "${former[@]}"
 
 DATE=$(date +%F)
 SNAPSHOT=$ISO-$DATE

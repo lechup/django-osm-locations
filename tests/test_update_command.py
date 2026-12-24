@@ -59,6 +59,13 @@ def replication():
         yield server, utils
 
 
+@pytest.fixture(autouse=True)
+def no_country_indexes():
+    """The check of what a rebuild would evict reads the cluster: see TestTheRebuildIsChecked."""
+    with mock.patch('{}.Command._check_the_rebuild'.format(UPDATE)) as check:
+        yield check
+
+
 def run(*args, **kwargs):
     out = io.StringIO()
     call_command('locations_update', *args, stdout=out, **kwargs)
@@ -250,3 +257,79 @@ class TestCountryRows:
         Country.objects.filter(slug='nederland').delete()
         Command.ensure_country(get_importer('netherlands'))
         assert Country.objects.filter(slug='nederland').exists()
+
+
+class TestAStoppedRebuild:
+    def test_it_says_the_update_is_done(self, extract, replication):
+        # run again, the update finds nothing to download and rebuilds nothing
+        def chained(name, **kwargs):
+            if name == 'locations_reindex':
+                raise CommandError('This rebuild would take what is served out of search')
+
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.call_command'.format(UPDATE), side_effect=chained):
+            with pytest.raises(CommandError, match='The update itself is done') as raised:
+                run('isle-of-man')
+        assert 'locations_reindex (make reindex)' in str(raised.value)
+
+
+class TestTheRebuildIsChecked:
+    """
+    The rebuild at the end of an update is of everything, and in a database
+    that serves packs that takes every country loaded out of search. It is
+    checked before hours of download, not after.
+    """
+
+    @pytest.fixture
+    def no_country_indexes(self):
+        """The real check, here."""
+        yield None
+
+    @pytest.fixture
+    def in_the_way(self):
+        class Reindexer:
+            prefix = 'locations'
+
+            class index:
+                name = 'streets'
+
+            def by_name(self):
+                return ['locations-streets-pl-20261217000000: a country index, which a rebuild of '
+                        'everything does not bring back']
+
+        with mock.patch('django_osm_locations.search.indexer.reindexers', return_value=[Reindexer()]):
+            yield
+
+    def test_it_stops_before_downloading(self, extract, replication, in_the_way):
+        server, _ = replication
+        with pytest.raises(CommandError, match='locations-streets-pl-20261217000000: a country index'):
+            run('isle-of-man')
+        server.apply_diffs_to_file.assert_not_called()
+
+    def test_no_cluster_says_how_to_go_on(self, extract, replication):
+        def unreachable(**kwargs):
+            raise ConnectionError('localhost:59201')
+
+        with mock.patch('django_osm_locations.search.indexer.reindexers', side_effect=unreachable):
+            with pytest.raises(CommandError, match='--no-reindex'):
+                run('isle-of-man')
+
+    def test_nothing_to_download_is_not_checked(self, extract, replication, in_the_way):
+        # nothing rebuilt, so nothing to stop: a daily update of a current
+        # extract goes on saying so
+        server, _ = replication
+        server.get_state_info.return_value = FakeState(100)
+        assert 'already up to date' in run('isle-of-man')
+
+    def test_replace_all_goes_on(self, extract, replication, in_the_way):
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            run('isle-of-man', '--replace-all')
+        assert chained.call_args_list[-1] == mock.call('locations_reindex', replace_all=True)
+
+    def test_no_reindex_is_not_checked(self, extract, replication, in_the_way):
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), mock.patch('{}.call_command'.format(UPDATE)):
+            run('isle-of-man', '--no-reindex')
+
+    def test_a_dry_run_is_not_checked(self, extract, replication, in_the_way):
+        run('isle-of-man', '--dry-run')
