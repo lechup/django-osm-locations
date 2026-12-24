@@ -1098,54 +1098,21 @@ class TestASiteOfItsOwnPrefix:
         assert client.snapshot.restored == []
         assert client.indices.alias_actions == []
 
-    def test_restored_but_out_of_search_is_put_back(self, monkeypatch):
+    def test_restored_but_out_of_search_says_so(self, monkeypatch):
         # a rebuild of everything took the pack's indexes off the aliases and
-        # left them in the cluster
-        client = FakeClient(aliases={'locations-de-places': [self.LOADED[1]]}, existing=self.LOADED)
-        out = self._load(monkeypatch, client)
-        assert 'de-2026-12-14: already restored; put back under the aliases:' in out
-        assert client.snapshot.restored == []
-        assert client.indices.alias_actions == [
-            {'add': {'index': self.LOADED[0], 'alias': 'locations-de-place-subareas'}},
-            {'add': {'index': self.LOADED[2], 'alias': 'locations-de-streets'}}]
-        assert client.indices.deleted == []
-
-    def test_another_version_under_the_aliases_is_left_as_it_is(self, monkeypatch):
-        # a rollback chosen, or a newer pack: loading this one again does not
-        # undo it, nor delete what it rolled back to
-        newer = [index.replace('20261214000000', '20261222000000') for index in self.LOADED]
-        aliases = {'locations-de-place-subareas': [newer[0]], 'locations-de-places': [newer[1]],
-                   'locations-de-streets': [newer[2]]}
-        client = FakeClient(aliases=aliases, existing=self.LOADED + newer)
-        out = self._load(monkeypatch, client)
-        assert 'de-2026-12-14: already loaded; another version of it is under the aliases' in out
-        assert client.indices.alias_actions == []
-        assert client.indices.deleted == []
-
-    def test_not_put_back_until_searchable(self, monkeypatch):
+        # left them in the cluster: "already loaded" was all it said
         from django.core.management.base import CommandError
 
-        from django_osm_locations.management.commands import locations_import_snapshot as command
-
-        def never(*args, **kwargs):
-            raise RuntimeError('a primary unassigned')
-
-        monkeypatch.setattr(command, 'wait_for_restore', never)
-        client = FakeClient(existing=self.LOADED)
-        with pytest.raises(CommandError, match='not searchable'):
+        client = FakeClient(aliases={'locations-de-places': [self.LOADED[1]]}, existing=self.LOADED)
+        with pytest.raises(CommandError) as stopped:
             self._load(monkeypatch, client)
+        message = str(stopped.value)
+        assert 'under no alias, so not searched: {}, {}'.format(self.LOADED[0], self.LOADED[2]) in message
+        assert 'DELETE /{},{}'.format(self.LOADED[0], self.LOADED[2]) in message
+        # nothing put back: what answers instead was chosen
+        assert client.snapshot.restored == []
         assert client.indices.alias_actions == []
-
-    def test_not_put_back_beside_an_index_of_everything(self, monkeypatch):
-        # it holds Germany's seeded row at least, and maybe all of Germany:
-        # put back, Germany's places would answer twice
-        client = FakeClient(aliases={'locations-de-places': ['locations-de-places-20261224000000']},
-                            existing=self.LOADED)
-        out = self._load(monkeypatch, client)
-        assert 'left off the aliases beside an index of everything' in out
-        assert client.indices.alias_actions == [
-            {'add': {'index': self.LOADED[0], 'alias': 'locations-de-place-subareas'}},
-            {'add': {'index': self.LOADED[2], 'alias': 'locations-de-streets'}}]
+        assert client.indices.deleted == []
 
     def test_a_clash_is_found_among_the_new_names(self, monkeypatch):
         from django.core.management.base import CommandError

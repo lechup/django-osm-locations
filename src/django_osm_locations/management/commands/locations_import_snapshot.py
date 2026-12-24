@@ -183,7 +183,7 @@ class Command(BaseCommand):
         if rename:
             self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
         if all(client.indices.exists(index=i) for i in indexes):
-            return self._put_back(client, prefix, name, indexes)
+            return self._already_loaded(client, prefix, name, indexes)
         clashes = [i for i in indexes if client.indices.exists(index=i)]
         if clashes:
             raise CommandError(
@@ -207,63 +207,29 @@ class Command(BaseCommand):
             self.stdout.write('  replaces {}'.format(index))
         self.stdout.write('aliases now serving: {}'.format(', '.join(sorted(set(aliased)))))
 
-    def _put_back(self, client, prefix, name, indexes):
+    def _already_loaded(self, client, prefix, name, indexes):
         """
-        A pack restored before, and maybe taken out of search since -- a
-        rebuild of everything with --replace-all leaves what it replaced in
-        the cluster: put back under its aliases what has no other version of
-        its part there. Where one is -- a newer pack, or a rollback chosen --
-        that is left as it is, and so is anything not yet searchable. Nor
-        beside an index of everything: the migrations seed every country in
-        every database, so it holds this one's country at least, and may hold
-        all of it -- put back, it would answer twice.
+        A pack restored before: said so, and which of its indexes are under
+        no alias -- taken out of search since, by a rebuild of everything, a
+        rollback, or a newer pack. Nothing is put back: what answers instead
+        was chosen, or an index of everything that holds this country too.
         """
         from ...search.snapshots import _alias_for
 
-        def token(index, alias):
-            # us-ca of <alias>-us-ca-<stamp>; '' of an index of everything
-            rest = index[len(alias) + 1:]
-            return rest.rsplit('-', 1)[0] if '-' in rest else ''
-
-        away, chosen, held = [], [], set()
+        away = []
         for index in indexes:
             alias = _alias_for(index, prefix)
-            if not alias:
-                continue
-            served = sorted(client.indices.get_alias(name=alias)) if \
-                client.indices.exists_alias(name=alias) else []
-            if index in served:
-                continue
-            others = [other for other in served if token(other, alias) == token(index, alias)]
-            everything = [other for other in served if not token(other, alias)]
-            if others:
-                chosen.extend(others)
-            elif everything:
-                held.update(everything)
-            else:
+            if alias and not (client.indices.exists_alias(name=alias)
+                              and index in client.indices.get_alias(name=alias)):
                 away.append(index)
-        notes = []
-        if chosen:
-            notes.append('another version of it is under the aliases, left as it is: {}'.format(
-                ', '.join(chosen)))
-        if held:
-            notes.append('left off the aliases beside an index of everything, which holds this '
-                         'country too, so it would answer twice: {}'.format(', '.join(sorted(held))))
         if not away:
-            self.stdout.write('{}: already loaded{}'.format(name, ''.join('; ' + note for note in notes)))
+            self.stdout.write('{}: already loaded'.format(name))
             return
-        try:
-            wait_for_restore(away, client=client, on_progress=self._progress())
-        except RuntimeError as error:
-            raise CommandError(
-                '{} is in the cluster but not searchable, so it was not put under the '
-                'aliases: {}. Delete {} and load it again.'.format(name, error, ', '.join(away)))
-        point_aliases(away, client=client, prefix=prefix)
-        self.stdout.write('{}: already restored; put back under the aliases:'.format(name))
-        for index in away:
-            self.stdout.write('  {}'.format(index))
-        for note in notes:
-            self.stdout.write('  {}'.format(note))
+        raise CommandError(
+            '{} is in the cluster, but under no alias, so not searched: {}. Something took it out '
+            'of search -- a rebuild of everything, a rollback, a newer pack -- and loading it '
+            'again changes nothing while these are there. To serve it again, delete them '
+            '(DELETE /{}) and load it again.'.format(name, ', '.join(away), ','.join(away)))
 
     #: Seconds between progress lines while a restore is copied back.
     PROGRESS_EVERY = 60

@@ -513,7 +513,8 @@ def evictions_message(found, how, pending=(), promoted=(), header=True):
         lines.append('Built and left out of search, under no alias: {}; '
                      'locations_index_cleanup --list shows them, --delete removes them once '
                      'superseded.'.format(', '.join(pending)))
-    lines.append('Rebuild a country this database holds with --country <importer name>, '
+    lines.append('Rebuild a country this database holds with --country <importer name> -- unless '
+                 'an index of everything answers for it too, beside which it would answer twice -- '
                  'or {} to replace them anyway.'.format(how))
     return '\n'.join(lines)
 
