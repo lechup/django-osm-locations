@@ -21,7 +21,7 @@ against the [local stack](development.md#two-stacks).
 ## What it needs
 
 ```bash
-pip install 'django-osm-locations[importers,coastline,search]'   # or make install, which takes [dev]
+pip install 'django-osm-locations[importers,coastline,search]' psycopg2-binary   # or make install, which takes [dev]
 ```
 
 | Extra | Brings | For |

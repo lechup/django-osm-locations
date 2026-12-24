@@ -47,7 +47,7 @@ flowchart LR
 pip install django-osm-locations                # models, admin, middleware
 pip install 'django-osm-locations[search]'      # + the OpenSearch index and packs
 pip install 'django-osm-locations[api]'         # + the REST API over it
-pip install 'django-osm-locations[importers,coastline]'   # + building countries yourself
+pip install 'django-osm-locations[importers,coastline,search]' psycopg2-binary   # + building countries yourself
 ```
 
 Add it to your project:
