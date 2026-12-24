@@ -256,16 +256,29 @@ class TestARebuildStopsBeforeItEmptiesTheSearch:
     def test_a_count_that_fails_stops(self, poland):
         # red while it recovers after a restart, closed, a timeout: each still
         # holds what it serves, and counted as nothing a pack would go
-        from django_osm_locations.search.indexer import CountFailed
-
         class Failing(self.Client):
             def count(self, index):
                 raise RuntimeError('search_phase_execution_exception')
 
         reindexer = Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
                               suffix='20261224000000', country=poland, show_progress=False)
-        with pytest.raises(CountFailed, match='--replace-all'):
-            reindexer.evictions(0)
+        assert reindexer.evictions(0) == [
+            'locations-streets-pl-20261217000000: could not be counted (RuntimeError: '
+            'search_phase_execution_exception) -- red while it recovers, closed, or the cluster busy: '
+            'wait for it and run again']
+
+    def test_what_else_is_found_is_said_with_it(self):
+        # a rebuild of everything, one pack red: the country indexes in the
+        # way are said too, not only that one could not be counted
+        class Failing(self.Client):
+            def count(self, index):
+                raise RuntimeError('red')
+
+        reindexer = Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
+                              suffix='20261224000000', show_progress=False)
+        why = reindexer.evictions(10 ** 6)
+        assert len([w for w in why if 'a country index' in w]) == 2
+        assert any('could not be counted' in w for w in why)
 
     def test_nothing_served_nothing_in_the_way(self):
         assert self.reindexer(aliases={'locations-x': []}).evictions(0) == []
@@ -417,6 +430,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         assert 'Promoted before that: locations-streets-20261224000000.' in message
         # kept: nothing was found wrong with it
         assert 'It is kept, under no alias' in message
+        assert '--replace-all' not in message
         assert run.deleted == []
 
     def test_a_stop_names_a_type_short_before_it(self, run):

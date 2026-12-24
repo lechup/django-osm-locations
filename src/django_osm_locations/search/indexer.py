@@ -421,8 +421,11 @@ class Reindexer:
                 except Exception as error:
                     # not a count of nothing: red while it recovers after a
                     # restart, closed to be opened again, a timeout -- each
-                    # still holds what it serves. --replace-all mends a broken one
-                    raise CountFailed(name, error)
+                    # still holds what it serves. Said with the rest, so that
+                    # nothing else found goes unsaid
+                    found.append('{}: could not be counted ({}: {}) -- red while it recovers, '
+                                 'closed, or the cluster busy: wait for it and run again'.format(
+                                     name, type(error).__name__, error))
         served = sum(counted.values())
         # a few documents fewer of a small type -- three subareas become one
         # -- is a rebuild; a pack's is thousands. None at all is not, however
@@ -463,15 +466,6 @@ class Reindexer:
         if not self.client.indices.exists(index=pattern):
             return []
         return sorted(self.client.indices.get(index=pattern))
-
-
-class CountFailed(Exception):
-    """A served index the content rule could not count."""
-
-    def __init__(self, name, error):
-        super().__init__('{} could not be counted ({}: {}): red while it recovers, closed, or '
-                         'the cluster busy. Wait for it, or replace it anyway with '
-                         '--replace-all.'.format(name, type(error).__name__, error))
 
 
 #: Documents a build may lack of what it replaces, however small a share, before
