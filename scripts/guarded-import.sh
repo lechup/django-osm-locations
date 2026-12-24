@@ -7,8 +7,9 @@
 # Two guards, because the cap alone is not enough: reclaim inside a capped
 # scope still raises the pressure oomd watches.
 #
-#   1. the command runs in a scope of its own with MemoryMax, so an overrun is
-#      the import's problem
+#   1. the command runs in a scope of its own, without swap (and with a
+#      MemoryMax where LIMIT asks for one: see below), so an overrun is the
+#      import's problem
 #   2. this watches the user manager's own pressure and stops the scope first,
 #      well below the 50% where oomd starts killing
 #
@@ -45,11 +46,13 @@ fi
 #
 # What bounds the import instead: MemorySwapMax=0, so runaway anonymous memory
 # shows up as pressure immediately rather than disappearing into swap, and the
-# watchdog below, which stops it at 25% while oomd fires at 50%.
+# watchdog below, which stops it at THRESHOLD (30%) while oomd fires at 50%.
 #
 # Set LIMIT to ask for one anyway; keep it well above the extract's node table,
 # 16 bytes a node.
 LIMIT=${LIMIT:-}
+# what make passes for none: the same as none, and said as none below
+[ "$LIMIT" = infinity ] && LIMIT=""
 # oomd fires at 50%; stop well before it, and only on a sustained reading --
 # a single spike is what page cache filling looks like and is harmless.
 THRESHOLD=${THRESHOLD:-30}
@@ -158,7 +161,8 @@ if [ "$MODE" = plain ]; then
 elif [ -z "$PRESSURE" ] && [ "$OOMD" = yes ]; then
     echo "warning: systemd-oomd is running but its trigger is not readable" >&2
     echo "         ($([ -n "$MANAGER" ] && echo "no memory.pressure under $MANAGER" \
-        || echo 'no user manager above this process')). Cap only." >&2
+        || echo 'no user manager above this process')). $([ -n "$LIMIT" ] && echo 'Cap only.' \
+        || echo 'No cap either: nothing guards this import.')" >&2
 fi
 if [ -z "$PRESSURE" ] && [ "$OOMD" = no ]; then
     echo "systemd-oomd is not running here, so there is no pressure kill to"

@@ -33,7 +33,7 @@ CITIES, PER_CITY = 10, 5
 
 
 #: What each type is worth to the known questions when its whole name is
-#: typed: the API's weights as the user settled them (DEFAULT_TYPE_BOOSTS,
+#: typed: the API's weights as they were settled (DEFAULT_TYPE_BOOSTS,
 #: and DIVISION_NAMED_WEIGHT of 2026-12-09), kept here rather than read from
 #: the API, which the questions are there to check -- weights changed there
 #: would otherwise change what the questions expect with them.
@@ -420,7 +420,7 @@ def run(iso, out_path, samples_path=None, strict_city=True):
             Not the most populous of all: "Dublin" was then the city council,
             a division, and the API's answer, the city, was counted a miss --
             whoever types a name a place and a division share means the place
-            more often (the user, 2026-12-09). Nor a place before anything
+            more often (decided 2026-12-09). Nor a place before anything
             else: a hamlet called Nederland is not what "Nederland" means, nor
             one called Tirol "Tirol".
             """

@@ -290,7 +290,8 @@ def with_history(packs, releases, seed=(), fetch=fetch_url):
 
 # --- the history before quality.json, from the runs' verdicts
 
-#: "2026-12-05 13:51:34 cz-2026-12-05 published on the user's word (v0.4.5, ...)"
+#: "2026-12-05 13:51:34 cz-2026-12-05 published on the user's word (v0.4.5, ...)", as the
+#: build logs wrote it: "the user" is the maintainer, who published a pack the checks held
 PUBLISHED = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (\S+) (published.*)$')
 NOTE_COUNT = re.compile(r'^(\S+) (\d+) -> (\d+)$')
 NOTE_GEONAMES = re.compile(r'^GeoNames found ([\d.]+)% -> ([\d.]+)%, swallowed (\d+) -> (\d+)$')
@@ -301,7 +302,7 @@ NOTE_NONE = re.compile(r'^(\w+): the country has none$')
 
 
 def read_published(lines):
-    """pack -> when, what was said, and whether it was the user's word; the last line of a pack wins."""
+    """pack -> when, what was said, and whether it was the maintainer's word; the last line of a pack wins."""
     found = {}
     for line in lines:
         m = PUBLISHED.match(line.strip())
@@ -399,7 +400,7 @@ def backfill(run_dirs, held=False):
             continue
         unread.extend(parse_notes(verdict.get('notes') or [])[3])
         match = PACK_TAG.match(pack)
-        # the judge's word, unless it held the pack and the user published it
+        # the judge's word, unless it held the pack and the maintainer published it
         users_word = None if not seen else (False if verdict.get('publish') else seen['users_word'])
         quality = quality_from_verdict(verdict, users_word=users_word)
         lines.append(history_line(

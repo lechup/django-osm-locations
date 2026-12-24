@@ -375,6 +375,94 @@ class Reindexer:
             return True
         return index_name[len(stem):].startswith('{}-'.format(self.country_token))
 
+    def country_indexes_under_alias(self):
+        """
+        The country indexes under the alias -- a pack loaded, or a country
+        built with ``--country`` -- that this rebuild would take out of search.
+
+        None for a country rebuild, which replaces only its own. A rebuild of
+        everything replaces them all, and does not bring them back unless the
+        database holds those countries: a database that serves packs holds
+        none of them, so rebuilding it from that database empties the search
+        of every country loaded.
+        """
+        if self.country or getattr(self, 'token', None):
+            return []
+        stem = '{}-{}-'.format(self.prefix, self.index.name)
+        found = []
+        for name in self.aliased_indexes():
+            if not name.startswith(stem):
+                continue
+            token, _, stamp = name[len(stem):].rpartition('-')
+            if token and stamp.isdigit():
+                found.append(name)
+        return found
+
+    def indexes_of_everything_under_alias(self):
+        """For a rebuild of everything, the token-less indexes under the alias, <stem><digits>."""
+        if self.country is not None:
+            return []
+        stem = '{}-'.format(self.alias)
+        return sorted(name for name in self.aliased_indexes()
+                      if name.startswith(stem) and name[len(stem):].isdigit())
+
+    def by_name(self):
+        """
+        What a rebuild of everything would evict, told by the names under the
+        alias alone: the country indexes, and more than one index of
+        everything, one of them a pack.
+        """
+        found = ['{}: a country index, which a rebuild of everything does not bring back'.format(name)
+                 for name in self.country_indexes_under_alias()]
+        everything = self.indexes_of_everything_under_alias()
+        if len(everything) > 1:
+            # one database builds one; more is a pack beside it, and the sum
+            # of both would hide a pack smaller than the database's own
+            found.append('{}: indexes of everything, more than one database builds -- one a pack, '
+                         'which a rebuild of everything replaces too'.format(', '.join(everything)))
+        return found
+
+    def evictions(self, documents):
+        """
+        Why promoting this build, with ``documents`` in it, would take what is
+        served out of search; empty where it would not.
+
+        By name, a rebuild of everything and the country indexes under the
+        alias (see country_indexes_under_alias). By what is in them, any
+        rebuild and the indexes it replaces: a build may drop rows -- merged
+        duplicates, what was deleted upstream -- but not half of them. Fewer
+        than that is a database that does not hold what is served: a pack,
+        with or without a country in its name, or a country whose row the
+        migrations seed in every database, rebuilt from none of its data.
+        """
+        found = self.by_name()
+        counted = {}
+        for name in self.aliased_indexes():
+            if self.replaces(name):
+                try:
+                    counted[name] = self.indexed_count(name)
+                except Exception as error:
+                    # not a count of nothing: red while it recovers after a
+                    # restart, closed to be opened again, a timeout -- each
+                    # still holds what it serves. Said with the rest, so that
+                    # nothing else found goes unsaid
+                    found.append(Uncounted('{}: could not be counted ({}: {}) -- red while it '
+                                           'recovers, closed, or the cluster busy: wait for it and '
+                                           'run again'.format(name, type(error).__name__, error)))
+        served = sum(counted.values())
+        # a few documents fewer of a small type -- three subareas become one
+        # -- is a rebuild; a pack's is thousands. None at all is not, however
+        # small: the Vatican's pack has under a hundred addresses
+        if counted and documents * 2 < served and (served - documents > EVICTION_LEAST or not documents):
+            found.append('{}: {} documents served, {} from this database'.format(
+                ', '.join(sorted(counted)), served, documents))
+        return found
+
+    def delete(self):
+        """Delete the index this run built: one refused, never one served."""
+        if self.client.indices.exists(index=self.index_name) and self.index_name not in self.aliased_indexes():
+            self.client.indices.delete(index=self.index_name)
+
     def promote(self):
         """
         Move the alias onto the new index, atomically.
@@ -401,6 +489,73 @@ class Reindexer:
         if not self.client.indices.exists(index=pattern):
             return []
         return sorted(self.client.indices.get(index=pattern))
+
+
+class Uncounted(str):
+    """A reason a rebuild stops that is no eviction found, but one that could not be looked for."""
+
+
+def only_uncounted(found):
+    """Whether every reason in ``{type: [why]}`` is an index that could not be counted."""
+    reasons = [why for whys in found.values() for why in whys]
+    return bool(reasons) and all(isinstance(why, Uncounted) for why in reasons)
+
+
+#: Documents a build may lack of what it replaces, however small a share, before
+#: the content rule counts it as a database that does not hold what is served.
+EVICTION_LEAST = 100
+
+
+def evictions(targets, built=False, rows=None):
+    """
+    ``{type: [why, ...]}`` of what promoting the rebuilds ``targets`` would
+    take out of search (see Reindexer.evictions): with the rows the database
+    holds, before a build -- ``rows``, ``{type: count}``, where counted
+    already -- or with what was ``built``.
+    """
+    found = {}
+    for reindexer in targets:
+        if built:
+            documents = reindexer.indexed_count()
+        elif rows is not None and reindexer.index.name in rows:
+            documents = rows[reindexer.index.name]
+        else:
+            documents = reindexer.database_count()
+        why = reindexer.evictions(documents)
+        if why:
+            found[reindexer.index.name] = why
+    return found
+
+
+def evictions_message(found, how, pending=(), promoted=(), kept=()):
+    """
+    Why a rebuild stops before the aliases are touched, and what to do: ``how``
+    to replace them anyway; ``pending``, the indexes built, refused and
+    deleted; ``kept``, those built and kept, where nothing was found wrong but
+    something could not be counted; ``promoted``, those of the run already
+    under their aliases.
+    """
+    lines = ['This rebuild would take what is served out of search, which this database '
+             'does not hold -- packs loaded, countries built with --country, or a country '
+             'rebuilt from none of its data:']
+    for name in sorted(found):
+        lines.extend('  {}: {}'.format(name, why) for why in found[name])
+    if promoted:
+        lines.append('Promoted before that: {}.'.format(', '.join(promoted)))
+    if pending:
+        # what was refused is deleted: left, it is the newest of its country,
+        # which locations_index_cleanup --forward promotes unchecked
+        lines.append('Built, refused and deleted: {}.'.format(', '.join(pending)))
+    if kept:
+        lines.append('Built and kept, under no alias: {}; locations_index_cleanup --forward would '
+                     'promote it without this check.'.format(', '.join(kept)))
+    if only_uncounted(found):
+        # replacing anyway is what the count was to make safe
+        return '\n'.join(lines)
+    lines.append('Rebuild a country this database holds with --country <importer name> -- unless '
+                 'an index of everything answers for it too, beside which it would answer twice -- '
+                 'or {} to replace them anyway.'.format(how))
+    return '\n'.join(lines)
 
 
 def reindexers(names=None, **kwargs):

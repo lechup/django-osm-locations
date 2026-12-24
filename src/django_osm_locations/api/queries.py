@@ -1055,7 +1055,7 @@ EXACT_NAME_WEIGHT = 3.0
 # translations. Divisions rank above places so that a region's name reaches
 # the region -- "ireland", "yorkshire" -- where a town matches by its ancestry
 # or in part. Where the whole name of both was typed, the place is what is
-# searched for more often (the user, 2026-12-09): "Santa Fe" was Santa Fe
+# searched for more often (decided 2026-12-09): "Santa Fe" was Santa Fe
 # County, which two of its translations call Santa Fe, before the city, and
 # "Gdańsk" the county before the city. Halved, a division is 2.5 to a place's
 # 4, still above a district's 2: a place raised instead went above the
@@ -1079,8 +1079,8 @@ DIVISION_NAMED_WEIGHT = 0.5
 # that place's name is a run of the words: "County Louth" is the village
 # Louth, 6 of ie's 120 sampled divisions (halved by DIVISION_NAMED_WEIGHT,
 # while the village takes EXACT_NAME_WEIGHT), and so do 3 of pl's 120 gminas
-# with people: "gmina Lubartów" is a hamlet Lubartów in lubuskie. The user
-# chose 30.
+# with people: "gmina Lubartów" is a hamlet Lubartów in lubuskie. 30 was
+# chosen.
 SIZELESS_PEOPLE = 30
 # A country too: Monaco's has no population in OSM and 2 km2, and Vatican
 # City's 0.49 km2 weighed 8 x 0.40 against a place's 4 x 1.5 at the floor.

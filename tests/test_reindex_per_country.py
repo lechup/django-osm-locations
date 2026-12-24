@@ -160,3 +160,331 @@ class TestTheCountryOfItsParts:
         assert doc['geometry']['type'] == 'Polygon', 'adjacent states are one shape'
         assert doc['area'] == 4.0
         assert doc['ancestry'] == []
+
+
+class TestARebuildStopsBeforeItEmptiesTheSearch:
+    """
+    A rebuild replaces the indexes under the alias and brings back only what
+    the database holds: in a database that serves packs, nothing. So it stops
+    where that would take what is served out of search, unless --replace-all:
+    by name, a rebuild of everything and the country indexes; by content, any
+    rebuild whose build has fewer than half the documents of what it replaces.
+    """
+
+    class Indices:
+        def __init__(self, aliases, counts):
+            self.aliases, self.counts = aliases, counts
+
+        def exists_alias(self, name):
+            return name in self.aliases
+
+        def get_alias(self, name):
+            return {index: {} for index in self.aliases.get(name, [])}
+
+        def exists(self, index):
+            return index in self.counts
+
+        def refresh(self, index):
+            pass
+
+    class Client:
+        def __init__(self, aliases, counts):
+            self.indices = TestARebuildStopsBeforeItEmptiesTheSearch.Indices(aliases, counts)
+
+        def count(self, index):
+            return {'count': self.indices.counts[index]}
+
+    ALIASES = {'locations-streets': ['locations-streets-20261201000000',
+                                     'locations-streets-pl-20261217000000',
+                                     'locations-streets-us-ca-20261018000000'],
+               'locations-places': ['locations-places-20261201000000']}
+    COUNTS = {'locations-streets-20261201000000': 10, 'locations-streets-pl-20261217000000': 1000,
+              'locations-streets-us-ca-20261018000000': 500, 'locations-places-20261201000000': 40}
+
+    def reindexer(self, country=None, index='streets', aliases=None, counts=None):
+        return Reindexer(INDEXES[index], client=self.Client(aliases or self.ALIASES, counts or self.COUNTS),
+                         prefix='locations', suffix='20261224000000', country=country, show_progress=False)
+
+    def test_the_country_indexes_under_the_alias(self):
+        assert self.reindexer().country_indexes_under_alias() == [
+            'locations-streets-pl-20261217000000', 'locations-streets-us-ca-20261018000000']
+
+    def test_none_for_a_country_rebuild(self, poland):
+        assert self.reindexer(poland).country_indexes_under_alias() == []
+
+    def test_by_name_for_a_rebuild_of_everything(self):
+        why = self.reindexer().evictions(10 ** 6)
+        assert why == [
+            'locations-streets-pl-20261217000000: a country index, which a rebuild of everything '
+            'does not bring back',
+            'locations-streets-us-ca-20261018000000: a country index, which a rebuild of everything '
+            'does not bring back']
+
+    def test_by_content_for_a_country_with_none_of_its_data(self, poland):
+        # the migrations seed Polska in every database, so --country poland
+        # resolves where nothing of Poland was imported
+        assert self.reindexer(poland).evictions(0) == [
+            'locations-streets-pl-20261217000000: 1000 documents served, 0 from this database']
+
+    def test_a_country_with_its_data_goes_on(self, poland):
+        assert self.reindexer(poland).evictions(960) == []
+
+    def test_by_content_for_an_index_of_everything_from_a_pack(self):
+        # a pack with no country in its names, loaded into a fresh database
+        aliases = {'locations-places': ['locations-places-20261201000000']}
+        counts = {'locations-places-20261201000000': 40000}
+        assert self.reindexer(index='places', aliases=aliases, counts=counts).evictions(3) == [
+            'locations-places-20261201000000: 40000 documents served, 3 from this database']
+
+    def test_two_indexes_of_everything(self):
+        # the database's own and a pack's: summed, a pack smaller than the
+        # database's own index passed the content rule
+        aliases = {'locations-places': ['locations-places-20261201000000', 'locations-places-20261224000000']}
+        counts = {'locations-places-20261201000000': 20000, 'locations-places-20261224000000': 50000}
+        why = self.reindexer(index='places', aliases=aliases, counts=counts).evictions(50000)
+        assert why == ['locations-places-20261201000000, locations-places-20261224000000: indexes of '
+                       'everything, more than one database builds -- one a pack, which a rebuild of '
+                       'everything replaces too']
+
+    def test_some_rows_fewer_is_a_rebuild(self):
+        assert self.reindexer(index='places').evictions(25) == []
+
+    def test_a_small_pack_and_none_of_its_data(self, poland):
+        # the Vatican's: under a hundred of a type, and the build has none
+        aliases = {'locations-streets': ['locations-streets-pl-20261201000000']}
+        counts = {'locations-streets-pl-20261201000000': 40}
+        assert self.reindexer(poland, aliases=aliases, counts=counts).evictions(0) == [
+            'locations-streets-pl-20261201000000: 40 documents served, 0 from this database']
+
+    def test_a_small_type_more_than_halved_is_a_rebuild(self, poland):
+        # three subareas become one, as #88 made kommuner towns: a rebuild, not a pack
+        aliases = {'locations-country-subareas': ['locations-country-subareas-pl-20261201000000']}
+        counts = {'locations-country-subareas-pl-20261201000000': 3}
+        assert self.reindexer(poland, index='country-subareas', aliases=aliases,
+                              counts=counts).evictions(1) == []
+
+    def test_a_count_that_fails_stops(self, poland):
+        # red while it recovers after a restart, closed, a timeout: each still
+        # holds what it serves, and counted as nothing a pack would go
+        class Failing(self.Client):
+            def count(self, index):
+                raise RuntimeError('search_phase_execution_exception')
+
+        reindexer = Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
+                              suffix='20261224000000', country=poland, show_progress=False)
+        assert reindexer.evictions(0) == [
+            'locations-streets-pl-20261217000000: could not be counted (RuntimeError: '
+            'search_phase_execution_exception) -- red while it recovers, closed, or the cluster busy: '
+            'wait for it and run again']
+
+    def test_what_else_is_found_is_said_with_it(self):
+        # a rebuild of everything, one pack red: the country indexes in the
+        # way are said too, not only that one could not be counted
+        class Failing(self.Client):
+            def count(self, index):
+                raise RuntimeError('red')
+
+        reindexer = Reindexer(INDEXES['streets'], client=Failing(self.ALIASES, self.COUNTS), prefix='locations',
+                              suffix='20261224000000', show_progress=False)
+        why = reindexer.evictions(10 ** 6)
+        assert len([w for w in why if 'a country index' in w]) == 2
+        assert any('could not be counted' in w for w in why)
+
+    def test_nothing_served_nothing_in_the_way(self):
+        assert self.reindexer(aliases={'locations-x': []}).evictions(0) == []
+
+    @pytest.fixture
+    def command(self, monkeypatch):
+        from django_osm_locations.management.commands import locations_reindex as command
+
+        state = {'rows': 0, 'built': 0}
+
+        def reindexers(names=None, **kwargs):
+            found = [self.reindexer(country=kwargs.get('country'))]
+            for reindexer in found:
+                reindexer.database_count = lambda: state['rows']
+                reindexer.create = lambda: (_ for _ in ()).throw(RuntimeError('building'))
+            return found
+
+        monkeypatch.setattr(command, 'reindexers', reindexers)
+        return state
+
+    def test_the_command_stops_before_building(self, command):
+        from django.core.management import CommandError, call_command
+
+        with pytest.raises(CommandError, match='locations-streets-pl-20261217000000: a country index'):
+            call_command('locations_reindex')
+
+    def test_replace_all_builds(self, command):
+        from django.core.management import call_command
+
+        with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--replace-all')
+
+    def test_no_promote_builds(self, command):
+        from django.core.management import call_command
+
+        with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--no-promote')
+
+    def test_a_country_with_none_of_its_data_stops(self, command):
+        from django.core.management import CommandError, call_command
+
+        with pytest.raises(CommandError, match='1000 documents served, 0 from this database'):
+            call_command('locations_reindex', '--country', 'poland')
+
+    def test_a_country_with_its_data_builds(self, command):
+        from django.core.management import call_command
+
+        command['rows'] = 1000
+        with pytest.raises(RuntimeError, match='building'):
+            call_command('locations_reindex', '--country', 'poland')
+
+
+class TestTheLastCheckIsOfWhatWasBuilt:
+    """
+    Checked again before each type is promoted, against what is served then
+    -- a pack may have been loaded in the hours between -- that type as
+    built, and the types to come by the rows they will have.
+    """
+
+    @pytest.fixture
+    def run(self, monkeypatch):
+        from django_osm_locations.management.commands import locations_reindex as command
+
+        promoted = []
+        checks = []
+        deleted = []
+
+        class Built:
+            def __init__(self, name, problem):
+                self.index = type('Index', (), {'name': name})
+                self.index_name = 'locations-{}-20261224000000'.format(name)
+                self.alias = 'locations-{}'.format(name)
+                self.without_geometry = []
+                self.problem = problem
+
+            def database_count(self):
+                return 5
+
+            def create(self):
+                pass
+
+            def populate(self, total=None):
+                pass
+
+            def indexed_count(self):
+                return 5
+
+            def evictions(self, documents):
+                checks.append(documents)
+                if self.problem == 'timeout' and len(checks) > self.after:
+                    raise RuntimeError('ConnectionTimeout')
+                # nothing before the build; a pack loaded after so many checks
+                return [self.problem] if self.problem and len(checks) > self.after else []
+
+            def promote(self):
+                promoted.append(self.index.name)
+                return []
+
+            def delete(self):
+                deleted.append(self.index_name)
+
+        def go(problem=None, *args, after=2, short=(), problem_on='places'):
+            Built.after = after
+            built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
+            for each in built:
+                if each.index.name in short:
+                    each.indexed_count = lambda: 2
+            monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: built)
+            from django.core.management import call_command
+
+            call_command('locations_reindex', *args)
+            return promoted
+        go.promoted = promoted
+        go.deleted = deleted
+        go.checks = checks
+        return go
+
+    def test_a_type_to_come_that_would_evict_stops_the_first(self, run):
+        from django.core.management import CommandError
+
+        # a pack loaded once the run began: streets, built, pass, but places,
+        # still to build, would take the pack's out -- neither is promoted
+        with pytest.raises(CommandError) as stopped:
+            run('locations-places-pl-20261224000000: a country index')
+        assert run.promoted == []
+        # refused, and deleted: left, it is the newest of its kind, which
+        # locations_index_cleanup --forward would promote unchecked
+        assert run.deleted == ['locations-streets-20261224000000']
+        assert 'Built, refused and deleted: locations-streets-20261224000000.' in str(stopped.value)
+
+    def test_one_found_once_built_keeps_what_was_promoted(self, run):
+        from django.core.management import CommandError
+
+        # loaded once streets were promoted: they stay, as a failure in a
+        # later type always left them
+        with pytest.raises(CommandError) as stopped:
+            run('locations-places-pl-20261224000000: a country index', after=4)
+        assert run.promoted == ['streets']
+        assert 'Promoted before that: locations-streets-20261224000000.' in str(stopped.value)
+        assert 'Built, refused and deleted: locations-places-20261224000000.' in str(stopped.value)
+
+    def test_a_check_that_fails_says_what_was_built(self, run):
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError) as stopped:
+            run('timeout', after=4)
+        message = str(stopped.value)
+        assert message.startswith('Could not check what promoting locations-places-20261224000000 would '
+                                  'replace (RuntimeError')
+        assert 'Promoted before that: locations-streets-20261224000000.' in message
+        # kept: nothing was found wrong with it
+        assert 'It is kept, under no alias' in message
+        assert '--replace-all' not in message
+        assert run.deleted == []
+
+    def test_a_stop_names_a_type_short_before_it(self, run):
+        from django.core.management import CommandError
+
+        # streets short, so not promoted; places then stopped: both said
+        with pytest.raises(CommandError) as stopped:
+            run('locations-places-pl-20261224000000: a country index', short=('streets',))
+        assert 'Not promoted either, short: streets: indexed 2 of 5 rows' in str(stopped.value)
+
+    def test_a_count_that_fails_at_promotion_keeps_the_build(self, run, monkeypatch):
+        from django.core.management import CommandError
+        from django_osm_locations.search.indexer import Uncounted
+
+        # the real method says a failed count as an Uncounted reason
+        with pytest.raises(CommandError) as stopped:
+            run(Uncounted('locations-places-pl-20261217000000: could not be counted'), after=4)
+        message = str(stopped.value)
+        assert run.deleted == []
+        assert 'Built and kept, under no alias: locations-places-20261224000000' in message
+        assert '--replace-all' not in message
+
+    def test_a_look_ahead_that_fails_keeps_what_was_found(self, run, monkeypatch):
+        from django.core.management import CommandError
+        from django_osm_locations.management.commands import locations_reindex as command
+
+        real = command.evictions
+
+        def ahead_fails(targets, built=False, rows=None):
+            if not built and rows is not None and len(run.checks) > 2:
+                raise RuntimeError('ConnectionTimeout')
+            return real(targets, built=built, rows=rows)
+
+        monkeypatch.setattr(command, 'evictions', ahead_fails)
+        with pytest.raises(CommandError) as stopped:
+            run('locations-streets-pl-20261224000000: a country index', short=(), after=2, problem_on='streets')
+        # streets' own check found the pack: refused and deleted, not kept
+        assert run.deleted == ['locations-streets-20261224000000']
+        assert 'Built, refused and deleted' in str(stopped.value)
+
+    def test_all_promoted_where_none_would(self, run):
+        assert run() == ['streets', 'places']
+
+    def test_replace_all_is_not_checked(self, run):
+        assert run('locations-places-pl-20261224000000: a country index', '--replace-all') == \
+            ['streets', 'places']
