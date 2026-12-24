@@ -19,7 +19,9 @@ GeoDjango needs GDAL and GEOS. Without the system packages (`gdal-bin`,
 which `make install` brings in anyway, and `LD_LIBRARY_PATH` at
 `shapely.libs`, where Shapely's `libgeos_c` finds the `libgeos` it needs.
 Running `pytest` or `python -m django` directly without the system packages,
-set the three yourself:
+set the three yourself; the checkout's `local/settings.py` and
+`tests/settings.py` read the two library paths from the environment, as a
+project's own settings would have to:
 
 ```bash
 WHEELS=$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')

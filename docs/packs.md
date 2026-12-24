@@ -379,11 +379,10 @@ scripts/pack_index.py --publish                                    # last: the i
 - **The notes** start from what `pack-snapshot.sh` printed (also in
   `local/logs/pack-<iso>.log` after `make country-db`): what the pack is, how
   to load it, and the attribution. The index reads the oldest version that
-  loads the pack only from a sentence of the form "Needs django-osm-locations
-  0.2.0 or later", so write the version line as "Needs django-osm-locations
-  0.2.0 or later; built with 0.4.25." The line the script prints, "Built with
-  … ; needs 0.2.0 or later to load.", gives the index the version that built
-  the pack but not the one that loads it.
+  loads the pack from a sentence "needs django-osm-locations 0.2.0 or later",
+  which the line the script prints holds: "Built with django-osm-locations
+  0.4.25; needs django-osm-locations 0.2.0 or later to load." Packs published
+  before it named the package there wrote the line by hand.
 - **The assets** are the parts and `SHA256SUMS`, then `quality.json`, which
   `pack_quality.py upload` puts on the release. `pack_quality.py users-word`
   marks a `quality.json` as published although the check held it.

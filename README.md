@@ -33,8 +33,10 @@ flowchart LR
 - OpenSearch 2.x, to serve the API. Tested with 2.18.0. Loading a pack needs
   `path.repo` set in the cluster's configuration.
 - GDAL and GEOS, which GeoDjango loads: the system packages, or the copies in
-  the pyogrio and Shapely wheels named by `GDAL_LIBRARY_PATH` and
-  `GEOS_LIBRARY_PATH`, with `LD_LIBRARY_PATH` at `shapely.libs` (see [Development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md#the-makefile)).
+  pyogrio and Shapely wheels (the `coastline` and `importers` extras, or
+  installed by hand), named by `GDAL_LIBRARY_PATH` and `GEOS_LIBRARY_PATH` in the
+  project's settings — Django reads them there, not from the environment —
+  and with `LD_LIBRARY_PATH` at `shapely.libs` before Python starts (see [Development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md#the-makefile)).
 - A PostgreSQL driver: `psycopg2` to build countries, as the land clip, the
   denormalised fields and the slug redirects use it directly; any driver Django
   takes (psycopg 3 too) to serve packs. The package leaves it to the project.
