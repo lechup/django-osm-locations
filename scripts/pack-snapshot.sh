@@ -78,7 +78,7 @@ tar -C "$PARENT" -cf - "$NAME" \
 
 # What built it, for the notes: the same code that exported it, as the pack's
 # own metadata says (locations_import_snapshot --list shows that too).
-BUILT=$("${PYTHON:-python3}" -c 'import django_osm_locations as p; print("Built with django-osm-locations {}; needs {} or later to load.".format(p.__version__, p.PACKS_LOAD_WITH))' 2>/dev/null || true)
+BUILT=$("${PYTHON:-python3}" -c 'import django_osm_locations as p; print("Built with django-osm-locations {}; needs django-osm-locations {} or later to load.".format(p.__version__, p.PACKS_LOAD_WITH))' 2>/dev/null || true)
 
 echo
 du -ch "$OUTPUT/$SNAPSHOT".tar.gz.part* | tail -1

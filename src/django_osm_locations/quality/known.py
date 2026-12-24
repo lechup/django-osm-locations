@@ -1,6 +1,6 @@
 """
 Questions written out by hand for the countries looked after most closely:
-Poland and seventeen rich European countries (the user's plan of 2026-12-18).
+Poland and seventeen rich European countries (the plan of 2026-12-18).
 
 The sampled checks ask what a pack happens to hold; these ask what everyone
 knows is there -- the capital, the cities and their other names, districts,
