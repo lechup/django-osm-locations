@@ -59,8 +59,8 @@ endpoint the type is fixed and `type` is not read.
 | `page_size` | `20` | a positive integer; more than 200 is answered with 200 |
 
 A page has to end within the first 10,000 results: the indexes keep
-OpenSearch's default `max_result_window`, and a request past it fails with a
-server error rather than a 400.
+OpenSearch's default `max_result_window`, and a page past it is a 400 that
+says to narrow the search.
 
 `lang` does a second thing. A street's word that `q` may carry and a name may
 not -- "ulica" in Polish and Croatian -- is skipped, and the language says
@@ -165,10 +165,10 @@ can be asked for by name; a field a result does not have comes back as null.
 
 | Status | When |
 |---|---|
-| 400 `{"detail": "..."}` | a parameter that cannot be read: an unknown type, `exclude_type` leaving nothing, a malformed `bbox`, `near`, `prefer` or `point`, a `prefer` or `point` out of range, `fields=suggest` mixed with names, a `page` or `page_size` that is not a positive integer, `within` with an unknown type, an `admin_level` that is not numbers, a reverse `radius` that is not a distance, not above 0 or above 1 km |
+| 400 `{"detail": "..."}` | a parameter that cannot be read: an unknown type, `exclude_type` leaving nothing, a malformed `bbox`, `near`, `prefer` or `point`, a `prefer` or `point` out of range, `fields=suggest` mixed with names, a `page` or `page_size` that is not a positive integer, a page past the 10,000th result, `within` with an unknown type, an `admin_level` that is not numbers, a reverse `radius` that is not a distance, not above 0 or above 1 km |
 | 404 `{"detail": "..."}` | the detail endpoint: an unknown type, or no location of that slug |
 | 409 `{"detail": "...", "candidates": [...]}` | the detail endpoint: more than one location has the slug (see [Slugs](#slugs)) |
-| 500 | a page past the 10,000th result; OpenSearch unreachable |
+| 500 | OpenSearch unreachable |
 | 503 `{"detail": "..."}` | the reverse endpoint: a search rejected or out of time, or a box round the point too full to read (see [Reverse geocoding](#reverse-geocoding)) |
 
 A search that runs out of time is not an error: it answers 200 with what it

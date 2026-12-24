@@ -372,9 +372,16 @@ multi-part TLDs (`example.co.uk`), ports and reserved names all behave:
 | `a.b.example.com` | not a place: 301 to `ROOT_URL` |
 | `evil.com` | 301 to `ROOT_URL` |
 
-A subdomain that is no place's slug but two words joined by a hyphen, the
-first of them a place's slug, is redirected to that place's subdomain
-(`krakow-2` to `krakow`); anything else is a 404.
+Of the rows with one slug, a place not merged answers first: a merged
+duplicate keeps its place's slug. Of namesakes left with one slug, two
+countries in one database, the one that keeps the bare slug when slugs are
+derived answers: population, then size. A slug only merged rows hold answers
+with the first of them.
+
+A subdomain that is no place's slug but one word and a number, the word a
+place's slug, is redirected to that place's subdomain (`krakow-2` to
+`krakow`, and an old slug by OSM id, `wieliczka-25986049`, to `wieliczka`);
+anything else is a 404.
 
 For local development point `ROOT_URL` at the dev host — `ROOT_URL =
 "localhost:8000"` makes both `localhost:8000` and `krakow.localhost:8000` work.

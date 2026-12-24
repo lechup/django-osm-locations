@@ -368,6 +368,7 @@ GitHub CLI, once the check passed or a person decided the pack goes out
 anyway:
 
 ```bash
+sed '1,/^--- release notes ---$/d' local/logs/pack-pl.log > notes.md   # what pack-snapshot.sh printed
 python3 scripts/pack_quality.py notes check/pl/quality.json >> notes.md   # the checks, as a table
 gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* --latest=false \
     --target <commit that built it> --title "Poland · pl-2026-12-22" --notes-file notes.md
