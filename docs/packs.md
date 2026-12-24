@@ -291,6 +291,7 @@ checkout's way, after `make country-db`, against its local stack, which
 mounts `local/snapshots` as `/snapshots` (with `DJANGO_SETTINGS_MODULE=local.settings`):
 
 ```bash
+make local-up                                                  # country-db stopped its OpenSearch
 mkdir -p check/pl/geo
 rm -rf local/snapshots/pl                                      # the old pack, downloaded as above
 cat downloads/pl-2026-12-17/pl-2026-12-17.tar.gz.part* | tar -xzf - -C local/snapshots

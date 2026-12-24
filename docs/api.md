@@ -153,7 +153,10 @@ and once in `path`.
 `center`, `bbox` and `score`, without the ancestry three times over, the
 translations and the OSM ids (sizes in
 [Measurements](development.md#api)). `country` is the slug of the country the
-result is in, which with the type and slug names it. Any other list of fields
+result is in, which with the type and slug names it — except in the United
+States, built a state at a time, where two states can share a slug (see
+[Slugs](#slugs)): there add `ancestry_slugs` to the fields, and the state's
+slug among them is what tells them apart. Any other list of fields
 can be asked for by name; a field a result does not have comes back as null.
 
 ## Errors

@@ -201,8 +201,15 @@ snapshots it as `us-<date>` (see [Countries packed in parts](packs.md#countries-
 ## Updating to newer OSM data
 
 With `make country-db` the database is dropped after the pack is made, so a
-newer pack is a new build: delete the extract in `LOCATIONS_DATA_DIR` (or
-import with `--update`) and build again. For a database you keep, one command
+newer pack is a new build from newer extracts. `country-db.sh` imports without
+`--update`, so it uses whatever extracts are in `LOCATIONS_DATA_DIR`: delete
+every one the country's importer reads, and build again. That is its own
+extract and, for some, more: the extracts it adds (`extra_extracts`, Spain's
+Canary Islands); for a US state, the whole country's (`borders_from`,
+`us-latest.osm.pbf`), the borders read out of it (`us-borders-latest.osm.pbf`)
+and the neighbours' that fill them (`borders_fill_from`). Merged files are
+made again on their own once older than what they merge. Deleting the
+country's own alone builds a pack named for today from the old rest. For a database you keep, one command
 does the whole cycle:
 
 ```bash
