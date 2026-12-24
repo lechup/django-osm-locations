@@ -1153,6 +1153,25 @@ class TestWhatLoadingAgainDoes:
             everything) in message
 
 
+class TestAnIndexOfEverythingLoadedAgain:
+    """A pack with no country in its names retires nothing when loaded, and holds every country."""
+
+    def test_it_says_it_would_answer_beside_what_answers(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        pack = ['locations-places-20261201000000']
+        now = ['locations-places-20261224000000', 'locations-places-pl-20261217000000']
+        client = FakeClient(aliases={'locations-places': now}, existing=pack + now)
+        with pytest.raises(CommandError) as stopped:
+            self._load(monkeypatch, client, prefix='locations')
+        message = str(stopped.value)
+        assert 'replaces what answers' not in message
+        assert 'replacing none of it, so what both hold twice: {}'.format(', '.join(now)) in message
+
+    PACKED = ['locations-places-20261201000000']
+    _load = TestASiteOfItsOwnPrefix._load
+
+
 class TestAGroupWithAPartOutOfSearch:
     """One state loaded and out of search does not keep the next from loading."""
 

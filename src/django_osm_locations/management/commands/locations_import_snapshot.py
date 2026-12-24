@@ -233,7 +233,7 @@ class Command(BaseCommand):
             rest = index[len(alias) + 1:]
             return rest.rsplit('-', 1)[0] if '-' in rest else ''
 
-        away, replaced, beside = [], set(), set()
+        away, replaced, beside, overlapping = [], set(), set(), set()
         for index in indexes:
             alias = _alias_for(index, prefix)
             served = set(client.indices.get_alias(name=alias)) if alias and \
@@ -242,7 +242,11 @@ class Command(BaseCommand):
                 continue
             away.append(index)
             for other in served:
-                if token(other, alias) == token(index, alias):
+                if not token(index, alias):
+                    # an index of everything retires nothing when loaded
+                    # (retire_older matches a token), and holds every country
+                    overlapping.add(other)
+                elif token(other, alias) == token(index, alias):
                     replaced.add(other)
                 elif not token(other, alias):
                     beside.add(other)
@@ -259,6 +263,10 @@ class Command(BaseCommand):
         if beside:
             then += (' It would answer beside an index of everything, which holds its country '
                      'too, so twice: {}.'.format(', '.join(sorted(beside))))
+        if overlapping:
+            then += (' It is an index of everything, and would answer beside what answers now, '
+                     'replacing none of it, so what both hold twice: {}.'.format(
+                         ', '.join(sorted(overlapping))))
         # every index of it: one left in the cluster stops the load as partial
         raise self.NotSearched(
             '{} is in the cluster, but under no alias, so not searched: {}. Something took it out '
