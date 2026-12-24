@@ -47,10 +47,11 @@ class Answer:
 @pytest.fixture
 def served(monkeypatch):
     """What the server answers, in turn, for the extract and for its .md5."""
-    answers = {'extract': [], 'md5': []}
+    answers = {'extract': [], 'md5': [], 'asked': []}
 
     def get(url, stream=False, timeout=None, headers=None):
         assert timeout, 'a download that stalls has to end'
+        answers['asked'].append(url)
         queue = answers['md5' if url.endswith('.md5') else 'extract']
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
@@ -80,7 +81,7 @@ def test_a_corrupt_download_is_not(served, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
+def test_one_replaced_before_it_downloaded_is_kept(served, tmp_path):
     newer = EXTRACT + b'z'
     # the old extract's .md5, the newer extract, then the newer one's .md5
     served['extract'] = [Answer(newer)]
@@ -88,6 +89,34 @@ def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
     Command()._download(URL, str(path))
     assert path.read_bytes() == newer
+    assert served['asked'].count(URL) == 1, 'downloaded once'
+
+
+def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
+    newer = EXTRACT + b'z'
+    # half old, half new: matches neither; the .md5 has changed meanwhile
+    served['extract'] = [Answer(EXTRACT[:2000] + newer[2000:]), Answer(newer)]
+    served['md5'] = [checksum(EXTRACT), checksum(newer)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == newer
+
+
+def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
+    from collections import namedtuple
+
+    from django_osm_locations.management.commands import locations_import
+
+    usage = namedtuple('usage', 'total used free')
+    monkeypatch.setattr(locations_import.shutil, 'disk_usage', lambda path: usage(10 ** 9, 0, 1000))
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    path.write_bytes(b'the old copy')
+    with pytest.raises(CommandError, match='Delete .*isle-of-man-latest.osm.pbf first'):
+        Command()._download(URL, str(path))
+    assert path.read_bytes() == b'the old copy'
+    assert not (tmp_path / 'isle-of-man-latest.osm.pbf.part').exists()
 
 
 def test_a_checksum_gone_after_a_mismatch_is_no_reason_to_trust(served, tmp_path):

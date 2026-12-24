@@ -1,6 +1,8 @@
+import errno
 import hashlib
 import os
 import re
+import shutil
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -231,6 +233,7 @@ class Command(BaseCommand):
                     print("Starting downloading %s (%s) to %s. It may take a while!" % (
                         osm_url, '%.02f MB' % (float(size) / (1024 * 1024)) if size else 'unknown size',
                         osm_file))
+                    self._room_for(part, osm_file, int(size) if size else None)
                     written = 0
                     with open(part, 'wb') as f:
                         for chunk in r.iter_content(chunk_size=DOWNLOAD_CHUNK):
@@ -249,17 +252,23 @@ class Command(BaseCommand):
                     os.remove(part)
                 if isinstance(error, requests.RequestException):
                     raise CommandError('Could not download %s: %s' % (osm_url, error))
+                if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                    raise CommandError('The disk filled while %s downloaded, beside %s: %s' % (
+                        osm_url, osm_file, self._delete_first(osm_file)))
                 raise
-            if expected is None or digest.hexdigest() == expected:
+            # the -latest extracts are replaced once a day: the .md5 read
+            # before may be of the one before, and the extract the new one
+            newer = None
+            if expected is not None and digest.hexdigest() != expected:
+                newer = self._published_md5(osm_url)
+            if expected is None or digest.hexdigest() in (expected, newer):
                 os.replace(part, osm_file)
                 self._sync_directory(osm_file)
                 print("Download successful%s!" % (', its md5 matches' if expected else ''))
                 return True
             os.remove(part)
-            # the -latest extracts are replaced once a day: one replaced
-            # while it downloaded has a new .md5, and is downloaded again.
-            # A .md5 gone meanwhile is no reason to trust the next one
-            newer = self._published_md5(osm_url)
+            # replaced while it downloaded: downloaded again, once. A .md5
+            # gone meanwhile is no reason to trust the next one
             if attempt == 1 and newer is not None and newer != expected:
                 print("%s was replaced while it downloaded; downloading it again." % osm_url)
                 expected = newer
@@ -267,6 +276,24 @@ class Command(BaseCommand):
             raise CommandError('%s does not match its .md5 (%s expected, %s downloaded): '
                                'not kept. Run the import again.' % (
                                    osm_url, expected, digest.hexdigest()))
+
+    @classmethod
+    def _room_for(cls, part, osm_file, size):
+        """Stop before a download the disk has no room for, beside the copy it replaces."""
+        if size is None:
+            return
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(part))).free
+        if free < size:
+            raise CommandError('%s needs %.0f MB, and %.0f MB are free: %s' % (
+                os.path.basename(osm_file), size / 1048576, free / 1048576, cls._delete_first(osm_file)))
+
+    @staticmethod
+    def _delete_first(osm_file):
+        if os.path.exists(osm_file):
+            # the old copy stays until the new one is whole and checked
+            return ('the extract there stays until the new one is whole. Delete %s first '
+                    'to download it in its place.' % osm_file)
+        return 'free some space and run it again.'
 
     @staticmethod
     def _sync_directory(path):
