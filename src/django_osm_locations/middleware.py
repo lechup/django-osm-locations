@@ -82,8 +82,10 @@ class PlaceSubdomainMiddleware:
                 target = merged and survivors.get(merged.merged_into_id)
                 if target and target.slug != request.subdomain:
                     # to its slug where that answers with it; where a namesake
-                    # first by id would answer instead, it answers here
-                    if places.filter(slug=target.slug).order_by('pk').first() != target:
+                    # first by id would answer instead, or the slug is a
+                    # reserved name (Media, Pennsylvania), it answers here
+                    if target.slug in get_reserved_subdomains() or \
+                            places.filter(slug=target.slug).order_by('pk').first() != target:
                         request.place = target
                         return None
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
@@ -111,7 +113,9 @@ class PlaceSubdomainMiddleware:
             counter = len(parts) == 2 and re.fullmatch(r'\d{1,3}', parts[1])
             one_word = len(parts) == 2 and '-' not in parts[0] and parts[1].isdigit()
             if len(parts) == 2 and parts[0] and (counter or one_word):
-                place = places.filter(slug=parts[0]).order_by('pk').first()
+                # any row of the bare slug, merged too: it answers there as
+                # above, by its survivor or by itself
+                place = Place.objects.filter(slug=parts[0]).order_by('pk').first()
                 if place is not None:
                     request.place = place
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(

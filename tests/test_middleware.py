@@ -187,6 +187,20 @@ class TestWhatIsLeft:
         assert response.status_code == 301
         assert response['Location'] == 'http://lipno.example.com/'
 
+    def test_a_survivor_of_a_reserved_name_answers_here(self, settings):
+        media = self.place('Media', 'media')
+        self.place('Media', 'media-delaware').mark_as_merged(media)
+        response, place = self.answer('media-delaware.example.com')
+        assert response.status_code == 200
+        assert place.pk == media.pk
+
+    def test_a_suffix_of_a_merged_slug_goes_to_it(self):
+        # douglas merged into nothing answers at its slug; so douglas-2 goes there
+        self.place('Douglas', 'douglas').mark_as_merged()
+        response, _ = self.answer('douglas-2.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://douglas.example.com/'
+
     def test_a_second_word_is_not_a_suffix(self):
         from django.http import Http404
 
