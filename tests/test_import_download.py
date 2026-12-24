@@ -102,6 +102,47 @@ def test_one_replaced_while_it_downloaded_is_downloaded_again(served, tmp_path):
     assert path.read_bytes() == newer
 
 
+def test_a_part_left_by_a_killed_run_is_not_counted(served, tmp_path, monkeypatch):
+    from collections import namedtuple
+
+    from django_osm_locations.management.commands import locations_import
+
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    stale = tmp_path / 'isle-of-man-latest.osm.pbf.part'
+    stale.write_bytes(b'x' * 3000)
+    usage = namedtuple('usage', 'total used free')
+    # room for the extract only once the stale part is gone
+    monkeypatch.setattr(locations_import.shutil, 'disk_usage',
+                        lambda where: usage(10 ** 9, 0, 3000 if stale.exists() else 6000))
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(path))
+    assert path.read_bytes() == EXTRACT
+
+
+def test_a_checksum_unread_after_a_mismatch_leaves_nothing(served, tmp_path):
+    served['extract'] = [Answer(EXTRACT[:-1] + b'y')]
+    served['md5'] = [checksum(EXTRACT), Answer(b'<html>maintenance</html>')]
+    path = tmp_path / 'isle-of-man-latest.osm.pbf'
+    with pytest.raises(CommandError, match='holds no md5'):
+        Command()._download(URL, str(path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_linked_extract_is_replaced_where_it_is(served, tmp_path):
+    big = tmp_path / 'big'
+    big.mkdir()
+    target = big / 'isle-of-man-latest.osm.pbf'
+    target.write_bytes(b'the old copy')
+    link = tmp_path / 'isle-of-man-latest.osm.pbf'
+    link.symlink_to(target)
+    served['extract'] = [Answer(EXTRACT)]
+    served['md5'] = [checksum(EXTRACT)]
+    Command()._download(URL, str(link))
+    assert link.is_symlink()
+    assert target.read_bytes() == EXTRACT
+
+
 def test_no_room_beside_the_old_copy_says_so(served, tmp_path, monkeypatch):
     from collections import namedtuple
 

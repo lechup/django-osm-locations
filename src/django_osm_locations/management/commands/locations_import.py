@@ -217,10 +217,16 @@ class Command(BaseCommand):
         """
         import requests  # optional: only needed when actually downloading an extract
 
-        expected = self._published_md5(osm_url)
+        # a link's target is replaced, on its own disk, not the link
+        osm_file = os.path.realpath(osm_file)
         part = osm_file + '.part'
+        expected = self._published_md5(osm_url)
         for attempt in (1, 2):
+            if os.path.exists(part):
+                # left by a run killed mid-download, which runs no cleanup
+                os.remove(part)
             digest = hashlib.md5(usedforsecurity=False)   # integrity, not security: FIPS hosts allow it
+            matched = False
             try:
                 # a .pbf is compressed already: asked as it is, so its length is the file's
                 with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
@@ -247,7 +253,16 @@ class Command(BaseCommand):
                         os.fsync(f.fileno())
                     if size and written != int(size):
                         raise CommandError('%s ended after %d of %s bytes.' % (osm_url, written, size))
+                # the -latest extracts are replaced once a day: the .md5 read
+                # before may be of the one before, and the extract the new one
+                newer = None
+                if expected is not None and digest.hexdigest() != expected:
+                    newer = self._published_md5(osm_url)
+                matched = expected is None or digest.hexdigest() in (expected, newer)
+                if matched:
+                    os.replace(part, osm_file)
             except BaseException as error:
+                # nothing left of a download that did not go into place
                 if os.path.exists(part):
                     os.remove(part)
                 if isinstance(error, requests.RequestException):
@@ -256,13 +271,7 @@ class Command(BaseCommand):
                     raise CommandError('The disk filled while %s downloaded, beside %s: %s' % (
                         osm_url, osm_file, self._delete_first(osm_file)))
                 raise
-            # the -latest extracts are replaced once a day: the .md5 read
-            # before may be of the one before, and the extract the new one
-            newer = None
-            if expected is not None and digest.hexdigest() != expected:
-                newer = self._published_md5(osm_url)
-            if expected is None or digest.hexdigest() in (expected, newer):
-                os.replace(part, osm_file)
+            if matched:
                 self._sync_directory(osm_file)
                 print("Download successful%s!" % (', its md5 matches' if expected else ''))
                 return True
