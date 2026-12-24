@@ -25,6 +25,7 @@ import secrets
 import shutil
 import socket
 import stat
+import uuid
 
 from django.core.management.base import CommandError
 
@@ -123,9 +124,10 @@ def download_extract(osm_url, osm_file, say=print):
 def owner_token():
     """
     Who writes a .part, as a part of its name: this host's name, for whoever
-    reads it, and a digest of the name, the machine id and the pid namespace,
-    for this module -- containers with the host's network share its name and
-    not its pids, and hosts on one NFS may share a default name.
+    reads it, and a digest of the name, the machine id, the hardware address
+    and the pid namespace, for this module -- containers with the host's
+    network share its name and not its pids, hosts on one NFS may share a
+    default name, cloned VMs a machine id, and macOS has none.
     """
     name = socket.gethostname()
     machine = ''
@@ -140,7 +142,7 @@ def owner_token():
         namespace = str(os.stat('/proc/self/ns/pid').st_ino)
     except OSError:
         namespace = ''
-    digest = hashlib.sha1('{}\0{}\0{}'.format(name, machine, namespace).encode(),
+    digest = hashlib.sha1('{}\0{}\0{}\0{}'.format(name, machine, uuid.getnode(), namespace).encode(),
                           usedforsecurity=False).hexdigest()[:8]
     return '{}_{}'.format(re.sub(r'[^A-Za-z0-9]', '_', name)[:40] or 'host', digest)
 
@@ -206,25 +208,25 @@ def remove_stale_parts(osm_file, say=print):
     """
     Delete the ``.part`` files of runs killed mid-download, of any file in
     the directory ``osm_file`` is downloaded to, as they take the room it is
-    measured by: those of this owner whose process is gone, or older than the
+    measured by: those of this owner whose process is gone, or older than its
     last boot, as a pid is used again after one. Another owner's, or any on
-    Windows, are named for whoever knows.
+    Windows, are named for whoever knows: this host's boot says nothing of
+    another's runs, nor its clock of the file server's.
     """
     directory = os.path.dirname(osm_file)
     here, boot = owner_token(), booted_at()
     for path, found in parts_in(directory):
         pid = int(found.group('pid'))
+        if found.group('owner') != here or WINDOWS:
+            say("%s may be a live download, of another host, container or run: delete it "
+                "if nothing is downloading %s." % (path, found.group('extract')))
+            continue
         try:
             before_boot = boot is not None and os.path.getmtime(path) < boot
         except OSError:
             continue   # gone meanwhile
-        if not before_boot:
-            if found.group('owner') != here or WINDOWS:
-                say("%s may be a live download, of another host, container or run: delete it "
-                    "if nothing is downloading %s." % (path, found.group('extract')))
-                continue
-            if pid == os.getpid() or process_alive(pid):
-                continue
+        if not before_boot and (pid == os.getpid() or process_alive(pid)):
+            continue
         try:
             os.remove(path)
         except OSError:

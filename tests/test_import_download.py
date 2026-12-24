@@ -214,13 +214,27 @@ def test_a_part_from_before_the_boot_is_a_dead_runs(served, tmp_path):
     boot = download.booted_at()
     if boot is None:
         pytest.skip('no boot time here')
-    old = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', os.getppid(), host='other_host_00000000')
+    old = part_of(tmp_path, 'isle-of-man-latest.osm.pbf', os.getppid())
     old.write_bytes(b'x' * 3000)
     os.utime(old, (boot - 60, boot - 60))
+    # another host's, as old by this host's boot: its own runs, its own clock
+    theirs = part_of(tmp_path, 'france-latest.osm.pbf', os.getppid(), host='other_host_00000000')
+    theirs.write_bytes(b'x' * 3000)
+    os.utime(theirs, (boot - 60, boot - 60))
     served['extract'] = [Answer(EXTRACT)]
     served['md5'] = [checksum(EXTRACT)]
     Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
     assert not old.exists()
+    assert theirs.exists()
+
+
+def test_cloned_machines_of_one_name_are_other_owners(monkeypatch):
+    # macOS has no machine id; cloned VMs share one: the hardware address differs
+    from django_osm_locations.utils import download
+
+    here = download.owner_token()
+    monkeypatch.setattr(download.uuid, 'getnode', lambda: 0x0242ac110002)
+    assert download.owner_token() != here
 
 
 def test_a_container_with_the_hosts_name_is_another_owner(monkeypatch):
