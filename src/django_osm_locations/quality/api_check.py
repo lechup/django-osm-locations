@@ -133,6 +133,9 @@ def run(iso, out_path, samples_path=None, strict_city=True):
 #: addresses, and no search sent again on a timeout (get_client sends it 4 times).
 CHECK_CLIENT = {'timeout': 300, 'retry_on_timeout': False}
 
+#: This many questions given up on in a row end the check: the cluster, not a question, is slow.
+GIVEN_UP_IN_A_ROW = 3
+
 
 def _run(iso, out_path, samples_path, strict_city):
     ISO = iso
@@ -152,6 +155,9 @@ def _run(iso, out_path, samples_path, strict_city):
     # follows the calls it judges, and one of them unanswered fails it -- an
     # empty answer would pass "centres inside" or "in order" for nothing
     gave_up = []
+    # given up on in a row: a cluster that answers nothing ends the check
+    # rather than be waited out CHECK_CLIENT's 300 s a question
+    running = [0]
 
     def call(path, **params):
         """
@@ -166,11 +172,15 @@ def _run(iso, out_path, samples_path, strict_city):
             response = match.func(request, *match.args, **match.kwargs)
         except ConnectionTimeout as error:
             ms = (time.perf_counter() - started) * 1000
-            latencies.append((path.split('/')[2], ms))
-            gave_up.append('{} {:.0f} ms'.format(path, ms))
             # said where the check's errors are kept (api-<pack>.err)
             sys.stderr.write('{} {}: {} after {:.0f} ms\n'.format(path, params, error, ms))
+            running[0] += 1
+            if running[0] >= GIVEN_UP_IN_A_ROW:
+                raise
+            latencies.append((path.split('/')[2], ms))
+            gave_up.append('{} {:.0f} ms'.format(path, ms))
             return None, {'error': '{}: {}'.format(type(error).__name__, error)}, ms
+        running[0] = 0
         ms = (time.perf_counter() - started) * 1000
         latencies.append((path.split('/')[2], ms))
         return response.status_code, response.data, ms

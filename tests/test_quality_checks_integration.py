@@ -124,6 +124,30 @@ class TestTheAPICheck:
         assert ('latency', 'addresses', None) in found
         assert given and all(kw['timeout'] == 300 and kw['retry_on_timeout'] is False for kw in given)
 
+    def test_a_cluster_that_answers_nothing_ends_the_check(self, tmp_path, monkeypatch):
+        # paused or swapping: three questions given up on in a row, not hours of failed rows
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.api import views
+
+        real, asked = views.get_client, []
+
+        def hung(*args, **kwargs):
+            client = real(*args, **kwargs)
+
+            def never(**params):
+                asked.append(params.get('index'))
+                raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
+
+            client.search = never
+            return client
+
+        monkeypatch.setattr(views, 'get_client', hung)
+        with pytest.raises(ConnectionTimeout):
+            api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
+        # a question answered between them (a detail read by id) starts the count again
+        assert api_check.GIVEN_UP_IN_A_ROW <= len(asked) < 20
+
     def test_another_error_of_the_cluster_ends_the_check(self, tmp_path, monkeypatch):
         # a body the cluster refuses is a bug of the API, not one row of a pack
         from opensearchpy.exceptions import RequestError
