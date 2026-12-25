@@ -283,6 +283,18 @@ settings: the local stack's PostGIS was sitting on 7.8 GB of page cache from
 the first run, and OpenSearch on 3.8 GB that an import never touches
 (September 2026).
 
+Reading addresses on multipolygon relations as well, the address pass alone,
+without the database, with the node index on disk (December 2026, 0.4.27
+against the change):
+
+| Extract | Addresses on relations | Private memory | RSS, index pages included | Time |
+|---|---:|---|---|---|
+| Poland, 2.1 GB | 3,456 | 90 → 121 MB | 3.80 → 3.82 GB | 2:25 → 3:56 |
+| Germany, 4.9 GB | 14,641 | 101 → 115 MB | 6.91 → 6.93 GB | 5:25 → 9:17 |
+
+The relations are read in a first pass over the extract before the second
+assembles their outlines, which is the time added.
+
 ### Slugs
 
 - On the Isle of Man, 6 of 90 places carried a population in OSM, and all
