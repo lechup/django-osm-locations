@@ -96,7 +96,7 @@ class TestTheAPICheck:
 
         from django_osm_locations.api import views
 
-        real, given = views.get_client, []
+        real, given, slow_left = views.get_client, [], [2]
 
         def slow(*args, **kwargs):
             given.append(dict(live.LOCATIONS_OPENSEARCH_CLIENT_KWARGS))
@@ -104,8 +104,10 @@ class TestTheAPICheck:
             search = client.search
 
             def timed_out(index=None, **params):
-                # the addresses alone: a search of every type asks the others too
-                if index == live.LOCATIONS_OPENSEARCH_INDEX_PREFIX + '-addresses':
+                # the first two questions of the addresses alone (a search of
+                # every type asks the others too): fewer than end the check
+                if index == live.LOCATIONS_OPENSEARCH_INDEX_PREFIX + '-addresses' and slow_left[0]:
+                    slow_left[0] -= 1
                     raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
                 return search(index=index, **params)
 
@@ -119,11 +121,34 @@ class TestTheAPICheck:
         assert found['listing', 'total', 'addresses']['ok'] is False
         assert found['listing', 'total', 'addresses']['detail'].startswith('no answer: /api/addresses/ ')
         assert found['listing', 'total', 'places']['ok'] is True
-        # an empty answer passes no check: the houses of a street were not in order for nothing
-        walking = [r for r in rows(out) if (r['area'], r['check']) == ('streets', 'houses in walking order')]
-        assert walking and all(r['ok'] is False for r in walking)
+        # an empty answer passes no check, whichever the second was
+        unanswered = [r for r in rows(out) if str(r['detail']).startswith('no answer: ')]
+        assert len(unanswered) == 2 and all(r['ok'] is False for r in unanswered)
         assert ('latency', 'addresses', None) in found
         assert given and all(kw['timeout'] == 300 and kw['retry_on_timeout'] is False for kw in given)
+
+    def test_a_pack_too_slow_ends_the_check(self, tmp_path, monkeypatch):
+        # its health answered, but question after question given up on
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.api import views
+
+        real, asked = views.get_client, []
+
+        def slow(*args, **kwargs):
+            client = real(*args, **kwargs)
+
+            def never(**params):
+                asked.append(params.get('index'))
+                raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
+
+            client.search = never
+            return client
+
+        monkeypatch.setattr(views, 'get_client', slow)
+        with pytest.raises(ConnectionTimeout):
+            api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
+        assert len(asked) == api_check.GIVEN_UP_AT_MOST
 
     def test_a_cluster_that_answers_nothing_ends_the_check(self, tmp_path, monkeypatch):
         # paused or swapping: its health is not answered either, so no hours of failed rows

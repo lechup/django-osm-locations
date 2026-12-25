@@ -136,6 +136,11 @@ CHECK_CLIENT = {'timeout': 300, 'retry_on_timeout': False}
 #: How long the cluster's health may take, asked after a question given up on.
 HEALTH_TIMEOUT = 30
 
+#: Questions given up on that end the check, counted over all of it: a few are
+#: slow questions, each a failed row; this many, 300 s each, is a slow pack or
+#: a swapping machine, and the check stops after 25 minutes rather than days.
+GIVEN_UP_AT_MOST = 5
+
 
 def _run(iso, out_path, samples_path, strict_city):
     ISO = iso
@@ -155,12 +160,14 @@ def _run(iso, out_path, samples_path, strict_city):
     # follows the calls it judges, and one of them unanswered fails it -- an
     # empty answer would pass "centres inside" or "in order" for nothing
     gave_up = []
+    given_up = [0]   # in the whole check
 
     def cluster_answers():
         """
         Whether the cluster answers at all, asked after a question given up
-        on: a slow index fails its questions, a cluster paused or swapping
-        ends the check rather than be waited out 300 s a question.
+        on: one that does not -- paused, frozen -- ends the check rather than
+        be waited out 300 s a question. One slow but answering is bounded by
+        GIVEN_UP_AT_MOST.
         """
         try:
             client.cluster.health(request_timeout=HEALTH_TIMEOUT)
@@ -183,7 +190,8 @@ def _run(iso, out_path, samples_path, strict_city):
             ms = (time.perf_counter() - started) * 1000
             # said where the check's errors are kept (api-<pack>.err)
             sys.stderr.write('{} {}: {} after {:.0f} ms\n'.format(path, params, error, ms))
-            if not cluster_answers():
+            given_up[0] += 1
+            if given_up[0] >= GIVEN_UP_AT_MOST or not cluster_answers():
                 raise
             latencies.append((path.split('/')[2], ms))
             gave_up.append('{} {:.0f} ms'.format(path, ms))
