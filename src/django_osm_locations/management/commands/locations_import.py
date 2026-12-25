@@ -165,8 +165,11 @@ class Command(BaseCommand):
                     'country_path': fill_path + '/', 'file_name': self._get_osm_file_name(fill_name)},
                     local)
             fills.append(local)
-        # a neighbour added since the borders were read means reading them again
-        rebuild = rebuild or is_stale(borders, fills)
+        # a neighbour added since the borders were read means reading them again;
+        # they say they are sorted where the country's extract does -- without
+        # it at hand, the part's, from the same server -- and the neighbours'
+        told_by = [whole if os.path.exists(whole) else main] + fills
+        rebuild = rebuild or is_stale(borders, fills, sorted_from=told_by)
         if rebuild:
             if not os.path.exists(whole) or update:
                 self._download(self.osm_repository_url % {

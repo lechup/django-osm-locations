@@ -201,7 +201,8 @@ address would stand out in the fields. The area manager wants the extract
 sorted by type and id, one version of each object, and stops halfway through
 one that is not, so they are read only from an extract whose header says it
 is: Geofabrik's do, and the merged and cut extracts written from them do from
-0.4.28 (one written before is written again: it counts as out of date). From any other,
+0.4.28 (one written before is written again: it counts as out of date), and
+`locations_update` keeps saying it of an extract it brings up to date. From any other,
 a file edited by hand or an Overpass export, they are left out with a warning;
 `osmium sort` makes it one. Packs built before 0.4.28 have no addresses on
 relations.

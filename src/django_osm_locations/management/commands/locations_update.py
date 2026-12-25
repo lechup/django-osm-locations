@@ -3,6 +3,7 @@ import os
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
+from ...utils.extracts import SORTED, is_sorted
 from .importers import get_importer
 from .locations_import import Command as ImportCommand
 
@@ -134,10 +135,14 @@ class Command(BaseCommand):
                     os.remove(outfile)
 
                 self.stdout.write('  downloading diffs from {}'.format(header.url))
+                # the diffs are merged in order, so a sorted extract stays so; the
+                # new header has to say it, or the import leaves out the addresses
+                # on multipolygons (see import_addresses)
                 result = server.apply_diffs_to_file(
                     path, outfile, header.sequence + 1,
                     max_size=options['max_size'],
                     outformat='pbf',
+                    extra_headers={'sorting': SORTED} if is_sorted(path) else None,
                 )
             finally:
                 server.close()

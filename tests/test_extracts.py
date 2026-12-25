@@ -259,6 +259,19 @@ class TestTheyKeepSayingTheyAreSorted:
         merge_extracts([one], out)
         assert is_sorted(out) and not is_stale(out, [one])
 
+    def test_by_what_it_is_written_from(self, tmp_path):
+        """The borders are written from the country's extract, newer than them or not."""
+        country = extract(tmp_path / 'us.osm.pbf', [node(1)])
+        neighbour = self.sorted_extract(tmp_path / 'yukon.osm.pbf', [node(2)])
+        out = extract(tmp_path / 'borders.osm.pbf', [node(1)])
+        os.utime(out, (os.path.getmtime(neighbour) + 10,) * 2)
+        assert is_stale(out, [neighbour])
+        assert not is_stale(out, [neighbour], sorted_from=[country, neighbour])
+
+    def test_nothing_to_go_by_says_nothing(self, tmp_path):
+        out = extract(tmp_path / 'borders.osm.pbf', [node(1)])
+        assert not is_stale(out, [])
+
     def test_not_from_sources_that_do_not_say_so(self, tmp_path):
         one = extract(tmp_path / 'one.osm.pbf', [node(1)])
         out = extract(tmp_path / 'merged.osm.pbf', [node(1)])

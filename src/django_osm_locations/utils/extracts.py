@@ -229,15 +229,18 @@ def _ways_extract(path, out_path, ids):
     return found
 
 
-def is_stale(out_path, paths):
+def is_stale(out_path, paths, sorted_from=None):
     """
     Whether ``out_path`` is missing, older than any of ``paths``, or does not
-    say it is sorted where they all do: written before it was said (0.4.28),
-    it would keep the importer from the addresses on multipolygons.
+    say it is sorted where what it is written from all does -- ``paths``, or
+    ``sorted_from`` when that is not all of it: written before it was said
+    (0.4.28), it would keep the importer from the addresses on multipolygons.
+    Nothing to go by says nothing.
     """
     if not os.path.exists(out_path):
         return True
     built = os.path.getmtime(out_path)
     if any(os.path.getmtime(path) > built for path in paths):
         return True
-    return not is_sorted(out_path) and all(is_sorted(path) for path in paths)
+    sources = paths if sorted_from is None else sorted_from
+    return bool(sources) and not is_sorted(out_path) and all(is_sorted(path) for path in sources)
