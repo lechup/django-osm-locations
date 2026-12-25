@@ -108,3 +108,9 @@ def test_slower_by_less_than_the_ms_allowed_passes(pl, tmp_path, capsys, old, ne
     paths = [check(tmp_path / 'api-old.jsonl', old), check(tmp_path / 'api-new.jsonl', new)]
     assert pl.main(['--search-p95-at-most', '1.5', '--search-p95-ms-allowed', '50'] + paths) == status
     assert said in capsys.readouterr().out
+
+
+def test_without_an_allowance_nothing_passes_past_the_ratio(pl):
+    # a run asking for a speed-up: 0.95x past 0.9x is slower, though by -5 ms
+    status, line = pl.judge({'search': {'n': 686, 'p95': 100.0}}, {'search': {'n': 686, 'p95': 95.0}}, 0.9)
+    assert status == pl.SLOWER and line.endswith('at most 0.9x: SLOWER')

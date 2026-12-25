@@ -107,7 +107,7 @@ def judge(old, new, at_most, ms_allowed=0):
     said = 'Search p95 new/old: {:.2f}x ({} -> {} ms), at most {}x'.format(times, a, b, at_most)
     if times <= at_most:
         return WITHIN, said + ': within'
-    if slower < ms_allowed:
+    if ms_allowed and slower < ms_allowed:
         return WITHIN, said + ', but {} ms slower, under {:g}: within'.format(slower, ms_allowed)
     return SLOWER, said + (', and {} ms slower: SLOWER'.format(slower) if ms_allowed else ': SLOWER')
 
