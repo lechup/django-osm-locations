@@ -133,8 +133,8 @@ def run(iso, out_path, samples_path=None, strict_city=True):
 #: addresses, and no search sent again on a timeout (get_client sends it 4 times).
 CHECK_CLIENT = {'timeout': 300, 'retry_on_timeout': False}
 
-#: This many questions given up on in a row end the check: the cluster, not a question, is slow.
-GIVEN_UP_IN_A_ROW = 3
+#: How long the cluster's health may take, asked after a question given up on.
+HEALTH_TIMEOUT = 30
 
 
 def _run(iso, out_path, samples_path, strict_city):
@@ -149,15 +149,24 @@ def _run(iso, out_path, samples_path, strict_city):
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
 
-    from opensearchpy.exceptions import ConnectionTimeout
+    from opensearchpy.exceptions import ConnectionError as Unreachable, ConnectionTimeout
 
     # the calls since the last record that the client gave up on: each record
     # follows the calls it judges, and one of them unanswered fails it -- an
     # empty answer would pass "centres inside" or "in order" for nothing
     gave_up = []
-    # given up on in a row: a cluster that answers nothing ends the check
-    # rather than be waited out CHECK_CLIENT's 300 s a question
-    running = [0]
+
+    def cluster_answers():
+        """
+        Whether the cluster answers at all, asked after a question given up
+        on: a slow index fails its questions, a cluster paused or swapping
+        ends the check rather than be waited out 300 s a question.
+        """
+        try:
+            client.cluster.health(request_timeout=HEALTH_TIMEOUT)
+        except Unreachable:
+            return False
+        return True
 
     def call(path, **params):
         """
@@ -174,13 +183,11 @@ def _run(iso, out_path, samples_path, strict_city):
             ms = (time.perf_counter() - started) * 1000
             # said where the check's errors are kept (api-<pack>.err)
             sys.stderr.write('{} {}: {} after {:.0f} ms\n'.format(path, params, error, ms))
-            running[0] += 1
-            if running[0] >= GIVEN_UP_IN_A_ROW:
+            if not cluster_answers():
                 raise
             latencies.append((path.split('/')[2], ms))
             gave_up.append('{} {:.0f} ms'.format(path, ms))
             return None, {'error': '{}: {}'.format(type(error).__name__, error)}, ms
-        running[0] = 0
         ms = (time.perf_counter() - started) * 1000
         latencies.append((path.split('/')[2], ms))
         return response.status_code, response.data, ms

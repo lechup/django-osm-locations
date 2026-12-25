@@ -104,7 +104,8 @@ class TestTheAPICheck:
             search = client.search
 
             def timed_out(index=None, **params):
-                if index.endswith('-addresses'):
+                # the addresses alone: a search of every type asks the others too
+                if index == live.LOCATIONS_OPENSEARCH_INDEX_PREFIX + '-addresses':
                     raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
                 return search(index=index, **params)
 
@@ -125,28 +126,38 @@ class TestTheAPICheck:
         assert given and all(kw['timeout'] == 300 and kw['retry_on_timeout'] is False for kw in given)
 
     def test_a_cluster_that_answers_nothing_ends_the_check(self, tmp_path, monkeypatch):
-        # paused or swapping: three questions given up on in a row, not hours of failed rows
+        # paused or swapping: its health is not answered either, so no hours of failed rows
         from opensearchpy.exceptions import ConnectionTimeout
 
         from django_osm_locations.api import views
+        from django_osm_locations.search import client as clients
 
-        real, asked = views.get_client, []
+        def timeout(*args, **kwargs):
+            raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
+
+        real_views, real_check, asked = views.get_client, api_check.get_client, []
 
         def hung(*args, **kwargs):
-            client = real(*args, **kwargs)
+            client = real_views(*args, **kwargs)
 
             def never(**params):
                 asked.append(params.get('index'))
-                raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
+                timeout()
 
             client.search = never
             return client
 
+        def no_health(*args, **kwargs):
+            client = real_check(*args, **kwargs)
+            client.cluster.health = timeout
+            return client
+
+        assert real_check is clients.get_client
         monkeypatch.setattr(views, 'get_client', hung)
+        monkeypatch.setattr(api_check, 'get_client', no_health)
         with pytest.raises(ConnectionTimeout):
             api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
-        # a question answered between them (a detail read by id) starts the count again
-        assert api_check.GIVEN_UP_IN_A_ROW <= len(asked) < 20
+        assert len(asked) == 1
 
     def test_another_error_of_the_cluster_ends_the_check(self, tmp_path, monkeypatch):
         # a body the cluster refuses is a bug of the API, not one row of a pack
