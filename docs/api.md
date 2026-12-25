@@ -475,11 +475,11 @@ them London, Ontario was named "Londyn" with `lang=pl`, for London, England.
 Each state of the US is a pack of its own, so Moscow, Pennsylvania was named
 for Moscow, Idaho. The pack is read from the name of the hit's index, and
 the search is kept to that pack's indexes by their names, so the API needs
-no more of the cluster than searching. Where the hit's pack does not have
-the ancestor, as the country of a US state is in the `us` pack, the ancestor
-is looked up in every pack and translated only where a single pack has its
-slug. An answer some shards failed to give, or one cut short, is not used
-and not remembered.
+no more of the cluster than searching. An ancestor the hit's pack does not
+have keeps its name, and is not given a namesake's from another pack, except
+the country of a US state, which is looked up in the `us` pack. An answer
+cut short, or one that a shard of the pack asked failed to give, is not used
+and not remembered. A red index of another country takes nothing from it.
 
 Names are read the way they are written. A dot between two letters ends a
 word, so "a.d.Saale" is found by "Saale" and by "a.d. Saale"; and a saint is

@@ -365,11 +365,43 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         assert client.requests == 1
 
     def test_moscow_pennsylvania_is_not_named_for_idaho(self):
-        # the country of a state is the us pack's, and it alone has the slug
+        # the country of a state is the us pack's, asked of it next
         client = FakeCluster({**self.DOCS, ('streets', 'us-pa'): {}})
         hit = street('moscow', 'united-states')
         translate(client, [hit], [client.concrete('streets', 'us-pa')], 'pl', 'p')
         assert hit['ancestry_names'] == ['Stany Zjednoczone', 'Moscow']
+        assert client.requests == 2
+
+    def test_one_its_pack_lacks_is_not_lent_by_another(self):
+        # Ontario's places without its London: not England's name for it
+        docs = {key: value for key, value in self.DOCS.items() if key != ('places', 'ca')}
+        client = FakeCluster(docs)
+        assert fetch_ancestor_names(client, {('places', 'ca', 'london')}, 'pl', 'p') == {}
+        assert client.requests == 1
+        # and remembered as that
+        assert fetch_ancestor_names(client, {('places', 'ca', 'london')}, 'pl', 'p') == {}
+        assert client.requests == 1
+
+    def test_another_countrys_red_index_takes_nothing(self):
+        client = FakeCluster({**self.DOCS, ('places', 'de'): {'berlin': {'names': {}}}}, broken={'de'})
+        assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {
+            ('places', 'gb', 'london'): 'Londyn'}
+
+    def test_its_own_red_index_is_not_remembered(self):
+        client = FakeCluster(self.DOCS, broken={'gb'})
+        assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {}
+        client.broken.clear()
+        assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {
+            ('places', 'gb', 'london'): 'Londyn'}
+
+    def test_a_pack_being_replaced(self):
+        # two indexes of one pack behind the alias a moment: still one pack
+        client = FakeCluster({**self.DOCS, ('streets', 'us-pa'): {}}, twins={('countries', 'us'), ('places', 'gb')})
+        found = fetch_ancestor_names(client, {('countries', 'us-pa', 'united-states'), ('places', 'gb', 'london'),
+                                              ('countries', None, 'united-states')}, 'pl', 'p')
+        assert found == {('countries', 'us-pa', 'united-states'): 'Stany Zjednoczone',
+                         ('places', 'gb', 'london'): 'Londyn',
+                         ('countries', None, 'united-states'): 'Stany Zjednoczone'}
 
     def test_a_namesakes_name_is_not_lent(self):
         # its pack not known: asked of all, and two have the slug
@@ -385,11 +417,6 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         found = fetch_ancestor_names(client, {('places', None, 'springfield'), ('places', None, 'quahog')}, 'pl', 'p')
         assert found == {('places', None, 'quahog'): 'Quahog po polsku'}
 
-    def test_one_its_pack_lacks_is_asked_of_all(self):
-        client = FakeCluster(self.DOCS)
-        found = fetch_ancestor_names(client, {('countries', 'us-pa', 'united-states')}, 'pl', 'p')
-        assert found == {('countries', 'us-pa', 'united-states'): 'Stany Zjednoczone'}
-        assert client.requests == 2
 
     def test_an_answer_not_whole_is_not_used_nor_remembered(self):
         # a shard of gb's failing: ca's London alone would have the slug

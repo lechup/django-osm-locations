@@ -19,9 +19,9 @@ An ancestor is looked up in its hit's own pack. A slug is unique per type
 within a pack, not across the packs loaded together: asked under the alias
 of every country, London, Ontario was named for London, England ("Londyn"
 with lang=pl), and Moscow, Pennsylvania for Moscow, Idaho -- each state of
-the US is a pack of its own. Where the hit's pack does not have it (the
-country of a US state is the ``us`` pack's), it is asked of all, and named
-only where one has the slug.
+the US is a pack of its own. Where the hit's pack does not have it, it
+keeps its name, but for the country of a US state, which is the ``us``
+pack's.
 """
 from django.core.cache import cache
 
@@ -139,11 +139,12 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
     One request: an msearch of one terms query per index of each pack, kept
     to the pack by its indexes' names (in_pack), as a page of twenty street
     hits usually touches three or four indexes and a couple of dozen slugs.
-    An ancestor its hit's pack does not have, or whose pack is not known, is
-    asked in a second of every pack, with the number that have its slug (a
-    terms aggregation, so that namesakes crowd nothing out), and named only
-    where that is one: a namesake's name is not lent. The country of a US
-    state is the ``us`` pack's.
+    An ancestor its hit's pack does not have keeps its name, but for a pack
+    of a group -- a US state's country is the ``us`` pack's, asked in a
+    second msearch. One whose hit's pack is not known is asked there of
+    every pack, with the packs that have its slug (a terms aggregation, so
+    that namesakes crowd nothing out), and named only where that is one: a
+    namesake's name is not lent.
 
     And remembered, found or not. Only the names are asked for, but a
     document is read whole to give them, and an ancestor's holds its border:
@@ -170,33 +171,39 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
         return found
 
     fresh = {}
-    # each pack's own first; what it does not have, asked of every pack
-    missing = {}
-    own = {group: slugs for group, slugs in groups.items() if group[1] is not None}
-    for (index, pack, slugs), answer in _ask(client, prefix, own, of_all=False):
+    # each pack's own first: (index, the hit's pack, slugs, the pack asked)
+    asking = [(index, pack, slugs, pack) for (index, pack), slugs in groups.items() if pack is not None]
+    again = []
+    for (index, pack, slugs, asked), answer in _ask(client, prefix, asking):
         if answer is None:
             continue
         sources = {source.get('slug'): source for source in _sources(answer)}
-        for slug in slugs:
-            if slug in sources:
-                fresh[(index, pack, slug)] = _name(sources[slug], language)
-            else:
-                missing.setdefault((index, pack), []).append(slug)
-    for (index, pack), slugs in groups.items():
-        if pack is None:
-            missing[(index, pack)] = slugs
-    for (index, pack, slugs), answer in _ask(client, prefix, missing, of_all=True):
+        lacking = [slug for slug in slugs if slug not in sources]
+        fresh.update({(index, pack, slug): _name(sources[slug], language) for slug in sources if slug in slugs})
+        group = pack.split('-')[0]
+        if lacking and group != pack:
+            # a US state's country is the us pack's, and asked of it alone
+            again.append((index, pack, lacking, group))
+        else:
+            # not in its own pack: not lent by another's namesake
+            fresh.update({(index, pack, slug): '' for slug in lacking})
+    # a hit's pack not known: asked of every pack, named where one has the slug
+    again += [(index, None, slugs, None) for (index, pack), slugs in groups.items() if pack is None]
+    for (index, pack, slugs, asked), answer in _ask(client, prefix, again):
         if answer is None:
             continue
-        # named only where one pack has the slug: a namesake's name is not lent
-        alone = {}
-        for bucket in ((answer.get('aggregations') or {}).get('slugs') or {}).get('buckets') or []:
-            if bucket.get('doc_count') == 1:
-                source = _sources((bucket.get('one') or {}))
-                if source:
-                    alone[bucket.get('key')] = source[0]
-        for slug in slugs:
-            fresh[(index, pack, slug)] = _name(alone[slug], language) if slug in alone else ''
+        if asked is not None:
+            sources = {source.get('slug'): source for source in _sources(answer)}
+        else:
+            sources = {}
+            for bucket in ((answer.get('aggregations') or {}).get('slugs') or {}).get('buckets') or []:
+                # packs, not documents: a pack being replaced has two indexes a moment
+                packs = {pack_of(b.get('key'), prefix) for b in (bucket.get('packs') or {}).get('buckets') or []}
+                one = _sources(bucket.get('one') or {})
+                if len(packs) == 1 and one:
+                    sources[bucket.get('key')] = one[0]
+        fresh.update({(index, pack, slug): _name(sources[slug], language) if slug in sources else ''
+                      for slug in slugs})
     if timeout and fresh:
         cache.set_many({cache_keys[key]: name for key, name in fresh.items() if key in cache_keys},
                        timeout)
@@ -204,28 +211,31 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
     return found
 
 
-def _ask(client, prefix, groups, of_all):
+def _ask(client, prefix, searches):
     """
-    ``[((index, pack, slugs), answer)]`` of one msearch, a search for each
-    group: in its own pack, or (``of_all``) in every pack, counting the packs
-    that have each slug. An answer is None where it is not whole -- failed,
-    cut short, some shards failed, no index there -- and is not remembered.
+    ``[(search, answer)]`` of one msearch, a ``search`` being ``(index, the
+    hit's pack, slugs, the pack asked)``: of that pack, one hit a slug
+    (collapsed, as a pack being replaced has two indexes a moment), or of
+    every pack where that is None, with the packs that have each slug. An
+    answer is None where it is not whole -- failed, cut short, a shard of
+    what was asked failing, no index there -- and is not remembered.
     """
-    if not groups:
+    if not searches:
         return []
-    asked, lines = [], []
-    for (index, pack), slugs in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1] or '')):
-        slugs = sorted(set(slugs))
+    searches = sorted(((index, pack, sorted(set(slugs)), asked) for index, pack, slugs, asked in searches),
+                      key=lambda search: (search[0], search[1] or '', search[3] or ''))
+    lines = []
+    for index, pack, slugs, asked in searches:
         query = {'terms': {'slug': slugs}}
-        if of_all:
+        if asked is None:
             body = {'size': 0, 'query': query,
-                    'aggs': {'slugs': {'terms': {'field': 'slug', 'size': len(slugs)},
-                                       'aggs': {'one': {'top_hits': {'size': 1, '_source': SOURCE}}}}}}
+                    'aggs': {'slugs': {'terms': {'field': 'slug', 'size': len(slugs)}, 'aggs': {
+                        'packs': {'terms': {'field': '_index', 'size': 10}},
+                        'one': {'top_hits': {'size': 1, '_source': SOURCE}}}}}}
         else:
-            within, without = in_pack(prefix, index, pack)
-            body = {'size': len(slugs), '_source': SOURCE,
+            within, without = in_pack(prefix, index, asked)
+            body = {'size': len(slugs), '_source': SOURCE, 'collapse': {'field': 'slug'},
                     'query': {'bool': {'filter': [query] + within, 'must_not': without}}}
-        asked.append((index, pack, slugs))
         lines.extend([{'index': INDEXES[index].alias(prefix), 'ignore_unavailable': True}, body])
     try:
         answers = client.msearch(body=lines).get('responses') or []
@@ -234,19 +244,33 @@ def _ask(client, prefix, groups, of_all):
         # caller falls back to the untranslated names -- and asks again
         # next time, so nothing is remembered
         return []
-    return [(group, answer if _whole(answer) else None) for group, answer in zip(asked, answers)]
+    return [(search, answer if _whole(answer, prefix, search[3]) else None)
+            for search, answer in zip(searches, answers)]
 
 
 #: What an ancestor's document is read for.
 SOURCE = ['slug', 'name', 'names']
 
 
-def _whole(answer):
-    """Whether an answer is all there is: not failed, not cut short, every shard answering."""
+def _whole(answer, prefix, pack=None):
+    """
+    Whether an answer is all there is: not failed, not cut short, and no
+    shard failing of what was asked -- of ``pack``'s indexes where one was
+    asked, as another country's red index takes nothing from this one's.
+    """
     if not isinstance(answer, dict) or 'error' in answer or answer.get('timed_out'):
         return False
     shards = answer.get('_shards') or {}
-    return bool(shards.get('total')) and not shards.get('failed')
+    if not shards.get('total'):
+        return False
+    if not shards.get('failed'):
+        return True
+    if pack is None:
+        return False
+    failures = shards.get('failures') or []
+    # a failure not naming its index may be of this pack's
+    return len(failures) >= shards['failed'] and all(
+        failure.get('index') and pack_of(failure['index'], prefix) != pack for failure in failures)
 
 
 def _sources(answer):

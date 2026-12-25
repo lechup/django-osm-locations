@@ -94,14 +94,37 @@ def test_london_england_is_londyn(cluster):
 
 def test_us_is_not_us_pa(cluster):
     client, prefix = cluster
-    found = fetch_ancestor_names(client, {('places', 'us', 'x'), ('places', 'us-pa', 'x')}, 'pl', prefix)
-    # x is the us pack's alone: asked of us-pa, it is asked of all, and one has it
-    assert found == {('places', 'us', 'x'): 'X of us', ('places', 'us-pa', 'x'): 'X of us'}
+    found = fetch_ancestor_names(client, {('places', 'us', 'x'), ('places', 'us-pa', 'moscow'),
+                                          ('places', 'us', 'moscow')}, 'pl', prefix)
+    # x is the us pack's; us-pa's Moscow has no name:pl, and us has no Moscow
+    # of its own -- us-id's is not taken for either
+    assert found == {('places', 'us', 'x'): 'X of us'}
+
+
+def test_a_state_lacking_one_asks_the_us_pack_alone(cluster):
+    client, prefix = cluster
+    found = fetch_ancestor_names(client, {('places', 'us-pa', 'x')}, 'pl', prefix)
+    assert found == {('places', 'us-pa', 'x'): 'X of us'}
 
 
 def test_a_namesakes_name_is_not_lent(cluster):
     client, prefix = cluster
     assert fetch_ancestor_names(client, {('places', None, 'london')}, 'pl', prefix) == {}
+
+
+def test_a_pack_being_replaced(cluster):
+    # a second index of the us pack's countries behind the alias, as for a
+    # moment while a pack is replaced: still one pack, and one answer a slug
+    client, prefix = cluster
+    later = INDEXES['countries'].index_name(prefix, '20261225120000', 'us')
+    client.indices.create(index=later, body=copy.deepcopy(INDEXES['countries'].body()))
+    client.indices.put_alias(index=later, name=INDEXES['countries'].alias(prefix))
+    client.index(index=later, id=0, body=dict(DOCS[('countries', 'us')]['united-states'], slug='united-states'),
+                 params={'refresh': 'true'})
+    found = fetch_ancestor_names(client, {('countries', 'us-pa', 'united-states'),
+                                          ('countries', None, 'united-states')}, 'pl', prefix)
+    assert found == {('countries', 'us-pa', 'united-states'): 'Stany Zjednoczone',
+                     ('countries', None, 'united-states'): 'Stany Zjednoczone'}
 
 
 def test_the_pack_from_the_hits_index(cluster):

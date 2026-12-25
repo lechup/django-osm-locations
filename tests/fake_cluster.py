@@ -7,28 +7,36 @@ import fnmatch
 
 from django_osm_locations.search.indexes import INDEXES
 
-SUFFIX = '20261219192808'
+SUFFIX, LATER = '20261219192808', '20261225120000'
 
 
 class FakeCluster:
     """
     ``docs``: ``{(type, pack): {slug: source}}``, a source holding ``names``
-    and, where it has one, ``name``. Counts the msearch requests and the
-    searches in them (``asked``: ``(index, slugs)``). ``broken``: the packs
-    whose shards fail.
+    and, where it has one, ``name``. ``twins``: the (type, pack) with a
+    second index of the same documents behind the alias, as while a pack is
+    replaced. ``broken``: the packs whose shards fail. Counts the msearch
+    requests and the searches in them (``asked``: ``(index, slugs)``).
     """
 
-    def __init__(self, docs, prefix='p', fail=False, broken=()):
-        self.docs, self.prefix, self.fail, self.broken = docs, prefix, fail, set(broken)
+    def __init__(self, docs, prefix='p', fail=False, broken=(), twins=()):
+        self.docs, self.prefix, self.fail = docs, prefix, fail
+        self.broken, self.twins = set(broken), set(twins)
         self.requests, self.asked = 0, []
 
-    def concrete(self, index, pack):
-        return '{}-{}-{}{}'.format(self.prefix, INDEXES[index].name, pack + '-' if pack else '', SUFFIX)
+    def concrete(self, index, pack, suffix=SUFFIX):
+        return '{}-{}-{}{}'.format(self.prefix, INDEXES[index].name, pack + '-' if pack else '', suffix)
+
+    def _indexes(self):
+        """(type, pack, concrete index) of every index there is."""
+        for kind, pack in self.docs:
+            yield kind, pack, self.concrete(kind, pack)
+            if (kind, pack) in self.twins:
+                yield kind, pack, self.concrete(kind, pack, LATER)
 
     def _behind(self, alias):
-        """The (type, pack) of the indexes behind an alias, or of the index of that name."""
-        return [(kind, pack) for kind, pack in self.docs
-                if alias in (self.concrete(kind, pack), INDEXES[kind].alias(self.prefix))]
+        return [(kind, pack, name) for kind, pack, name in self._indexes()
+                if alias in (name, INDEXES[kind].alias(self.prefix))]
 
     @staticmethod
     def _keeps(concrete, query):
@@ -55,21 +63,36 @@ class FakeCluster:
             slugs = self._slugs(search['query'])
             self.asked.append((header['index'], sorted(slugs)))
             behind = self._behind(header['index'])
-            failed = sum(pack in self.broken for _, pack in behind)
-            kept = [pair for pair in behind if pair[1] not in self.broken
-                    and self._keeps(self.concrete(*pair), search['query'])]
-            found = [dict(self.docs[pair][slug], slug=slug)
-                     for pair in kept for slug in slugs if slug in self.docs[pair]]
-            answer = {'timed_out': False, '_shards': {'total': len(behind), 'failed': failed}}
+            # a shard of a broken pack fails whatever the filters keep
+            failures = [{'index': name, 'shard': 0, 'reason': {'type': 'no_shard_available'}}
+                        for _, pack, name in behind if pack in self.broken]
+            kept = [(kind, pack, name) for kind, pack, name in behind if pack not in self.broken
+                    and self._keeps(name, search['query'])]
+            found = [(name, dict(self.docs[(kind, pack)][slug], slug=slug))
+                     for kind, pack, name in kept for slug in slugs if slug in self.docs[(kind, pack)]]
+            answer = {'timed_out': False,
+                      '_shards': {'total': len(behind), 'failed': len(failures), 'failures': failures}}
+            if not failures:
+                del answer['_shards']['failures']
             if 'aggs' in search:
                 buckets = []
                 for slug in slugs:
-                    sources = [source for source in found if source['slug'] == slug]
-                    if sources:
-                        buckets.append({'key': slug, 'doc_count': len(sources),
-                                        'one': {'hits': {'hits': [{'_source': sources[0]}]}}})
+                    of = [(name, source) for name, source in found if source['slug'] == slug]
+                    if of:
+                        names = sorted({name for name, _ in of})
+                        buckets.append({'key': slug, 'doc_count': len(of),
+                                        'packs': {'buckets': [{'key': name, 'doc_count': 1} for name in names]},
+                                        'one': {'hits': {'hits': [{'_source': of[0][1]}]}}})
                 answer.update(hits={'hits': []}, aggregations={'slugs': {'buckets': buckets}})
             else:
-                answer['hits'] = {'hits': [{'_source': source} for source in found[:search['size']]]}
+                if 'collapse' in search:
+                    seen, collapsed = set(), []
+                    for name, source in found:
+                        if source['slug'] not in seen:
+                            seen.add(source['slug'])
+                            collapsed.append((name, source))
+                    found = collapsed
+                answer['hits'] = {'hits': [{'_index': name, '_source': source}
+                                           for name, source in found[:search['size']]]}
             responses.append(answer)
         return {'responses': responses}
