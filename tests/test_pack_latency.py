@@ -74,12 +74,14 @@ def test_not_judged_unless_asked(pl, tmp_path, capsys):
     ({'n': 686, 'p95': 300.0, 'errors': 0}, {'n': 686, 'p95': 200.0, 'errors': 230}, 'errors 0 -> 230'),
     # cut at the 10 s limit, the old pack's raise its p95: as unlike
     ({'n': 686, 'p95': 10000.0, 'errors': 40}, {'n': 686, 'p95': 1400.0, 'errors': 0}, 'errors 40 -> 0'),
+    # as many in both: the p95 is the limit's in both, whatever the rest
+    ({'n': 686, 'p95': 10000.0, 'errors': 40}, {'n': 686, 'p95': 10000.0, 'errors': 40}, 'errors 40 -> 40'),
 ])
 def test_what_is_not_judged(pl, old, new, why):
     status, line = pl.judge({'search': old}, {'search': new}, 1.5)
     assert status == pl.NOT_MEASURED and line.endswith(why)
 
 
-def test_a_few_answers_apart_or_the_same_errors_are_judged(pl):
-    assert pl.judge({'search': {'n': 686, 'p95': 100.0, 'errors': 2}},
-                    {'search': {'n': 650, 'p95': 120.0, 'errors': 2}}, 1.5)[0] == pl.WITHIN
+def test_a_few_answers_apart_are_judged(pl):
+    assert pl.judge({'search': {'n': 686, 'p95': 100.0, 'errors': 0}},
+                    {'search': {'n': 650, 'p95': 120.0}}, 1.5)[0] == pl.WITHIN

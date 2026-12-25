@@ -15,10 +15,10 @@ table rounds it), 2 when it is not judged:
 - either check has no search time, or fewer than MIN_ANSWERS answers;
 - their numbers of answers differ by more than ANSWERS_APART of the old one's
   (both ask the old pack's samples: 686 and 686 in Germany's two runs);
-- the two checks' searches answered with different numbers of errors (500
-  and up, cut short at the time limit, or some shards failed): they come
-  back at other times than whole answers -- sooner, or at the limit -- and
-  lower or raise one p95 against the other.
+- a search answered with an error in either check (500 and up, or not
+  answered whole by the cluster: cut at the time limit, some shards failed,
+  a request that raised): errors come back at other times than whole
+  answers -- sooner, or at the limit -- and a p95 beside them is theirs.
 
 Only search: it is asked hundreds of times a check, where the other
 endpoints' few answers moved by a quarter between two runs of one pack. The
@@ -88,7 +88,7 @@ def judge(old, new, at_most):
         return not_judged('{} -> {} answers, fewer than {}'.format(na, nb, MIN_ANSWERS))
     if abs(nb - na) > ANSWERS_APART * na:
         return not_judged('{} -> {} answers, more than {:.0%} apart'.format(na, nb, ANSWERS_APART))
-    if eb != ea:
+    if ea or eb:
         return not_judged('errors {} -> {}'.format(ea, eb))
     # as the table says it: 273.4 -> 410.1 ms is 1.50x, not 1.5000000000000002
     times = round(b / a, 2)
