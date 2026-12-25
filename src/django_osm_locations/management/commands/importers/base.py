@@ -1770,6 +1770,13 @@ class BaseImporter(object):
         average into a single point. So this re-reads the extract instead: one
         more pass over the file, no cache, and the country border already
         assembled so each address can be filtered as it arrives.
+
+        A building drawn as a multipolygon relation -- landmarks often are:
+        a church, a bank, a museum -- carries its address on the relation.
+        Those come as areas, assembled from the member ways of only the
+        relations with a house number (a first pass over the relations,
+        then the members' outlines held until each is complete). A closed
+        way's area is skipped: the way is read as itself.
         """
         start = datetime.now()
         print("Reading Addresses %s ..." % start)
@@ -1780,9 +1787,12 @@ class BaseImporter(object):
             processor = (
                 osmium.FileProcessor(self.file_path, osmium.osm.WAY | osmium.osm.NODE)
                 .with_locations(storage)
+                .with_areas(osmium.filter.KeyFilter('addr:housenumber'))
                 .with_filter(osmium.filter.KeyFilter('addr:housenumber'))
             )
             for obj in self._progress(processor, desc='addresses', unit='addr'):
+                if obj.is_area() and obj.from_way():
+                    continue
                 tags = {tag.k: tag.v for tag in obj.tags}
                 if not self._is_address(tags):
                     continue
@@ -1791,8 +1801,11 @@ class BaseImporter(object):
                     continue
                 defaults = self._address_defaults(tags)
                 defaults['center'] = point
-                field = 'node_osm_id' if obj.is_node() else 'way_osm_id'
-                self._upsert(Address, field, obj.id, defaults)
+                if obj.is_area():
+                    self._upsert(Address, 'relation_osm_id', obj.orig_id(), defaults)
+                else:
+                    field = 'node_osm_id' if obj.is_node() else 'way_osm_id'
+                    self._upsert(Address, field, obj.id, defaults)
                 kept += 1
 
         self._flush_writes()
@@ -1806,11 +1819,14 @@ class BaseImporter(object):
 
         A node is its own position. A building is the average of its outline,
         which is all that is kept of it -- an address has no extent worth
-        storing.
+        storing; a multipolygon's, of its outer rings.
         """
         if obj.is_node():
             return Point(obj.location.lon, obj.location.lat)
-        points = [(n.location.lon, n.location.lat) for n in obj.nodes if n.location.valid()]
+        if obj.is_area():
+            points = [(n.lon, n.lat) for ring in obj.outer_rings() for n in ring if n.location.valid()]
+        else:
+            points = [(n.location.lon, n.location.lat) for n in obj.nodes if n.location.valid()]
         if not points:
             return None
         return Point(sum(p[0] for p in points) / len(points),

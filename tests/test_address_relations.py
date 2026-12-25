@@ -1,0 +1,74 @@
+"""
+Addresses on multipolygon relations: a landmark drawn as one -- a church, a
+bank, a museum -- carries its address on the relation, which the address
+pass read past, so every pack lacked 19 Avenue de la Liberté in Luxembourg
+(relation 2169074) and Hallgrímstorg 1 in Reykjavík (relation 6184378).
+"""
+import pytest
+
+osmium = pytest.importorskip('osmium')
+
+pytestmark = pytest.mark.django_db
+
+Node, Way, Relation = osmium.osm.mutable.Node, osmium.osm.mutable.Way, osmium.osm.mutable.Relation
+
+
+def square(first, lon, lat):
+    corners = [(0, 0), (0.001, 0), (0.001, 0.001), (0, 0.001)]
+    return [Node(id=first + i, location=(lon + dx, lat + dy)) for i, (dx, dy) in enumerate(corners)]
+
+
+@pytest.fixture
+def extract(tmp_path):
+    path = str(tmp_path / 'landmarks.osm.pbf')
+    writer = osmium.SimpleWriter(path)
+    for node in square(1, 19.0, 50.0) + square(11, 19.01, 50.0) + square(21, 19.02, 50.0) + square(31, 19.03, 50.0):
+        writer.add(node)
+    writer.add(Node(id=100, location=(19.05, 50.0), tags={'addr:housenumber': '7', 'addr:street': 'Lipowa'}))
+    # a building way with its address
+    writer.add(Way(id=1, nodes=[1, 2, 3, 4, 1], tags={'building': 'yes', 'addr:housenumber': '1', 'addr:street': 'Lipowa'}))
+    # a church drawn as a multipolygon: an outer way, and a courtyard
+    writer.add(Way(id=2, nodes=[11, 12, 13, 14, 11]))
+    writer.add(Way(id=3, nodes=[21, 22, 23, 24, 21], tags={'building': 'yes'}))
+    writer.add(Way(id=4, nodes=[31, 32, 33, 34, 31]))
+    writer.add(Relation(id=5, members=[('w', 2, 'outer'), ('w', 4, 'outer')], tags={
+        'type': 'multipolygon', 'building': 'church', 'addr:housenumber': '2', 'addr:street': 'Lipowa'}))
+    # one with a house number but nothing to hang it on
+    writer.add(Relation(id=6, members=[('w', 3, 'outer')], tags={
+        'type': 'multipolygon', 'building': 'yes', 'addr:housenumber': '3'}))
+    # a site is no outline
+    writer.add(Relation(id=7, members=[('w', 3, 'outer')], tags={
+        'type': 'site', 'addr:housenumber': '9', 'addr:street': 'Lipowa'}))
+    writer.close()
+    return path
+
+
+@pytest.fixture
+def written(extract, monkeypatch):
+    from django_osm_locations.management.commands.importers.poland import PolandImporter
+
+    importer = PolandImporter('polska', extract)
+    importer.country_boundary = None
+    rows = []
+    monkeypatch.setattr(importer, '_upsert', lambda model, field, value, defaults: rows.append(
+        (model.__name__, field, value, defaults)))
+    monkeypatch.setattr(importer, '_flush_writes', lambda: None)
+    importer.import_addresses()
+    return rows
+
+
+def test_a_multipolygons_address_is_read(written):
+    relations = [row for row in written if row[1] == 'relation_osm_id']
+    assert [(value, defaults['house_number']) for _, _, value, defaults in relations] == [(5, '2')]
+
+
+def test_at_the_average_of_its_outer_rings(written):
+    (_, _, _, defaults), = [row for row in written if row[1] == 'relation_osm_id']
+    # two squares of five points each (the first one closing it), 0.02 apart
+    assert defaults['center'].x == pytest.approx(19.02 + 0.001 * 2 / 5)
+    assert defaults['center'].y == pytest.approx(50.0 + 0.001 * 2 / 5)
+
+
+def test_ways_and_nodes_as_before_and_a_way_only_once(written):
+    assert sorted((field, value) for _, field, value, _ in written) == [
+        ('node_osm_id', 100), ('relation_osm_id', 5), ('way_osm_id', 1)]

@@ -186,6 +186,14 @@ million for Poland, more than the import can afford to hold. The pass re-reads
 the extract once the country border is known, so each address is filtered as
 it arrives and nothing is kept.
 
+A building drawn as a multipolygon relation carries its address on the
+relation, and landmarks often are: a church, a bank, a museum. The pass reads
+those too, as areas (`osmium`'s `with_areas`), assembled from the member ways
+of only the relations that have a house number; such an address stands at
+the average of its outer rings and keeps the relation's id. A `type=site` or
+`type=building` relation is not an outline and is not read. Packs built
+before 0.4.28 have no addresses on relations.
+
 How addresses are searched and ordered is in the [API](api.md#addresses).
 
 ## Population
