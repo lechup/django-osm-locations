@@ -72,6 +72,40 @@ def _ring_area(points):
     return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1]))) / 2
 
 
+def _largest_ring_point(rings):
+    """
+    Where a building drawn as a multipolygon is: the average of its largest
+    outer ring, as a building way is at its outline's -- two buildings drawn
+    as one would put it between them, inside neither.
+    """
+    points = max(rings, key=_ring_area, default=[])
+    if not points:
+        return None
+    return Point(sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
+
+
+class _Ids:
+    """Collects the ids of the relations that pass the filters before it."""
+
+    def __init__(self, ids):
+        self.ids = ids
+
+    def relation(self, relation):
+        self.ids.append(relation.id)
+
+
+class _Outlines:
+    """Hands each multipolygon assembled on, while it is valid: ``(relation id, tags, outer rings)``."""
+
+    def __init__(self, found):
+        self.found = found
+
+    def area(self, area):
+        self.found.append((area.orig_id(), {tag.k: tag.v for tag in area.tags},
+                           [[(n.lon, n.lat) for n in ring if n.location.valid()]
+                            for ring in area.outer_rings()]))
+
+
 @contextmanager
 def _location_index():
     """
@@ -1778,49 +1812,64 @@ class BaseImporter(object):
 
         A building drawn as a multipolygon relation -- landmarks often are:
         a church, a bank, a museum -- carries its address on the relation.
-        Those come as areas, assembled from the member ways of only the
-        multipolygon relations with a house number (a first pass over the
-        relations, then the members' outlines held until each is complete).
-        libosmium would assemble ``type=boundary`` too -- a parish with its
-        office's address, whose average is kilometres from the office -- so
-        only multipolygons are asked for. A closed way's area is skipped:
-        the way is read as itself.
+        A first pass over the relations picks the buildings among them
+        (``building=*``: not a school's grounds, an industrial estate or a
+        parish with its office's address, whose average is out in the
+        fields), and the area manager assembles those alone from their
+        member ways in this pass, handing each on as its last way goes by.
+        It builds an area of every closed way too, which is dropped at once
+        by its id: nothing is queued, whatever the extract.
         """
         start = datetime.now()
         print("Reading Addresses %s ..." % start)
         osmium = _load_osmium()
 
         kept = 0
+        manager, buildings = self._address_relations(osmium)
+        outlines = []
         with _location_index() as storage:
-            processor = (
-                osmium.FileProcessor(self.file_path, osmium.osm.WAY | osmium.osm.NODE)
-                .with_locations(storage)
-                .with_areas(osmium.filter.KeyFilter('addr:housenumber'),
-                            osmium.filter.TagFilter(('type', 'multipolygon')))
-                .with_filter(osmium.filter.KeyFilter('addr:housenumber'))
-            )
+            processor = osmium.FileProcessor(
+                self.file_path, osmium.osm.WAY | osmium.osm.NODE).with_locations(storage)
+            if buildings:
+                # an area's id is its relation's, doubled, and one
+                processor = processor.with_filter(manager.second_pass_handler(
+                    osmium.filter.IdFilter([2 * relation + 1 for relation in buildings]),
+                    _Outlines(outlines)))
+            processor = processor.with_filter(osmium.filter.KeyFilter('addr:housenumber'))
             for obj in self._progress(processor, desc='addresses', unit='addr'):
-                # (an area has its relation's tags but type, which libosmium drops)
-                if obj.is_area() and obj.from_way():
-                    continue
-                tags = {tag.k: tag.v for tag in obj.tags}
-                if not self._is_address(tags):
-                    continue
-                point = self._address_point(obj)
-                if point is None or not self._within_country(point):
-                    continue
-                defaults = self._address_defaults(tags)
-                defaults['center'] = point
-                if obj.is_area():
-                    self._upsert(Address, 'relation_osm_id', obj.orig_id(), defaults)
-                else:
-                    field = 'node_osm_id' if obj.is_node() else 'way_osm_id'
-                    self._upsert(Address, field, obj.id, defaults)
-                kept += 1
+                kept += self._keep_address(
+                    {tag.k: tag.v for tag in obj.tags}, self._address_point(obj),
+                    'node_osm_id' if obj.is_node() else 'way_osm_id', obj.id)
+                while outlines:
+                    kept += self._keep_relation_address(*outlines.pop())
+            while outlines:
+                kept += self._keep_relation_address(*outlines.pop())
 
         self._flush_writes()
         end = datetime.now()
         print("Addresses read: %s, took: %s! (%d kept)\n" % (end, end - start, kept))
+
+    def _address_relations(self, osmium):
+        """The area manager after its first pass, and the ids of the buildings it is to assemble."""
+        manager, buildings = osmium.area.AreaManager(), []
+        with osmium.io.Reader(self.file_path, osmium.osm.RELATION) as reader:
+            osmium.apply(reader, osmium.filter.KeyFilter('addr:housenumber'),
+                         osmium.filter.TagFilter(('type', 'multipolygon')),
+                         osmium.filter.KeyFilter('building'),
+                         manager.first_pass_handler(), _Ids(buildings))
+        return manager, buildings
+
+    def _keep_address(self, tags, point, field, osm_id):
+        """Write one address where it is one, in the country: 1 when it is written."""
+        if not self._is_address(tags) or point is None or not self._within_country(point):
+            return 0
+        defaults = self._address_defaults(tags)
+        defaults['center'] = point
+        self._upsert(Address, field, osm_id, defaults)
+        return 1
+
+    def _keep_relation_address(self, relation, tags, rings):
+        return self._keep_address(tags, _largest_ring_point(rings), 'relation_osm_id', relation)
 
     @staticmethod
     def _address_point(obj):
@@ -1829,17 +1878,11 @@ class BaseImporter(object):
 
         A node is its own position. A building is the average of its outline,
         which is all that is kept of it -- an address has no extent worth
-        storing. A multipolygon's is the average of its largest outer ring:
-        a campus drawn as one, its buildings apart, would stand between them,
-        inside none.
+        storing.
         """
         if obj.is_node():
             return Point(obj.location.lon, obj.location.lat)
-        if obj.is_area():
-            rings = [[(n.lon, n.lat) for n in ring if n.location.valid()] for ring in obj.outer_rings()]
-            points = max(rings, key=_ring_area, default=[])
-        else:
-            points = [(n.location.lon, n.location.lat) for n in obj.nodes if n.location.valid()]
+        points = [(n.location.lon, n.location.lat) for n in obj.nodes if n.location.valid()]
         if not points:
             return None
         return Point(sum(p[0] for p in points) / len(points),

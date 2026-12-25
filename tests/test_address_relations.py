@@ -34,6 +34,9 @@ def extract(tmp_path):
     writer.add(Way(id=4, nodes=[31, 32, 33, 34, 31]))
     writer.add(Relation(id=5, members=[('w', 2, 'outer'), ('w', 4, 'outer')], tags={
         'type': 'multipolygon', 'building': 'church', 'addr:housenumber': '2', 'addr:street': 'Lipowa'}))
+    # a school's grounds drawn as one, not a building: not the school
+    writer.add(Relation(id=9, members=[('w', 4, 'outer')], tags={
+        'type': 'multipolygon', 'amenity': 'school', 'addr:housenumber': '5', 'addr:street': 'Lipowa'}))
     # one with a house number but nothing to hang it on
     writer.add(Relation(id=6, members=[('w', 3, 'outer')], tags={
         'type': 'multipolygon', 'building': 'yes', 'addr:housenumber': '3'}))
@@ -82,3 +85,7 @@ def test_ways_and_nodes_as_before_and_a_way_only_once(written):
 def test_a_parish_is_not_its_office(written):
     # libosmium assembles boundaries too: the parish's average is not the office
     assert 8 not in [value for _, field, value, _ in written if field == 'relation_osm_id']
+
+
+def test_grounds_are_not_a_building(written):
+    assert 9 not in [value for _, field, value, _ in written if field == 'relation_osm_id']

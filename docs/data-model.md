@@ -188,13 +188,17 @@ it arrives and nothing is kept.
 
 A building drawn as a multipolygon relation carries its address on the
 relation, and landmarks often are: a church, a bank, a museum. The pass reads
-those too, as areas (`osmium`'s `with_areas`), assembled from the member ways
-of only the relations that have a house number; such an address stands at
-the average of its largest outer ring, not between buildings drawn as one,
-and keeps the relation's id. A `type=site` or
-`type=building` relation is not an outline, and a `type=boundary` one with an
-address, as a parish with its office's, is not the building: neither is read. Packs built
-before 0.4.28 have no addresses on relations.
+those too. A first pass over the relations picks the multipolygons with a
+house number and a `building` tag, and the pass that reads the addresses
+assembles their outlines from their member ways (`osmium`'s area manager),
+each as its last way goes by. Such an address stands at the average of its
+largest outer ring, not between buildings drawn as one, and keeps the
+relation's id; with a point of the same house it is the outline the house
+stands at. A multipolygon without `building` is grounds rather than a house
+-- a school's, an industrial estate -- and is not read, nor a `type=site`,
+`type=building` or `type=boundary` relation: a parish with its office's
+address would stand out in the fields. Packs built before 0.4.28 have no
+addresses on relations.
 
 How addresses are searched and ordered is in the [API](api.md#addresses).
 
