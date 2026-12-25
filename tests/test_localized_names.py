@@ -370,7 +370,8 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         hit = street('moscow', 'united-states')
         translate(client, [hit], [client.concrete('streets', 'us-pa')], 'pl', 'p')
         assert hit['ancestry_names'] == ['Stany Zjednoczone', 'Moscow']
-        assert client.requests == 2
+        # in the one request: the us pack asked beside the state's
+        assert client.requests == 1
 
     def test_one_its_pack_lacks_is_not_lent_by_another(self):
         # Ontario's places without its London: not England's name for it
@@ -408,6 +409,21 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         client = FakeCluster(self.DOCS)
         found = fetch_ancestor_names(client, {('places', None, 'london'), ('countries', None, 'canada')}, 'pl', 'p')
         assert found == {('countries', None, 'canada'): 'Kanada'}
+
+    def test_a_known_pack_reads_its_own_alone(self):
+        # thirty Springfields: the pack's own and its group's indexes are read, not every namesake
+        docs = {('places', 'us-s{}'.format(n)): {'springfield': {'names': {'pl': 'S{}'.format(n)}}} for n in range(30)}
+        client = FakeCluster(docs)
+        found = fetch_ancestor_names(client, {('places', 'us-s7', 'springfield')}, 'pl', 'p')
+        assert found == {('places', 'us-s7', 'springfield'): 'S7'}
+        assert client.requests == 1 and len(client.asked) == 1
+
+    def test_one_search_a_type_however_many_packs(self):
+        client = FakeCluster(self.DOCS)
+        fetch_ancestor_names(client, {('places', 'gb', 'london'), ('places', 'ca', 'london'),
+                                      ('places', 'us-pa', 'moscow'), ('countries', 'ca', 'canada')}, 'pl', 'p')
+        assert client.requests == 1
+        assert sorted(index for index, _ in client.asked) == ['p-countries', 'p-places']
 
     def test_namesakes_crowd_nothing_out(self):
         # asked of all, each slug is counted on its own, not cut at the size

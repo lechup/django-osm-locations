@@ -474,8 +474,9 @@ within a pack, not across the packs loaded together, and asked of all of
 them London, Ontario was named "Londyn" with `lang=pl`, for London, England.
 Each state of the US is a pack of its own, so Moscow, Pennsylvania was named
 for Moscow, Idaho. The pack is read from the name of the hit's index, and
-the search is kept to that pack's indexes by their names, so the API needs
-no more of the cluster than searching. An ancestor the hit's pack does not
+each slug comes back with the indexes that have it, read to their packs by
+their names: one search a type for the whole page, and the API needs no more
+of the cluster than searching. An ancestor the hit's pack does not
 have keeps its name, and is not given a namesake's from another pack, except
 the country of a US state, which is looked up in the `us` pack. An answer
 cut short, or one that a shard of the pack asked failed to give, is not used
