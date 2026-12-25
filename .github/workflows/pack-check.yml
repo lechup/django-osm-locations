@@ -48,6 +48,9 @@ jobs:
       # two runs of de-2026-12-25 on it: search p95 1.00x, the other
       # endpoints' few answers 0.73x to 1.00x (the user's rule, 2026-12-25)
       SEARCH_P95_AT_MOST: "1.5"
+      # and slower by less than this passes whatever the ratio: li's p95 of 30
+      # to 50 ms moved 0.66x to 1.15x in seven runs of one pack
+      SEARCH_P95_MS_ALLOWED: "50"
       # the API check's views send no request again: a retry is timed as a whole answer
       LOCATIONS_CHECK_TIMES: "1"
       OLD: ${{ inputs.old }}
@@ -105,6 +108,7 @@ jobs:
           [ -f check/api-old.jsonl ] && [ -f check/api-new.jsonl ] || { echo "no two checks to compare"; exit 1; }
           status=0
           python3 scripts/pack_latency.py --search-p95-at-most "$SEARCH_P95_AT_MOST" \
+              --search-p95-ms-allowed "$SEARCH_P95_MS_ALLOWED" \
               check/api-old.jsonl check/api-new.jsonl > times.md || status=$?
           cat times.md >> "$GITHUB_STEP_SUMMARY"
           cat times.md
