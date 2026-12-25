@@ -183,7 +183,8 @@ def _run(iso, out_path, samples_path, strict_city):
         started = time.perf_counter()
         response = match.func(request, *match.args, **match.kwargs)
         ms = (time.perf_counter() - started) * 1000
-        latencies.append((path.split('/')[2], ms, response.status_code))
+        cut = isinstance(response.data, dict) and bool(response.data.get('timed_out'))
+        latencies.append((path.split('/')[2], ms, response.status_code >= 500 or cut))
         return response.status_code, response.data, ms
 
     def results(path='/api/search/', **params):
@@ -569,12 +570,13 @@ def _run(iso, out_path, samples_path, strict_city):
 
     # -- latency --------------------------------------------------------------------
 
-    # errors: the answers of 500 and up -- a 503 of a search the cluster
-    # failed comes back fast, and a time is judged only beside them
+    # errors: the answers of 500 and up, and those cut short at the time
+    # limit -- both come back sooner than a whole answer, and a time is
+    # judged only beside them (scripts/pack_latency.py)
     by_kind, errors = {}, {}
-    for kind, ms, status in latencies:
+    for kind, ms, failed in latencies:
         by_kind.setdefault(kind, []).append(ms)
-        errors[kind] = errors.get(kind, 0) + (status >= 500)
+        errors[kind] = errors.get(kind, 0) + failed
     for kind, values in sorted(by_kind.items()):
         values.sort()
         record('latency', kind, None, None, detail={

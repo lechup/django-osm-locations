@@ -15,8 +15,11 @@ table rounds it), 2 when it is not judged:
 - either check has no search time, or fewer than MIN_ANSWERS answers;
 - their numbers of answers differ by more than ANSWERS_APART of the old one's
   (both ask the old pack's samples: 686 and 686 in Germany's two runs);
-- the new check's searches answered with more errors (500 and up) than the
-  old one's: a search the cluster fails is answered fast.
+- the new check's searches answered with more errors than the old one's
+  (500 and up, or cut short at the time limit): both come back fast. A
+  search whose shards failed answers 200 with what the others found, which
+  no check sees: pack_check_ci.sh fails the run on the cluster's rejections
+  and tripped breakers instead.
 
 Only search: it is asked hundreds of times a check, where the other
 endpoints' few answers moved by a quarter between two runs of one pack. The
