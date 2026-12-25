@@ -72,6 +72,8 @@ def test_not_judged_unless_asked(pl, tmp_path, capsys):
     ({'n': 7, 'p95': 3.0}, {'n': 7, 'p95': 3.0}, '7 -> 7 answers, fewer than 20'),
     # a search the cluster fails is answered fast: 503s lower the p95
     ({'n': 686, 'p95': 300.0, 'errors': 0}, {'n': 686, 'p95': 200.0, 'errors': 230}, 'errors 0 -> 230'),
+    # cut at the 10 s limit, the old pack's raise its p95: as unlike
+    ({'n': 686, 'p95': 10000.0, 'errors': 40}, {'n': 686, 'p95': 1400.0, 'errors': 0}, 'errors 40 -> 0'),
 ])
 def test_what_is_not_judged(pl, old, new, why):
     status, line = pl.judge({'search': old}, {'search': new}, 1.5)

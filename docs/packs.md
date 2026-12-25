@@ -377,9 +377,10 @@ and writes their answer times side by side into its summary
 It fails when the new pack's search p95 is more than 1.5 times the old one's
 (`SEARCH_P95_AT_MOST`), and when it cannot judge them: a check without search
 times, fewer than 20 search answers in either (the Vatican's check has 7),
-their numbers more than 10% apart, or more errors in the new check's
-searches than in the old one's (500 and up, or cut short at the time
-limit), as they come back fast. It fails too where answers would not be
+their numbers more than 10% apart, or the two checks' searches with
+different numbers of errors (500 and up, cut short at the time limit, or
+some shards failed, which the check's client counts), as they come back at
+other times than whole answers. It fails too where answers would not be
 whole: a restore not green in 30 minutes, or a search the cluster turned
 away or a circuit breaker tripped during a measured pass, as a search whose
 shards failed answers with what the others found. The two packs must be one

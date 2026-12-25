@@ -143,6 +143,36 @@ def check_limit(configured):
     return CHECK_SEARCH_TIMEOUT
 
 
+def not_whole(answer):
+    """
+    How many of an OpenSearch answer's searches came back without all of it:
+    a search some shards failed (``_shards.failed``), each of an msearch's,
+    and an msearch's search that failed whole (``error``). The views answer
+    200 with what the other shards found, and sooner than a whole answer.
+    """
+    if not isinstance(answer, dict):
+        return 0
+    if isinstance(answer.get('responses'), list):
+        return sum('error' in one or not_whole(one) for one in answer['responses'] if isinstance(one, dict))
+    return int(bool((answer.get('_shards') or {}).get('failed')))
+
+
+def counting_transport(seen):
+    """
+    A Transport counting into ``seen[0]`` the searches not answered whole, for
+    the views' client (``transport_class``, which get_client passes on).
+    """
+    from opensearchpy import Transport
+
+    class Counting(Transport):
+        def perform_request(self, *args, **kwargs):
+            answer = super().perform_request(*args, **kwargs)
+            seen[0] += not_whole(answer)
+            return answer
+
+    return Counting
+
+
 def run(iso, out_path, samples_path=None, strict_city=True):
     """
     Check the pack loaded under this app's index prefix and append a record
@@ -154,18 +184,22 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     from whatever shares its slug.
 
     The API is asked with the limit check_limit gives, its client waiting
-    CHECK_CLIENT_TIMEOUT.
+    CHECK_CLIENT_TIMEOUT and counting the searches not answered whole
+    (counting_transport): an answer that holds one is an error in the
+    latency rows.
     """
     from ..api.queries import search_timeout
 
+    seen = [0]
     client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {})
-    client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False)
+    client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False,
+                  transport_class=counting_transport(seen))
     with override_settings(LOCATIONS_SEARCH_TIMEOUT=check_limit(search_timeout()),
                            LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
-        return _run(iso, out_path, samples_path, strict_city)
+        return _run(iso, out_path, samples_path, strict_city, seen)
 
 
-def _run(iso, out_path, samples_path, strict_city):
+def _run(iso, out_path, samples_path, strict_city, seen=(0,)):
     ISO = iso
     #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
     STRICT_CITY = strict_city
@@ -180,11 +214,12 @@ def _run(iso, out_path, samples_path, strict_city):
         """(status, payload, ms) for a GET through the real URLconf."""
         match = resolve(path)
         request = factory.get(path, {k: v for k, v in params.items() if v is not None})
+        before = seen[0]
         started = time.perf_counter()
         response = match.func(request, *match.args, **match.kwargs)
         ms = (time.perf_counter() - started) * 1000
-        cut = isinstance(response.data, dict) and bool(response.data.get('timed_out'))
-        latencies.append((path.split('/')[2], ms, response.status_code >= 500 or cut))
+        cut = isinstance(response.data, dict) and bool(response.data.get('timed_out') or response.data.get('partial'))
+        latencies.append((path.split('/')[2], ms, response.status_code >= 500 or cut or seen[0] > before))
         return response.status_code, response.data, ms
 
     def results(path='/api/search/', **params):
@@ -570,9 +605,9 @@ def _run(iso, out_path, samples_path, strict_city):
 
     # -- latency --------------------------------------------------------------------
 
-    # errors: the answers of 500 and up, and those cut short at the time
-    # limit -- both come back sooner than a whole answer, and a time is
-    # judged only beside them (scripts/pack_latency.py)
+    # errors: the answers of 500 and up, those cut short at the time limit
+    # and those with a search some shards failed -- all come back sooner than
+    # a whole answer, and a time is judged only beside them (pack_latency.py)
     by_kind, errors = {}, {}
     for kind, ms, failed in latencies:
         by_kind.setdefault(kind, []).append(ms)
