@@ -95,3 +95,22 @@ def test_a_pack_too_small_to_judge_passes(pl):
     assert pl.judge({'search': {'n': 7, 'p95': 3.0}}, {'search': {'n': 7, 'p95': 3.0, 'errors': 1}}, 1.5)[0] \
         == pl.NOT_MEASURED
     assert pl.judge({'search': {'n': 7, 'p95': 3.0}}, {'search': {'n': 3, 'p95': 3.0}}, 1.5)[0] == pl.NOT_MEASURED
+
+
+@pytest.mark.parametrize('old, new, status, said', [
+    # li against itself, the other way round: noise, not a slower pack
+    (27.0, 40.9, 0, '1.51x (27.0 -> 40.9 ms), at most 1.5x, but 13.9 ms slower, under 50: within'),
+    (100.0, 149.9, 0, '1.50x'),
+    (100.0, 160.0, 1, '1.60x (100.0 -> 160.0 ms), at most 1.5x, and 60.0 ms slower: SLOWER'),
+    (20.0, 70.0, 1, '3.50x (20.0 -> 70.0 ms), at most 1.5x, and 50.0 ms slower: SLOWER'),
+])
+def test_slower_by_less_than_the_ms_allowed_passes(pl, tmp_path, capsys, old, new, status, said):
+    paths = [check(tmp_path / 'api-old.jsonl', old), check(tmp_path / 'api-new.jsonl', new)]
+    assert pl.main(['--search-p95-at-most', '1.5', '--search-p95-ms-allowed', '50'] + paths) == status
+    assert said in capsys.readouterr().out
+
+
+def test_without_an_allowance_nothing_passes_past_the_ratio(pl):
+    # a run asking for a speed-up: 0.95x past 0.9x is slower, though by -5 ms
+    status, line = pl.judge({'search': {'n': 686, 'p95': 100.0}}, {'search': {'n': 686, 'p95': 95.0}}, 0.9)
+    assert status == pl.SLOWER and line.endswith('at most 0.9x: SLOWER')

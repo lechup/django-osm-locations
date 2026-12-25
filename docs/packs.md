@@ -375,7 +375,10 @@ and writes their answer times side by side into its summary
 (`scripts/pack_latency.py`), the check's files as an artifact.
 
 It fails when the new pack's search p95 is more than 1.5 times the old one's
-(`SEARCH_P95_AT_MOST`). Only search is judged: it is asked hundreds of times
+(`SEARCH_P95_AT_MOST`) and 50 ms slower or more (`SEARCH_P95_MS_ALLOWED`): a
+small pack's p95 of 30 to 50 ms moved between 0.66x and 1.15x in seven runs
+of Liechtenstein's against itself, and 27 against 41 ms is 1.52x and nothing
+anyone would notice. Only search is judged: it is asked hundreds of times
 a check, 686 in Germany's, and two runs of one pack gave it 1.00x and 0.90x.
 The other endpoints' few answers moved between 0.73x and 1.00x in the first
 of those runs, so they are in the table only.
