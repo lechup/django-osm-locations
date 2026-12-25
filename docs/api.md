@@ -469,6 +469,19 @@ border included, and asked on every request that took a suggestion from
 10 ms to 190 ms (measured in November 2026). A newer pack's names are seen
 once an entry expires.
 
+Each ancestor is looked up in its hit's own pack. A slug is unique per type
+within a pack, not across the packs loaded together, and asked of all of
+them London, Ontario was named "Londyn" with `lang=pl`, for London, England.
+Each state of the US is a pack of its own, so Moscow, Pennsylvania was named
+for Moscow, Idaho. The pack is read from the name of the hit's index, and
+each slug comes back with the indexes that have it, read to their packs by
+their names: one search a type for the whole page, and the API needs no more
+of the cluster than searching. An ancestor the hit's pack does not
+have keeps its name, and is not given a namesake's from another pack, except
+the country of a US state, which is looked up in the `us` pack. While a shard
+does not answer, as a red index's, an ancestor found in its own pack is still
+named; one that is not is left as it is and asked again the next time.
+
 Names are read the way they are written. A dot between two letters ends a
 word, so "a.d.Saale" is found by "Saale" and by "a.d. Saale"; and a saint is
 St, Sankt, Saint or Sint whichever the data has: "Sankt Pauli" finds

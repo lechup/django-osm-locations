@@ -247,32 +247,27 @@ class TestShown:
     def test_an_ancestor_romanized(self):
         from django.core.cache import cache
 
+        from tests.fake_cluster import FakeCluster
+
         cache.clear()
-
-        class Search:
-            def search(self, index, body, ignore_unavailable):
-                return {'hits': {'hits': [{'_source': {
-                    'slug': 'thessaloniki', 'names': {LATIN: 'Thessaloniki'}}}]}}
-
+        cluster = FakeCluster({('places', 'gr'): {'thessaloniki': {'names': {LATIN: 'Thessaloniki'}}}})
         try:
-            found = fetch_ancestor_names(Search(), {('places', 'thessaloniki')}, 'de', 'p')
+            found = fetch_ancestor_names(cluster, {('places', 'gr', 'thessaloniki')}, 'de', 'p')
         finally:
             cache.clear()
-        assert found == {('places', 'thessaloniki'): 'Thessaloniki'}
+        assert found == {('places', 'gr', 'thessaloniki'): 'Thessaloniki'}
 
     def test_an_ancestor_in_latin_letters_keeps_its_name(self):
         from django.core.cache import cache
 
         cache.clear()
 
-        class Search:
-            def search(self, index, body, ignore_unavailable):
-                return {'hits': {'hits': [{'_source': {
-                    'slug': 'hofudborgarsvaedid', 'name': 'Höfuðborgarsvæðið',
-                    'names': {'ja-Latn': 'Hofudoborugasuveidi'}}}]}}
+        from tests.fake_cluster import FakeCluster
 
+        cluster = FakeCluster({('country-subareas', 'is'): {'hofudborgarsvaedid': {
+            'name': 'Höfuðborgarsvæðið', 'names': {'ja-Latn': 'Hofudoborugasuveidi'}}}})
         try:
-            found = fetch_ancestor_names(Search(), {('country-subareas', 'hofudborgarsvaedid')}, 'en', 'p')
+            found = fetch_ancestor_names(cluster, {('country-subareas', 'is', 'hofudborgarsvaedid')}, 'en', 'p')
         finally:
             cache.clear()
         assert found == {}
