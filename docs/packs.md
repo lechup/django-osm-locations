@@ -393,8 +393,10 @@ It fails too where it cannot judge the times:
   shards failed answers with what the others found.
 
 The two packs must be one country's, the old one not the newer. A pack with
-fewer than 20 search answers in either check passes without its times
-judged, and says so: the Vatican's 7 are answered in a few ms.
+fewer than 20 search answers in either check, where none of the above holds,
+passes without its times judged, and says so: the Vatican's 7 are answered in
+a few ms. An error, or numbers of answers apart (7 against 6 is), still fail
+it, as they do any pack.
 
 It is run once the new pack is public, as a draft is not downloaded by its
 tag, and before the release it replaces is deleted: the old release goes only

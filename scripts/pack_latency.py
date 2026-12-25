@@ -12,8 +12,9 @@ With ``--search-p95-at-most``, the new pack's search p95 is judged against
 the old one's: exit 1 when it is more than that many times slower (as the
 table rounds it). Where either check has fewer than MIN_ANSWERS search
 answers, there is nothing to judge -- the Vatican's 7 are answered in a few
-ms -- and it passes, saying so (the user's rule, 2026-12-25). Exit 2 when
-it is not judged:
+ms -- and it passes, saying so (the user's rule, 2026-12-25), unless it has
+an error or its numbers of answers are apart, which are tested first and
+fail it as they do any pack. Exit 2 when it is not judged:
 
 - either check has no search time;
 - their numbers of answers differ by more than ANSWERS_APART of the old one's
