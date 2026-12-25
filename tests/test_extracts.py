@@ -205,3 +205,43 @@ class TestBordersOnly:
         assert importer.is_border_relation({'boundary': 'administrative', 'admin_level': '6'})
         assert not importer.is_border_relation({'boundary': 'administrative', 'admin_level': '8'})
         assert get_importer('poland').borders_from is None
+
+
+class TestTheyKeepSayingTheyAreSorted:
+    """The importer reads addresses on multipolygons only from an extract that says it is sorted."""
+
+    @staticmethod
+    def sorted_extract(path, objects):
+        header = osmium.io.Header()
+        header.set('sorting', 'Type_then_ID')
+        writer = osmium.SimpleWriter(str(path), header=header)
+        for obj in objects:
+            writer.add(obj)
+        writer.close()
+        return str(path)
+
+    def test_a_merge_of_sorted_extracts_says_so(self, tmp_path):
+        from django_osm_locations.utils.extracts import is_sorted
+
+        one = self.sorted_extract(tmp_path / 'one.osm.pbf', [node(1), node(3)])
+        two = self.sorted_extract(tmp_path / 'two.osm.pbf', [node(2)])
+        out = str(tmp_path / 'merged.osm.pbf')
+        merge_extracts([one, two], out)
+        assert is_sorted(one) and is_sorted(out)
+
+    def test_not_where_one_of_them_does_not(self, tmp_path):
+        from django_osm_locations.utils.extracts import is_sorted
+
+        one = self.sorted_extract(tmp_path / 'one.osm.pbf', [node(1)])
+        two = extract(tmp_path / 'two.osm.pbf', [node(2)])
+        out = str(tmp_path / 'merged.osm.pbf')
+        merge_extracts([one, two], out)
+        assert not is_sorted(two) and not is_sorted(out)
+
+    def test_a_cut_says_so(self, tmp_path):
+        from django_osm_locations.utils.extracts import is_sorted
+
+        whole = self.sorted_extract(tmp_path / 'whole.osm.pbf', [node(1, x=0.5), node(2, x=5.0)])
+        out = str(tmp_path / 'corner.osm.pbf')
+        cut_extract(whole, (0.0, -1.0, 1.0, 1.0), out)
+        assert is_sorted(out)

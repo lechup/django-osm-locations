@@ -198,9 +198,13 @@ stands at. A multipolygon without `building` is grounds rather than a house
 -- a school's, an industrial estate -- and is not read, nor a `type=site`,
 `type=building` or `type=boundary` relation: a parish with its office's
 address would stand out in the fields. The area manager wants the extract
-sorted by type and id, as Geofabrik's are; one that is not is read again
-without them, with a warning (`osmium sort` makes it so). Packs built before
-0.4.28 have no addresses on relations.
+sorted by type and id, one version of each object, and stops halfway through
+one that is not, so they are read only from an extract whose header says it
+is: Geofabrik's do, and the merged and cut extracts written from them do from
+0.4.28 (delete one written before to have it written again). From any other,
+a file edited by hand or an Overpass export, they are left out with a warning;
+`osmium sort` makes it one. Packs built before 0.4.28 have no addresses on
+relations.
 
 How addresses are searched and ordered is in the [API](api.md#addresses).
 

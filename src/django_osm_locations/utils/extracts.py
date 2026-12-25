@@ -16,6 +16,38 @@ import os
 
 ORDER = {'n': 0, 'w': 1, 'r': 2}
 
+#: What an extract's header says when it is sorted -- nodes, ways,
+#: relations, each by id -- as libosmium writes it.
+SORTED = 'Type_then_ID'
+
+
+def is_sorted(path):
+    """
+    Whether an extract says it is sorted by type and id, one version of each
+    object: Geofabrik's do, and what is written here from them does.
+    """
+    import osmium
+
+    reader = osmium.io.Reader(path, osmium.osm.NOTHING)
+    try:
+        header = reader.header()
+        return header.get('sorting', '') == SORTED and not header.has_multiple_object_versions
+    finally:
+        reader.close()
+
+
+def _writer(out_path, sources):
+    """
+    A writer to ``out_path`` that says the extract is sorted where every one
+    it is written from says so: filtering and merging keep the order.
+    """
+    import osmium
+
+    header = osmium.io.Header()
+    if all(is_sorted(source) for source in sources):
+        header.set('sorting', SORTED)
+    return osmium.SimpleWriter(osmium.io.File(out_path, 'pbf'), header=header)
+
 
 def _key(obj):
     return ORDER[obj.type_str()], obj.id
@@ -31,7 +63,7 @@ def merge_extracts(paths, out_path):
     readers = [iter(osmium.FileProcessor(path)) for path in paths]
     heads = [next(reader, None) for reader in readers]
     # the format said outright: the .part suffix hides it
-    writer = osmium.SimpleWriter(osmium.io.File(partial, 'pbf'))
+    writer = _writer(partial, paths)
     written = 0
     try:
         while True:
@@ -94,7 +126,7 @@ def cut_extract(path, bbox, out_path):
     partial = out_path + '.part'
     if os.path.exists(partial):
         os.remove(partial)
-    writer = osmium.SimpleWriter(osmium.io.File(partial, 'pbf'))
+    writer = _writer(partial, [path])
     written = 0
     try:
         for kind, ids in ((osmium.osm.NODE, needed), (osmium.osm.WAY, ways),
@@ -155,7 +187,7 @@ def relations_extract(path, out_path, keep, fill_from=()):
     main = out_path + ('.main.osm.pbf' if fills else '.part')
     if os.path.exists(main):
         os.remove(main)
-    writer = osmium.SimpleWriter(osmium.io.File(main, 'pbf'))
+    writer = _writer(main, [path])
     written = 0
     try:
         for kind, ids in ((osmium.osm.NODE, nodes), (osmium.osm.WAY, found),
@@ -185,7 +217,7 @@ def _ways_extract(path, out_path, ids):
     for way in osmium.FileProcessor(path, osmium.osm.WAY).with_filter(osmium.filter.IdFilter(ids)):
         found.add(way.id)
         nodes.update(node.ref for node in way.nodes)
-    writer = osmium.SimpleWriter(osmium.io.File(out_path, 'pbf'))
+    writer = _writer(out_path, [path])
     try:
         for kind, wanted in ((osmium.osm.NODE, nodes), (osmium.osm.WAY, found)):
             if not wanted:

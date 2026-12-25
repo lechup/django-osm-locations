@@ -13,6 +13,13 @@ pytestmark = pytest.mark.django_db
 Node, Way, Relation = osmium.osm.mutable.Node, osmium.osm.mutable.Way, osmium.osm.mutable.Relation
 
 
+def sorted_writer(path):
+    """A writer whose extract says it is sorted, as Geofabrik's do."""
+    header = osmium.io.Header()
+    header.set('sorting', 'Type_then_ID')
+    return osmium.SimpleWriter(path, header=header)
+
+
 def square(first, lon, lat, size=0.001):
     corners = [(0, 0), (size, 0), (size, size), (0, size)]
     return [Node(id=first + i, location=(lon + dx, lat + dy)) for i, (dx, dy) in enumerate(corners)]
@@ -21,7 +28,7 @@ def square(first, lon, lat, size=0.001):
 @pytest.fixture
 def extract(tmp_path):
     path = str(tmp_path / 'landmarks.osm.pbf')
-    writer = osmium.SimpleWriter(path)
+    writer = sorted_writer(path)
     for node in (square(1, 19.0, 50.0) + square(11, 19.01, 50.0) + square(21, 19.02, 50.0)
                  + square(31, 19.03, 50.0, size=0.002)):
         writer.add(node)
@@ -91,10 +98,20 @@ def test_grounds_are_not_a_building(written):
     assert 9 not in [value for _, field, value, _ in written if field == 'relation_osm_id']
 
 
-def test_an_extract_not_sorted_by_id_is_read_without_them(tmp_path, monkeypatch, capsys):
-    """libosmium's area manager raises on ways out of order; the addresses still come."""
+def read(path, monkeypatch):
     from django_osm_locations.management.commands.importers.poland import PolandImporter
 
+    importer = PolandImporter('polska', path)
+    importer.country_boundary = None
+    rows = []
+    monkeypatch.setattr(importer, '_upsert', lambda model, field, value, defaults: rows.append((field, value)))
+    monkeypatch.setattr(importer, '_flush_writes', lambda: None)
+    importer.import_addresses()
+    return rows
+
+
+def test_an_extract_that_does_not_say_it_is_sorted_is_read_without_them(tmp_path, monkeypatch, capsys):
+    """libosmium's area manager raises halfway through ways out of order; the addresses still come."""
     path = str(tmp_path / 'unsorted.osm.pbf')
     writer = osmium.SimpleWriter(path)
     for node in square(1, 19.0, 50.0) + square(11, 19.01, 50.0):
@@ -104,11 +121,19 @@ def test_an_extract_not_sorted_by_id_is_read_without_them(tmp_path, monkeypatch,
     writer.add(Relation(id=5, members=[('w', 2, 'outer')], tags={
         'type': 'multipolygon', 'building': 'church', 'addr:housenumber': '2', 'addr:street': 'Lipowa'}))
     writer.close()
-    importer = PolandImporter('polska', path)
-    importer.country_boundary = None
-    rows = []
-    monkeypatch.setattr(importer, '_upsert', lambda model, field, value, defaults: rows.append((field, value)))
-    monkeypatch.setattr(importer, '_flush_writes', lambda: None)
-    importer.import_addresses()
+    rows = read(path, monkeypatch)
     assert ('way_osm_id', 7) in rows and ('relation_osm_id', 5) not in rows
-    assert 'not sorted by id' in capsys.readouterr().out
+    assert 'does not say it is sorted' in capsys.readouterr().out
+
+
+def test_a_new_objects_id_is_left_alone(tmp_path, monkeypatch):
+    # JOSM gives what it has not uploaded an id below 0
+    path = str(tmp_path / 'new.osm.pbf')
+    writer = sorted_writer(path)
+    for node in square(11, 19.01, 50.0):
+        writer.add(node)
+    writer.add(Way(id=2, nodes=[11, 12, 13, 14, 11]))
+    writer.add(Relation(id=-5, members=[('w', 2, 'outer')], tags={
+        'type': 'multipolygon', 'building': 'church', 'addr:housenumber': '2', 'addr:street': 'Lipowa'}))
+    writer.close()
+    assert read(path, monkeypatch) == []

@@ -17,6 +17,7 @@ from tqdm import tqdm
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street, \
     MergeMultiline, array_agg_ordered
 from ....conf import get_cache_dir
+from ....utils.extracts import is_sorted
 from ....utils.progress import progress, show_progress_default  # noqa: F401
 from ....utils.romanize import in_latin_letters
 from ....utils.same_place import differently_written, same_place
@@ -1819,22 +1820,21 @@ class BaseImporter(object):
         member ways in this pass, handing each on as its last way goes by.
         It builds an area of every closed way too, which is dropped at once
         by its id: nothing is queued, whatever the extract. The area manager
-        wants the extract sorted by type and id, as Geofabrik's are; one that
-        is not is read again without them.
+        wants the extract sorted by type and id, one version of each object,
+        and raises halfway through one that is not; so they are read from an
+        extract that says it is, as Geofabrik's do and what utils.extracts
+        writes from them, and not from another -- a file edited by hand, an
+        Overpass export.
         """
         start = datetime.now()
         print("Reading Addresses %s ..." % start)
         osmium = _load_osmium()
 
-        try:
-            kept = self._read_addresses(osmium, relations=True)
-        except RuntimeError as exc:
-            if 'out of order' not in str(exc):
-                raise
-            # what was read is written again: the writers keep the last of each id
-            print("The extract is not sorted by id (%s): read again without the addresses on "
-                  "buildings drawn as multipolygons; `osmium sort` it to have them." % exc)
-            kept = self._read_addresses(osmium, relations=False)
+        relations = is_sorted(self.file_path)
+        if not relations:
+            print("The extract does not say it is sorted by type and id: the addresses on "
+                  "buildings drawn as multipolygons are left out; `osmium sort` it to have them.")
+        kept = self._read_addresses(osmium, relations)
 
         self._flush_writes()
         end = datetime.now()
@@ -1872,7 +1872,8 @@ class BaseImporter(object):
                          osmium.filter.TagFilter(('type', 'multipolygon')),
                          osmium.filter.KeyFilter('building'),
                          manager.first_pass_handler(), _Ids(buildings))
-        return manager, buildings
+        # a new object's id is below 0, and its area's is not ours to work out
+        return manager, [relation for relation in buildings if relation > 0]
 
     def _keep_address(self, tags, point, field, osm_id):
         """Write one address where it is one, in the country: 1 when it is written."""
