@@ -72,6 +72,38 @@ class TestTheAPICheck:
         country = [r for r in found if (r['area'], r['check']) == ('country', 'detail')]
         assert country[0]['ok'] is True
 
+    def test_the_api_is_asked_with_the_checks_time_limit(self, tmp_path, monkeypatch, settings):
+        # de-2026-12-25: 20 million addresses counted to 16 in the API's 2 s
+        from django_osm_locations.api import queries
+
+        settings.LOCATIONS_SEARCH_TIMEOUT = '2s'
+        given = []
+        real = queries.search_timeout
+
+        def seen():
+            given.append(real())
+            return given[-1]
+
+        from django.conf import settings as live
+
+        from django_osm_locations.api import views
+
+        clients, real_client = [], views.get_client
+
+        def client(*args, **kwargs):
+            clients.append(dict(live.LOCATIONS_OPENSEARCH_CLIENT_KWARGS))
+            return real_client(*args, **kwargs)
+
+        monkeypatch.setattr(queries, 'search_timeout', seen)
+        monkeypatch.setattr(views, 'get_client', client)
+        api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
+        # the configured limit read once, to be raised; every search after with the raised one
+        assert given[0] == '2s'
+        assert given[1:] and set(given[1:]) == {api_check.CHECK_SEARCH_TIMEOUT}
+        assert queries.search_timeout() == '2s'
+        # a request of several 10 s searches is waited for, and not sent again
+        assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False for c in clients)
+
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')
         api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
