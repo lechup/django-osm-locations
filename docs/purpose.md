@@ -46,11 +46,19 @@ restriction:
 search is answered: prefixes, missing diacritics (`krakow` finds Kraków),
 typos (`Warszwa` finds Warszawa), and house numbers with postcodes.
 
-A place's id is its slug, such as `polska` or `dale`. Slugs are readable, but
-a namesake's slug can change from one pack to the next: between two builds of
-Poland in December 2026, 15,715 of its 105,194 places changed slug. Each
-document keeps the slugs that earlier packs gave it in `former_slugs`, and the
-optional old-slug middleware answers a link to one of them with a 301 (see
+Where Google gives a `place_id`, a location here is identified by its type,
+its country (or US state) and its slug, as in `/api/streets/dale/?within=polska`.
+A slug is unique within one country and type, not across countries. With
+several countries loaded, a slug that two of them share is answered with 409
+and its candidates, and `within` chooses between them (see
+[Slugs](api.md#slugs)), so a reference stored to come back to keeps the
+country too.
+
+Slugs are readable, but a namesake's slug can change from one pack to the
+next: between two builds of Poland in December 2026, 15,715 of its 105,194
+places changed slug. Each document keeps the slugs that earlier packs gave it
+in `former_slugs`, and the optional old-slug middleware answers a link to one
+of them with a 301 (see
 [Slugs that move between packs](data-model.md#slugs-that-move-between-packs)).
 
 ## Why run it yourself
@@ -64,10 +72,14 @@ optional old-slug middleware answers a link to one of them with a 301 (see
   "© OpenStreetMap contributors". A changed database that you make public
   carries the licence's share-alike terms (see the
   [README](../README.md#license)). Google's terms for the Places API, by
-  contrast, let latitude and longitude be cached for at most 30 days, and
-  forbid using its content with a non-Google map (the Places API section of
-  the [Service Specific Terms](https://cloud.google.com/maps-platform/terms/maps-service-terms),
-  as of December 2026).
+  contrast, let latitude and longitude be cached for at most 30 days.
+  Outside the European Economic Area they forbid using its content with a
+  non-Google map
+  ([Service Specific Terms](https://cloud.google.com/maps-platform/terms/maps-service-terms)).
+  For customers billed in the EEA, latitude, longitude and `place_id` may be
+  used with any map, and the rest of the content with none
+  ([EEA Service Specific Terms](https://cloud.google.com/terms/maps-platform/eea/maps-service-terms)).
+  Both are quoted as of December 2026.
 - **What users type stays on your servers.** A hosted API receives every
   query, and with search as you type that means every keystroke.
 - **Answer times are your network's.** On GitHub's runner, the
@@ -103,9 +115,10 @@ and publishes the index built from it, so a server only restores the index.
   their regions, places (cities, towns and villages), districts, streets and
   addresses.
 - **Maps, routes, directions, distances and time zones.**
-- **Today's edits.** A pack is as fresh as its data: the date in its name is
-  the date of its OpenStreetMap extract. A newer pack replaces it, and edits
-  made since then are not in it.
+- **Today's edits.** A pack is as fresh as the extracts it was built from.
+  The date in its name is the day it was built, and its data is no newer
+  than that. Edits made since the extracts were downloaded are not in it
+  until a newer pack replaces it.
 - **Every country.** Only the countries in the
   [pack index](https://github.com/lechup/django-osm-locations/releases/tag/packs)
   have packs. Another country can be built from its extract where an
