@@ -190,7 +190,8 @@ A building drawn as a multipolygon relation carries its address on the
 relation, and landmarks often are: a church, a bank, a museum. The pass reads
 those too, as areas (`osmium`'s `with_areas`), assembled from the member ways
 of only the relations that have a house number; such an address stands at
-the average of its outer rings and keeps the relation's id. A `type=site` or
+the average of its largest outer ring, not between buildings drawn as one,
+and keeps the relation's id. A `type=site` or
 `type=building` relation is not an outline, and a `type=boundary` one with an
 address, as a parish with its office's, is not the building: neither is read. Packs built
 before 0.4.28 have no addresses on relations.

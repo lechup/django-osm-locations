@@ -67,6 +67,11 @@ def _location_storage():
     return 'flex_mem'
 
 
+def _ring_area(points):
+    """A ring's area in square degrees, by the shoelace: enough to tell the largest."""
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1]))) / 2
+
+
 @contextmanager
 def _location_index():
     """
@@ -1824,12 +1829,15 @@ class BaseImporter(object):
 
         A node is its own position. A building is the average of its outline,
         which is all that is kept of it -- an address has no extent worth
-        storing; a multipolygon's, of its outer rings.
+        storing. A multipolygon's is the average of its largest outer ring:
+        a campus drawn as one, its buildings apart, would stand between them,
+        inside none.
         """
         if obj.is_node():
             return Point(obj.location.lon, obj.location.lat)
         if obj.is_area():
-            points = [(n.lon, n.lat) for ring in obj.outer_rings() for n in ring if n.location.valid()]
+            rings = [[(n.lon, n.lat) for n in ring if n.location.valid()] for ring in obj.outer_rings()]
+            points = max(rings, key=_ring_area, default=[])
         else:
             points = [(n.location.lon, n.location.lat) for n in obj.nodes if n.location.valid()]
         if not points:

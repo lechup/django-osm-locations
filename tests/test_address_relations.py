@@ -13,8 +13,8 @@ pytestmark = pytest.mark.django_db
 Node, Way, Relation = osmium.osm.mutable.Node, osmium.osm.mutable.Way, osmium.osm.mutable.Relation
 
 
-def square(first, lon, lat):
-    corners = [(0, 0), (0.001, 0), (0.001, 0.001), (0, 0.001)]
+def square(first, lon, lat, size=0.001):
+    corners = [(0, 0), (size, 0), (size, size), (0, size)]
     return [Node(id=first + i, location=(lon + dx, lat + dy)) for i, (dx, dy) in enumerate(corners)]
 
 
@@ -22,12 +22,13 @@ def square(first, lon, lat):
 def extract(tmp_path):
     path = str(tmp_path / 'landmarks.osm.pbf')
     writer = osmium.SimpleWriter(path)
-    for node in square(1, 19.0, 50.0) + square(11, 19.01, 50.0) + square(21, 19.02, 50.0) + square(31, 19.03, 50.0):
+    for node in (square(1, 19.0, 50.0) + square(11, 19.01, 50.0) + square(21, 19.02, 50.0)
+                 + square(31, 19.03, 50.0, size=0.002)):
         writer.add(node)
     writer.add(Node(id=100, location=(19.05, 50.0), tags={'addr:housenumber': '7', 'addr:street': 'Lipowa'}))
     # a building way with its address
     writer.add(Way(id=1, nodes=[1, 2, 3, 4, 1], tags={'building': 'yes', 'addr:housenumber': '1', 'addr:street': 'Lipowa'}))
-    # a church drawn as a multipolygon: an outer way, and a courtyard
+    # a school drawn as a multipolygon: two buildings 1.4 km apart
     writer.add(Way(id=2, nodes=[11, 12, 13, 14, 11]))
     writer.add(Way(id=3, nodes=[21, 22, 23, 24, 21], tags={'building': 'yes'}))
     writer.add(Way(id=4, nodes=[31, 32, 33, 34, 31]))
@@ -66,11 +67,11 @@ def test_a_multipolygons_address_is_read(written):
     assert [(value, defaults['house_number']) for _, _, value, defaults in relations] == [(5, '2')]
 
 
-def test_at_the_average_of_its_outer_rings(written):
+def test_at_its_largest_outer_ring_not_between_them(written):
     (_, _, _, defaults), = [row for row in written if row[1] == 'relation_osm_id']
-    # two squares of five points each (the first one closing it), 0.02 apart
-    assert defaults['center'].x == pytest.approx(19.02 + 0.001 * 2 / 5)
-    assert defaults['center'].y == pytest.approx(50.0 + 0.001 * 2 / 5)
+    # the larger square's five points (the first one closing it)
+    assert defaults['center'].x == pytest.approx(19.03 + 0.002 * 2 / 5)
+    assert defaults['center'].y == pytest.approx(50.0 + 0.002 * 2 / 5)
 
 
 def test_ways_and_nodes_as_before_and_a_way_only_once(written):
