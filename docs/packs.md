@@ -375,21 +375,26 @@ and writes their answer times side by side into its summary
 (`scripts/pack_latency.py`), the check's files as an artifact.
 
 It fails when the new pack's search p95 is more than 1.5 times the old one's
-(`SEARCH_P95_AT_MOST`), and when it cannot judge them: a check without search
-times, fewer than 20 search answers in either (the Vatican's check has 7),
-their numbers more than 10% apart, or a search answered with an error in
-either check (500 and up, or not answered whole by the cluster: cut at the
-time limit, some shards failed, a request that raised, which the check's
-client counts), as errors come back at other times than whole answers. It
-fails too where answers would not be
-whole: a restore not green in 30 minutes, or a search the cluster turned
-away or a circuit breaker tripped during a measured pass, as a search whose
-shards failed answers with what the others found. The two packs must be one
-country's, the old one not the newer. Only
-search is judged: it is asked hundreds of times a check, 686 in Germany's,
-and two runs of one pack gave it 1.00x. The other endpoints' few answers
-moved between 0.73x and 1.00x in the same two runs, so they are in the table
-only.
+(`SEARCH_P95_AT_MOST`). Only search is judged: it is asked hundreds of times
+a check, 686 in Germany's, and two runs of one pack gave it 1.00x and 0.90x.
+The other endpoints' few answers moved between 0.73x and 1.00x in the first
+of those runs, so they are in the table only.
+
+It fails too where it cannot judge the times:
+
+- a check without search times, or the two checks' numbers of search
+  answers more than 10% apart;
+- a search answered with an error in either check: 500 and up, or not
+  answered whole by the cluster (cut at the time limit, some shards failed,
+  a request that raised, which the check's client counts). Errors come back
+  at other times than whole answers.
+- a restore not green in 30 minutes, or, during a measured pass, a search
+  the cluster turned away or a circuit breaker tripped: a search whose
+  shards failed answers with what the others found.
+
+The two packs must be one country's, the old one not the newer. A pack with
+fewer than 20 search answers in either check passes without its times
+judged, and says so: the Vatican's 7 are answered in a few ms.
 
 It is run once the new pack is public, as a draft is not downloaded by its
 tag, and before the release it replaces is deleted: the old release goes only

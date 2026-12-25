@@ -69,7 +69,6 @@ def test_not_judged_unless_asked(pl, tmp_path, capsys):
 
 @pytest.mark.parametrize('old, new, why', [
     ({'n': 686, 'p95': 300.0}, {'n': 40, 'p95': 200.0}, '686 -> 40 answers, more than 10% apart'),
-    ({'n': 7, 'p95': 3.0}, {'n': 7, 'p95': 3.0}, '7 -> 7 answers, fewer than 20'),
     # a search the cluster fails is answered fast: 503s lower the p95
     ({'n': 686, 'p95': 300.0, 'errors': 0}, {'n': 686, 'p95': 200.0, 'errors': 230}, 'errors 0 -> 230'),
     # cut at the 10 s limit, the old pack's raise its p95: as unlike
@@ -85,3 +84,14 @@ def test_what_is_not_judged(pl, old, new, why):
 def test_a_few_answers_apart_are_judged(pl):
     assert pl.judge({'search': {'n': 686, 'p95': 100.0, 'errors': 0}},
                     {'search': {'n': 650, 'p95': 120.0}}, 1.5)[0] == pl.WITHIN
+
+
+def test_a_pack_too_small_to_judge_passes(pl):
+    # the Vatican: 7 search answers in a few ms (the user's rule, 2026-12-25)
+    status, line = pl.judge({'search': {'n': 7, 'p95': 3.0}}, {'search': {'n': 7, 'p95': 9.0}}, 1.5)
+    assert status == pl.WITHIN
+    assert line == 'Search p95 passed, not judged: 7 -> 7 answers, fewer than 20 (3.0 -> 9.0 ms)'
+    # but not with errors, nor with answers apart
+    assert pl.judge({'search': {'n': 7, 'p95': 3.0}}, {'search': {'n': 7, 'p95': 3.0, 'errors': 1}}, 1.5)[0] \
+        == pl.NOT_MEASURED
+    assert pl.judge({'search': {'n': 7, 'p95': 3.0}}, {'search': {'n': 3, 'p95': 3.0}}, 1.5)[0] == pl.NOT_MEASURED

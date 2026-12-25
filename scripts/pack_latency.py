@@ -10,9 +10,12 @@ What the pack-check workflow writes into its summary. Standard library only.
 
 With ``--search-p95-at-most``, the new pack's search p95 is judged against
 the old one's: exit 1 when it is more than that many times slower (as the
-table rounds it), 2 when it is not judged:
+table rounds it). Where either check has fewer than MIN_ANSWERS search
+answers, there is nothing to judge -- the Vatican's 7 are answered in a few
+ms -- and it passes, saying so (the user's rule, 2026-12-25). Exit 2 when
+it is not judged:
 
-- either check has no search time, or fewer than MIN_ANSWERS answers;
+- either check has no search time;
 - their numbers of answers differ by more than ANSWERS_APART of the old one's
   (both ask the old pack's samples: 686 and 686 in Germany's two runs);
 - a search answered with an error in either check (500 and up, or not
@@ -31,7 +34,7 @@ import sys
 #: Exit statuses of a judged comparison.
 WITHIN, SLOWER, NOT_MEASURED = 0, 1, 2
 
-#: Fewer search answers than this, and their p95 is their slowest few.
+#: Fewer search answers than this, and their p95 is their slowest few: passed, not judged.
 MIN_ANSWERS = 20
 
 #: The most the two checks' numbers of search answers may differ by, of the old one's.
@@ -84,12 +87,13 @@ def judge(old, new, at_most):
     if not a or b is None:
         return not_judged('not measured in both checks ({} -> {} ms)'.format(
             a if a is not None else '-', b if b is not None else '-'))
-    if min(na, nb) < MIN_ANSWERS:
-        return not_judged('{} -> {} answers, fewer than {}'.format(na, nb, MIN_ANSWERS))
-    if abs(nb - na) > ANSWERS_APART * na:
-        return not_judged('{} -> {} answers, more than {:.0%} apart'.format(na, nb, ANSWERS_APART))
     if ea or eb:
         return not_judged('errors {} -> {}'.format(ea, eb))
+    if abs(nb - na) > ANSWERS_APART * na:
+        return not_judged('{} -> {} answers, more than {:.0%} apart'.format(na, nb, ANSWERS_APART))
+    if min(na, nb) < MIN_ANSWERS:
+        return WITHIN, 'Search p95 passed, not judged: {} -> {} answers, fewer than {} ({} -> {} ms)'.format(
+            na, nb, MIN_ANSWERS, a, b)
     # as the table says it: 273.4 -> 410.1 ms is 1.50x, not 1.5000000000000002
     times = round(b / a, 2)
     status = WITHIN if times <= at_most else SLOWER
