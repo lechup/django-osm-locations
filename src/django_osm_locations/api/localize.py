@@ -19,12 +19,10 @@ An ancestor is looked up in its hit's own pack. A slug is unique per type
 within a pack, not across the packs loaded together: asked under the alias
 of every country, London, Ontario was named for London, England ("Londyn"
 with lang=pl), and Moscow, Pennsylvania for Moscow, Idaho -- each state of
-the US is a pack of its own. Where the hit's pack has no index of that
-type (the country of a US state is the ``us`` pack's), it is asked of all,
-and named only where one has the slug.
+the US is a pack of its own. Where the hit's pack does not have it (the
+country of a US state is the ``us`` pack's), it is asked of all, and named
+only where one has the slug.
 """
-import time
-
 from django.core.cache import cache
 
 from ..conf import ancestor_names_cache_timeout
@@ -77,59 +75,34 @@ def localized_name(source, language):
     return translated_name(source.get('names'), language, source.get('name')) or source.get('name')
 
 
-#: How long the indexes behind the aliases are known for before they are
-#: asked again: a pack is replaced by moving the aliases to its new indexes.
-PACKS_SECONDS = 60
-
-#: prefix -> (when asked, {concrete index: (index, pack)}).
-_packs = {}
-
-
-def pack_of(concrete, prefix, index):
+def pack_of(concrete, prefix):
     """
-    The pack token of a concrete index: ``gb`` of locations-places-gb-
-    20261219192808, ``us-pa`` of one of Pennsylvania's; '' where it has none.
+    The pack of a concrete index, from its name: ``us-pa`` of
+    p-places-us-pa-20261219192808, '' of one with no country token, None of
+    an index not of this prefix's types. Read from the name alone, so the
+    API asks nothing of the cluster but searches.
     """
-    head = '{}-{}-'.format(prefix, INDEXES[index].name)
-    if not concrete.startswith(head):
-        return None
-    token, _, _ = concrete[len(head):].rpartition('-')
-    return token
+    for index in INDEXES.values():
+        head = '{}-{}-'.format(prefix, index.name)
+        if concrete and concrete.startswith(head):
+            token, _, _ = concrete[len(head):].rpartition('-')
+            return token
+    return None
 
 
-def pack_indexes(client, prefix):
-    """
-    ``{concrete index: (index, pack)}`` of every index behind this prefix's
-    aliases, remembered PACKS_SECONDS. Empty where they cannot be asked: the
-    ancestors are then asked of all packs, as unique slugs.
-    """
-    now = time.monotonic()
-    known = _packs.get(prefix)
-    if known and now - known[0] < PACKS_SECONDS:
-        return known[1]
-    aliases = {INDEXES[name].alias(prefix): name for name in INDEXES}
-    try:
-        found = client.indices.get_alias(index='{}-*'.format(prefix)) or {}
-    except Exception:
-        return {}  # not remembered: asked again next time
-    concrete = {}
-    for name, info in found.items():
-        for alias in (info or {}).get('aliases') or {}:
-            if alias in aliases:
-                concrete[name] = (aliases[alias], pack_of(name, prefix, aliases[alias]))
-    _packs[prefix] = (now, concrete)
-    return concrete
-
-
-def forget_packs(prefix):
-    """The indexes behind the aliases asked again next time: one known was not there."""
-    _packs.pop(prefix, None)
-
-
-def packs_of(client, prefix, indexes):
+def packs_of(prefix, indexes):
     """The pack of each hit, from its concrete index (``_index``); None where not known."""
-    known = pack_indexes(client, prefix)
-    return [(known.get(index) or (None, None))[1] for index in indexes]
+    return [pack_of(index, prefix) for index in indexes]
+
+
+def in_pack(prefix, index, pack):
+    """
+    The filters keeping a search under ``index``'s alias to one pack: its
+    concrete index is ``<prefix>-<index>-<pack>-<suffix>``, and not one
+    whose pack only starts so -- ``us`` is not ``us-pa``.
+    """
+    head = '{}-{}-{}'.format(prefix, INDEXES[index].name, pack + '-' if pack else '')
+    return ([{'wildcard': {'_index': head + '*'}}], [{'wildcard': {'_index': head + '*-*'}}])
 
 
 def ancestor_keys(hits, packs=None):
@@ -163,12 +136,14 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
     """
     ``{(index, pack, slug): translated name}`` for the ancestors on one page.
 
-    One request: an msearch of one terms query per index of each pack, as a
-    page of twenty street hits usually touches three or four indexes and a
-    couple of dozen slugs. An ancestor whose pack is not known, or has no
-    index of its type, is asked of every pack, with the number that have its
-    slug (a terms aggregation, so that namesakes crowd nothing out), and
-    named only where that is one: a namesake's name is not lent.
+    One request: an msearch of one terms query per index of each pack, kept
+    to the pack by its indexes' names (in_pack), as a page of twenty street
+    hits usually touches three or four indexes and a couple of dozen slugs.
+    An ancestor its hit's pack does not have, or whose pack is not known, is
+    asked in a second of every pack, with the number that have its slug (a
+    terms aggregation, so that namesakes crowd nothing out), and named only
+    where that is one: a namesake's name is not lent. The country of a US
+    state is the ``us`` pack's.
 
     And remembered, found or not. Only the names are asked for, but a
     document is read whole to give them, and an ancestor's holds its border:
@@ -194,55 +169,93 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
     if not groups:
         return found
 
-    own = {pair: name for name, pair in pack_indexes(client, prefix).items()}
+    fresh = {}
+    # each pack's own first; what it does not have, asked of every pack
+    missing = {}
+    own = {group: slugs for group, slugs in groups.items() if group[1] is not None}
+    for (index, pack, slugs), answer in _ask(client, prefix, own, of_all=False):
+        if answer is None:
+            continue
+        sources = {source.get('slug'): source for source in _sources(answer)}
+        for slug in slugs:
+            if slug in sources:
+                fresh[(index, pack, slug)] = _name(sources[slug], language)
+            else:
+                missing.setdefault((index, pack), []).append(slug)
+    for (index, pack), slugs in groups.items():
+        if pack is None:
+            missing[(index, pack)] = slugs
+    for (index, pack, slugs), answer in _ask(client, prefix, missing, of_all=True):
+        if answer is None:
+            continue
+        # named only where one pack has the slug: a namesake's name is not lent
+        alone = {}
+        for bucket in ((answer.get('aggregations') or {}).get('slugs') or {}).get('buckets') or []:
+            if bucket.get('doc_count') == 1:
+                source = _sources((bucket.get('one') or {}))
+                if source:
+                    alone[bucket.get('key')] = source[0]
+        for slug in slugs:
+            fresh[(index, pack, slug)] = _name(alone[slug], language) if slug in alone else ''
+    if timeout and fresh:
+        cache.set_many({cache_keys[key]: name for key, name in fresh.items() if key in cache_keys},
+                       timeout)
+    found.update({key: name for key, name in fresh.items() if name})
+    return found
+
+
+def _ask(client, prefix, groups, of_all):
+    """
+    ``[((index, pack, slugs), answer)]`` of one msearch, a search for each
+    group: in its own pack, or (``of_all``) in every pack, counting the packs
+    that have each slug. An answer is None where it is not whole -- failed,
+    cut short, some shards failed, no index there -- and is not remembered.
+    """
+    if not groups:
+        return []
     asked, lines = [], []
     for (index, pack), slugs in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1] or '')):
-        slugs = sorted(slugs)
-        concrete = own.get((index, pack)) if pack is not None else None
-        if concrete:
-            body = {'size': len(slugs), 'query': {'terms': {'slug': slugs}},
-                    '_source': ['slug', 'name', 'names']}
-        else:
-            body = {'size': 0, 'query': {'terms': {'slug': slugs}},
+        slugs = sorted(set(slugs))
+        query = {'terms': {'slug': slugs}}
+        if of_all:
+            body = {'size': 0, 'query': query,
                     'aggs': {'slugs': {'terms': {'field': 'slug', 'size': len(slugs)},
-                                       'aggs': {'one': {'top_hits': {
-                                           'size': 1, '_source': ['slug', 'name', 'names']}}}}}}
-        asked.append((index, pack, slugs, concrete))
-        lines.extend([{'index': concrete or INDEXES[index].alias(prefix), 'ignore_unavailable': True}, body])
+                                       'aggs': {'one': {'top_hits': {'size': 1, '_source': SOURCE}}}}}}
+        else:
+            within, without = in_pack(prefix, index, pack)
+            body = {'size': len(slugs), '_source': SOURCE,
+                    'query': {'bool': {'filter': [query] + within, 'must_not': without}}}
+        asked.append((index, pack, slugs))
+        lines.extend([{'index': INDEXES[index].alias(prefix), 'ignore_unavailable': True}, body])
     try:
         answers = client.msearch(body=lines).get('responses') or []
     except Exception:
         # a missing index must not take the whole response down; the
         # caller falls back to the untranslated names -- and asks again
         # next time, so nothing is remembered
-        return found
+        return []
+    return [(group, answer if _whole(answer) else None) for group, answer in zip(asked, answers)]
 
-    fresh = {}
-    for (index, pack, slugs, concrete), answer in zip(asked, answers):
-        if not isinstance(answer, dict) or 'error' in answer or not (answer.get('_shards') or {}).get('total'):
-            # failed, or no index there: not remembered -- and where it was
-            # the pack's own index, the indexes behind the aliases moved
-            if concrete:
-                forget_packs(prefix)
-            continue
-        # an ancestor with no translation, or not one alone, is remembered as that
-        fresh.update({(index, pack, slug): '' for slug in slugs})
-        if concrete:
-            sources = [hit.get('_source', {}) for hit in (answer.get('hits') or {}).get('hits') or []]
-        else:
-            sources = [
-                ((bucket.get('one') or {}).get('hits') or {}).get('hits', [{}])[0].get('_source', {})
-                for bucket in ((answer.get('aggregations') or {}).get('slugs') or {}).get('buckets') or []
-                if bucket.get('doc_count') == 1]
-        for source in sources:
-            translated = translated_name(source.get('names'), language, source.get('name'))
-            if translated and source.get('slug') in slugs:
-                fresh[(index, pack, source['slug'])] = translated
-    if timeout and fresh:
-        cache.set_many({cache_keys[key]: name for key, name in fresh.items() if key in cache_keys},
-                       timeout)
-    found.update({key: name for key, name in fresh.items() if name})
-    return found
+
+#: What an ancestor's document is read for.
+SOURCE = ['slug', 'name', 'names']
+
+
+def _whole(answer):
+    """Whether an answer is all there is: not failed, not cut short, every shard answering."""
+    if not isinstance(answer, dict) or 'error' in answer or answer.get('timed_out'):
+        return False
+    shards = answer.get('_shards') or {}
+    return bool(shards.get('total')) and not shards.get('failed')
+
+
+def _sources(answer):
+    return [hit.get('_source') or {} for hit in (answer.get('hits') or {}).get('hits') or []]
+
+
+def _name(source, language):
+    """An ancestor's name in ``language``, or '' where it has none."""
+    return translated_name(source.get('names'), language, source.get('name')) or ''
 
 
 def _cache_key(prefix, language, index, pack, slug):
@@ -290,6 +303,6 @@ def translate(client, hits, indexes, language, prefix):
     """
     if not language:
         return hits
-    packs = packs_of(client, prefix, indexes)
+    packs = packs_of(prefix, indexes)
     names = fetch_ancestor_names(client, ancestor_keys(hits, packs), language, prefix)
     return apply_language(hits, language, names, packs)

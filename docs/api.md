@@ -473,9 +473,13 @@ Each ancestor is looked up in its hit's own pack. A slug is unique per type
 within a pack, not across the packs loaded together, and asked of all of
 them London, Ontario was named "Londyn" with `lang=pl`, for London, England.
 Each state of the US is a pack of its own, so Moscow, Pennsylvania was named
-for Moscow, Idaho. Where the hit's pack has no index for an ancestor's type,
-as the country of a US state is in the `us` pack, the ancestor is looked up
-in every pack and translated only where a single pack has its slug.
+for Moscow, Idaho. The pack is read from the name of the hit's index, and
+the search is kept to that pack's indexes by their names, so the API needs
+no more of the cluster than searching. Where the hit's pack does not have
+the ancestor, as the country of a US state is in the `us` pack, the ancestor
+is looked up in every pack and translated only where a single pack has its
+slug. An answer some shards failed to give, or one cut short, is not used
+and not remembered.
 
 Names are read the way they are written. A dot between two letters ends a
 word, so "a.d.Saale" is found by "Saale" and by "a.d. Saale"; and a saint is

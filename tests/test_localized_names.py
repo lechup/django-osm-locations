@@ -8,7 +8,6 @@ translated are the ones that carry translations.
 """
 import pytest
 
-from django_osm_locations.api import localize
 from django_osm_locations.api.localize import (
     LEVEL_TO_INDEX,
     ancestor_keys,
@@ -256,10 +255,8 @@ def empty_cache():
     from django.core.cache import cache
 
     cache.clear()
-    localize._packs.clear()
     yield
     cache.clear()
-    localize._packs.clear()
 
 
 @pytest.mark.usefixtures('empty_cache')
@@ -293,8 +290,7 @@ class TestAncestorNamesAreRemembered:
         fetch_ancestor_names(client, {('countries', 'pl', 'polska')}, 'de', 'p')
         found = fetch_ancestor_names(client, self.KEYS, 'de', 'p')
         assert found == {('countries', 'pl', 'polska'): 'Polen', ('places', 'pl', 'krakow'): 'Krakau'}
-        assert client.asked == [(client.concrete('countries', 'pl'), ['polska']),
-                                (client.concrete('places', 'pl'), ['krakow'])]
+        assert client.asked == [('p-countries', ['polska']), ('p-places', ['krakow'])]
 
     def test_each_language_and_each_prefix_on_its_own(self):
         client = FakeCluster(self.DOCS)
@@ -345,15 +341,19 @@ class TestAnAncestorIsAskedOfItsOwnPack:
     }
 
     def test_the_pack_of_a_concrete_index(self):
-        assert pack_of('p-places-us-pa-20261219192808', 'p', 'places') == 'us-pa'
-        assert pack_of('p-place-subareas-gb-20261219192808', 'p', 'place-subareas') == 'gb'
-        assert pack_of('p-places-20261219192808', 'p', 'places') == ''
-        assert pack_of('q-places-gb-20261219192808', 'p', 'places') is None
+        # from its name alone: the API asks nothing of the cluster but searches
+        assert pack_of('p-places-us-pa-20261219192808', 'p') == 'us-pa'
+        assert pack_of('p-place-subareas-gb-20261219192808', 'p') == 'gb'
+        assert pack_of('p-places-20261219192808', 'p') == ''
+        assert pack_of('q-places-gb-20261219192808', 'p') is None
+        assert packs_of('p', ['p-streets-ca-1', None, 'other']) == ['ca', None, None]
 
-    def test_each_hit_in_its_pack(self):
-        client = FakeCluster(self.DOCS)
-        assert packs_of(client, 'p', [client.concrete('streets', 'ca'), client.concrete('places', 'gb'),
-                                      'p-streets-xx-1', None]) == [None, 'gb', None, None]
+    def test_us_is_not_us_pa(self):
+        # the us pack's countries, and not a state's whose token starts so
+        client = FakeCluster({('places', 'us'): {'x': {'names': {'pl': 'US'}}},
+                              ('places', 'us-pa'): {'x': {'names': {'pl': 'PA'}}}})
+        assert fetch_ancestor_names(client, {('places', 'us', 'x'), ('places', 'us-pa', 'x')}, 'pl', 'p') == {
+            ('places', 'us', 'x'): 'US', ('places', 'us-pa', 'x'): 'PA'}
 
     def test_london_ontario_is_not_londyn(self):
         client = FakeCluster({**self.DOCS, ('streets', 'ca'): {}, ('streets', 'gb'): {}})
@@ -385,12 +385,16 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         found = fetch_ancestor_names(client, {('places', None, 'springfield'), ('places', None, 'quahog')}, 'pl', 'p')
         assert found == {('places', None, 'quahog'): 'Quahog po polsku'}
 
-    def test_a_pack_replaced_meanwhile_is_not_remembered(self):
+    def test_one_its_pack_lacks_is_asked_of_all(self):
         client = FakeCluster(self.DOCS)
-        packs = packs_of(client, 'p', [client.concrete('places', 'gb')])
-        del client.docs[('places', 'gb')]
-        client.docs[('places', 'gb2')] = {'london': {'names': {'pl': 'Londyn'}}}
-        assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {}
-        # nothing remembered, and the indexes behind the aliases asked again
-        assert 'p' not in localize._packs
-        assert packs == ['gb']
+        found = fetch_ancestor_names(client, {('countries', 'us-pa', 'united-states')}, 'pl', 'p')
+        assert found == {('countries', 'us-pa', 'united-states'): 'Stany Zjednoczone'}
+        assert client.requests == 2
+
+    def test_an_answer_not_whole_is_not_used_nor_remembered(self):
+        # a shard of gb's failing: ca's London alone would have the slug
+        client = FakeCluster(self.DOCS, broken={'gb'})
+        assert fetch_ancestor_names(client, {('places', None, 'london')}, 'pl', 'p') == {}
+        client.broken.clear()
+        assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {
+            ('places', 'gb', 'london'): 'Londyn'}
