@@ -14,7 +14,7 @@ this page is the long way, and the way a pack is made, checked and published.
 ## The pack index
 
 The [pack index](https://github.com/lechup/django-osm-locations/releases/tag/packs)
-lists every published pack: how old its data is, the version of this package
+lists every published pack: the day it was built, the version of this package
 that built it, the oldest version that can load it, and its size. A pack is
 deleted, release and tag, once a newer one of its country is published, so
 the index is the current pack of each country; one still up beside its
@@ -25,7 +25,9 @@ is deleted when it is replaced; its line stays, so what every published pack
 measured can be compared with any other, across versions of this package.
 
 Every pack is a release of its own, tagged `<iso>-<date>`: `pl-2026-12-22` is
-Poland with OpenStreetMap data as of that day. `<iso>` is the country's ISO
+Poland's pack built that day, from OpenStreetMap extracts no newer: the
+build uses whatever extracts are already downloaded (see
+[Updating to newer OSM data](building.md#updating-to-newer-osm-data)). `<iso>` is the country's ISO
 3166-1 alpha-2 code in lower case, or `us-<state>` for a state of the United
 States (see [Countries packed in parts](#countries-packed-in-parts)).
 

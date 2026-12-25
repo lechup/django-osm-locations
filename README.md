@@ -5,6 +5,15 @@ regions, cities, towns and villages, districts, streets and addresses. It
 serves a REST API for search as you type, detail by slug and reverse
 geocoding, over an OpenSearch index.
 
+It is meant to replace hosted place search for addresses and places: Google's
+Places Autocomplete, Place Details and Geocoding APIs, Bing Maps (which
+Microsoft ends for its last customers in June 2028), Azure Maps, Mapbox,
+HERE, and Nominatim's public server, whose usage policy forbids search as you
+type. It runs on your own cluster, with no price per request, and its answers
+may be kept and shown on any map, under OpenStreetMap's licence and with its
+attribution. It has no businesses or points of interest. [What it is for](https://github.com/lechup/django-osm-locations/blob/master/docs/purpose.md)
+compares it endpoint by endpoint and says what it does not do.
+
 The index comes from one of two places. A **published pack** is a country's
 index, built and checked here and released on GitHub; restored into your
 OpenSearch cluster it serves the API with no OSM extract, no import and no
@@ -132,6 +141,8 @@ own local stack ([Development](https://github.com/lechup/django-osm-locations/bl
 
 ## Documentation
 
+- [What it is for](https://github.com/lechup/django-osm-locations/blob/master/docs/purpose.md): the hosted APIs it replaces, endpoint by
+  endpoint; why run it yourself; what it does not do.
 - [The REST API](https://github.com/lechup/django-osm-locations/blob/master/docs/api.md): endpoints, parameters, responses and errors;
   how a search is answered and ranked; addresses, reverse geocoding,
   languages.
