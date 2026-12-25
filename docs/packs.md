@@ -372,26 +372,30 @@ listing of Germany's 20 million addresses took 2022 ms during the build and
 1275 ms the next morning. The `pack-check` workflow asks a pack's API on
 GitHub's runner instead, the old pack and the new one in turn on one machine,
 and writes their answer times side by side into its summary
-(`scripts/pack_latency.py`), the check's files as an artifact. It is a trial,
-run by hand, and nothing waits on it. For now it measures one pack against
-itself, the spread between two runs of it:
+(`scripts/pack_latency.py`), the check's files as an artifact.
+
+It fails when the new pack's search p95 is more than 1.5 times the old one's
+(`SEARCH_P95_AT_MOST`), or when the two checks do not both measure it. Only
+search is judged: it is asked hundreds of times a check, 686 in Germany's,
+and two runs of one pack gave it 1.00x. The other endpoints' few answers
+moved between 0.73x and 1.00x in the same two runs, so they are in the table
+only.
+
+It is run once the new pack is public, as a draft is not downloaded by its
+tag, and before the release it replaces is deleted: the old release goes only
+when the run passes (see Publishing a pack).
 
 ```sh
-gh workflow run pack-check.yml -f old=de-2026-12-25 -f new=de-2026-12-25
+gh workflow run pack-check.yml -f old=de-2026-12-14 -f new=de-2026-12-25
+gh workflow run pack-check.yml -f old=de-2026-12-25 -f new=de-2026-12-25   # the spread
 ```
-
-An old pack against its successor needs both published at once, and they are
-not: a new pack is a draft until it is published, which its download by tag
-does not see, and publishing it deletes the release it replaces. That waits
-on whether publishing is to keep the old release until this check has run.
 
 Each pack is downloaded from its release a part at a time into `tar`, checked
 against its `SHA256SUMS`, restored and deleted (`scripts/pack_check_ci.sh`).
 Each is asked twice: the first pass warms the cluster and is not kept, as a
 fresh cluster's first answers are its slowest, and the second asks only the
 samples the old pack drew, so both packs are measured warm and asked the
-same. Giving the new pack as the old one too measures the spread between two
-runs of one pack.
+same. Germany's two packs took 37 minutes and 23 GB of the runner's disk.
 
 ## Publishing a pack
 
@@ -407,6 +411,7 @@ gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* --latest=false \
 python3 scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
 gh release download pl-2026-12-22 -D verify/pl-2026-12-22          # what was uploaded ...
 (cd verify/pl-2026-12-22 && sha256sum -c SHA256SUMS)               # ... checks: only then
+gh workflow run pack-check.yml -f old=pl-2026-12-17 -f new=pl-2026-12-22   # and once it passes
 gh release delete pl-2026-12-17 --cleanup-tag                      # the pack it replaces
 scripts/pack_index.py --publish                                    # last: the index of what is there
 ```
@@ -438,8 +443,10 @@ standard library, and take `--repo` for a repository other than this one.
 `scripts/pack_index.py --backfill` writes history lines from the verdicts of
 the runs before `quality.json` existed.
 
-Delete the replaced pack, release and tag, only once the new one is up and
-its checksums verify.
+Delete the replaced pack, release and tag, only once the new one is up, its
+checksums verify and `pack-check` passed on the two. When it fails, the old
+release stays beside the new one, which `scripts/pack_index.py` lists as
+replaced, until a person decides.
 
 ## The data's licence
 

@@ -40,3 +40,25 @@ def test_an_endpoint_one_check_lacks(pl):
     found = pl.table({'search': {'n': 1, 'p50': 1, 'p95': 2, 'max': 3}}, {})
     assert '| search | 1 -> - | 1 -> - | 2 -> - | - | 3 -> - |' in found
     assert pl.ratio(0, 5) == '-'
+
+
+@pytest.mark.parametrize('old, new, status, said', [
+    (100.0, 150.0, 0, '1.50x (100.0 -> 150.0 ms), at most 1.5x: within'),
+    (108.4, 108.2, 0, '1.00x'),
+    (100.0, 151.0, 1, '1.51x (100.0 -> 151.0 ms), at most 1.5x: SLOWER'),
+])
+def test_the_new_search_is_judged_against_the_old(pl, tmp_path, capsys, old, new, status, said):
+    paths = [check(tmp_path / 'api-old.jsonl', old), check(tmp_path / 'api-new.jsonl', new)]
+    assert pl.main(['--search-p95-at-most', '1.5'] + paths) == status
+    assert said in capsys.readouterr().out
+
+
+def test_a_check_without_search_is_not_judged(pl):
+    status, line = pl.judge({'search': {'p95': 100.0}}, {'places': {'p95': 3.0}}, 1.5)
+    assert status == pl.NOT_MEASURED and 'not judged' in line
+    assert pl.judge({}, {'search': {'p95': 1.0}}, 1.5)[0] == pl.NOT_MEASURED
+
+
+def test_not_judged_unless_asked(pl, tmp_path, capsys):
+    assert pl.main([check(tmp_path / 'a.jsonl', 100.0), check(tmp_path / 'b.jsonl', 900.0)]) == 0
+    assert 'Search p95' not in capsys.readouterr().out

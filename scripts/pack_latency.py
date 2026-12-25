@@ -2,13 +2,24 @@
 The API's answer times of two checks of a pack side by side, as Markdown:
 
     python3 scripts/pack_latency.py check/api-old.jsonl check/api-new.jsonl
+    python3 scripts/pack_latency.py --search-p95-at-most 1.5 check/api-old.jsonl check/api-new.jsonl
 
 Each check ends with a latency row per endpoint (quality.api_check): how many
 answers, and the median, the 95th percentile and the slowest of them, in ms.
 What the pack-check workflow writes into its summary. Standard library only.
+
+With ``--search-p95-at-most``, the new pack's search p95 is judged against
+the old one's: exit 1 when it is more than that many times slower, 2 when the
+two checks do not both measure it. Only search: it is asked hundreds of times
+a check (686 in Germany's), where the other endpoints' few answers moved by a
+quarter between two runs of one pack. The rest is in the table.
 """
+import argparse
 import json
 import sys
+
+#: Exit statuses of a judged comparison.
+WITHIN, SLOWER, NOT_MEASURED = 0, 1, 2
 
 KEYS = ('n', 'p50', 'p95', 'max')
 
@@ -44,13 +55,34 @@ def table(old, new):
     return '\n'.join(lines) + '\n'
 
 
+def judge(old, new, at_most):
+    """``(status, line)``: the new search p95 against ``at_most`` times the old one's."""
+    a, b = (old.get('search') or {}).get('p95'), (new.get('search') or {}).get('p95')
+    if not a or b is None:
+        return NOT_MEASURED, 'Search p95 not measured in both checks ({} -> {} ms): not judged'.format(
+            a if a is not None else '-', b if b is not None else '-')
+    times = b / a
+    status = WITHIN if times <= at_most else SLOWER
+    return status, 'Search p95 new/old: {:.2f}x ({} -> {} ms), at most {}x: {}'.format(
+        times, a, b, at_most, 'within' if status == WITHIN else 'SLOWER')
+
+
 def main(argv=None):
-    old_path, new_path = (sys.argv[1:] if argv is None else argv)[:2]
-    (old, old_failed), (new, new_failed) = read(old_path), read(new_path)
+    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser.add_argument('old')
+    parser.add_argument('new')
+    parser.add_argument('--search-p95-at-most', type=float, metavar='TIMES',
+                        help="judge the new pack's search p95 against this many times the old one's")
+    args = parser.parse_args(argv)
+    (old, old_failed), (new, new_failed) = read(args.old), read(args.new)
     sys.stdout.write('### Answer times, old -> new\n\n')
     sys.stdout.write('API failures: {} -> {}\n\n'.format(old_failed, new_failed))
     sys.stdout.write(table(old, new))
-    return 0
+    if args.search_p95_at_most is None:
+        return 0
+    status, line = judge(old, new, args.search_p95_at_most)
+    sys.stdout.write('\n**{}**\n'.format(line))
+    return status
 
 
 if __name__ == '__main__':
