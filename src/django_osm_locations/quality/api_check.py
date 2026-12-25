@@ -121,7 +121,8 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     de-2026-12-25 was held on 20 million addresses counted to 16 in 2022 ms of
     the 2 s allowed. How long the answers took is the latency rows' to say.
     The client the views build waits as long (CHECK_CLIENT), and asks again
-    of nothing: a question it gives up on is a failed row, not the end.
+    of nothing: a question it gives up on is a failed row, not the end. Any
+    other error of the cluster ends the check, as it always did.
     """
     client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}, **CHECK_CLIENT)
     with override_settings(LOCATIONS_SEARCH_TIMEOUT=None, LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
@@ -138,27 +139,35 @@ def _run(iso, out_path, samples_path, strict_city):
     #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
     STRICT_CITY = strict_city
     prefix = get_index_prefix()
-    client = get_client(timeout=120)
+    # the check's own queries ask again on a timeout, as they always did:
+    # CHECK_CLIENT is for the views' client
+    client = get_client(timeout=120, retry_on_timeout=True)
     factory = RequestFactory()
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
 
-    from opensearchpy.exceptions import TransportError
+    from opensearchpy.exceptions import ConnectionTimeout
+
+    # the calls since the last record that the client gave up on: each record
+    # follows the calls it judges, and one of them unanswered fails it -- an
+    # empty answer would pass "centres inside" or "in order" for nothing
+    gave_up = []
 
     def call(path, **params):
         """
         (status, payload, ms) for a GET through the real URLconf; status None
-        where the cluster failed it (a timeout of the client), which every
-        check that asks for 200 counts a failure.
+        where the client gave up on it (CHECK_CLIENT's timeout), which fails
+        the record that follows.
         """
         match = resolve(path)
         request = factory.get(path, {k: v for k, v in params.items() if v is not None})
         started = time.perf_counter()
         try:
             response = match.func(request, *match.args, **match.kwargs)
-        except TransportError as error:
+        except ConnectionTimeout as error:
             ms = (time.perf_counter() - started) * 1000
             latencies.append((path.split('/')[2], ms))
+            gave_up.append('{} {:.0f} ms'.format(path, ms))
             # said where the check's errors are kept (api-<pack>.err)
             sys.stderr.write('{} {}: {} after {:.0f} ms\n'.format(path, params, error, ms))
             return None, {'error': '{}: {}'.format(type(error).__name__, error)}, ms
@@ -184,6 +193,9 @@ def _run(iso, out_path, samples_path, strict_city):
         return int(client.count(index=prefix + '-' + index, body={'query': query})['count'])
 
     def record(area, check, q, ok, rank=None, detail=None, ms=None):
+        if gave_up:
+            ok, detail = False, 'no answer: {}; {}'.format(', '.join(gave_up), detail)
+            del gave_up[:]
         out.write(json.dumps({'iso': ISO, 'area': area, 'check': check, 'q': q, 'ok': ok,
                               'rank': rank, 'detail': detail, 'ms': ms and round(ms, 1)},
                              ensure_ascii=False) + '\n')

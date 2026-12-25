@@ -116,9 +116,34 @@ class TestTheAPICheck:
         api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
         found = {(r['area'], r['check'], r['q']): r for r in rows(out)}
         assert found['listing', 'total', 'addresses']['ok'] is False
+        assert found['listing', 'total', 'addresses']['detail'].startswith('no answer: /api/addresses/ ')
         assert found['listing', 'total', 'places']['ok'] is True
+        # an empty answer passes no check: the houses of a street were not in order for nothing
+        walking = [r for r in rows(out) if (r['area'], r['check']) == ('streets', 'houses in walking order')]
+        assert walking and all(r['ok'] is False for r in walking)
         assert ('latency', 'addresses', None) in found
         assert given and all(kw['timeout'] == 300 and kw['retry_on_timeout'] is False for kw in given)
+
+    def test_another_error_of_the_cluster_ends_the_check(self, tmp_path, monkeypatch):
+        # a body the cluster refuses is a bug of the API, not one row of a pack
+        from opensearchpy.exceptions import RequestError
+
+        from django_osm_locations.api import views
+
+        real = views.get_client
+
+        def refusing(*args, **kwargs):
+            client = real(*args, **kwargs)
+
+            def refused(**params):
+                raise RequestError(400, 'parsing_exception', None)
+
+            client.search = refused
+            return client
+
+        monkeypatch.setattr(views, 'get_client', refusing)
+        with pytest.raises(RequestError):
+            api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
 
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')
