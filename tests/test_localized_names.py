@@ -404,6 +404,33 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         assert fetch_ancestor_names(client, keys, 'pl', 'p') == {('places', 'gb', 'london'): 'Londyn'}
         assert client.requests == 2
 
+    def test_its_own_document_whatever_else_did_not_answer(self):
+        # a red index elsewhere, counted and not named: London is England's own all the same
+        client = FakeCluster({**self.DOCS, ('places', 'de'): {'berlin': {'names': {}}},
+                              ('countries', 'de'): {'germany': {'names': {}}}}, silent={'de'})
+        keys = {('places', 'gb', 'london'), ('countries', 'us-pa', 'united-states'), ('places', 'ca', 'nowhere')}
+        assert fetch_ancestor_names(client, keys, 'pl', 'p') == {('places', 'gb', 'london'): 'Londyn'}
+        # remembered; what the packs lack, or the us pack's, asked again
+        assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {
+            ('places', 'gb', 'london'): 'Londyn'}
+        assert client.requests == 1
+        client.silent.clear()
+        assert fetch_ancestor_names(client, keys, 'pl', 'p') == {
+            ('places', 'gb', 'london'): 'Londyn', ('countries', 'us-pa', 'united-states'): 'Stany Zjednoczone'}
+        assert client.requests == 2
+
+    def test_a_page_of_many_packs_asks_in_parts(self):
+        from django_osm_locations.api.localize import MAX_INCLUDE
+
+        packs = ['us-s{:03d}'.format(n) for n in range(200)]
+        docs = {('places', pack): {'springfield': {'names': {'pl': pack}}} for pack in packs}
+        client = FakeCluster(docs, prefix='a-long-prefix-of-a-site')
+        found = fetch_ancestor_names(client, {('places', pack, 'springfield') for pack in packs}, 'pl',
+                                     'a-long-prefix-of-a-site')
+        assert found == {('places', pack, 'springfield'): pack for pack in packs}
+        assert client.requests == 1 and len(client.asked) > 1
+        assert max(len(include) for include in client.includes) <= MAX_INCLUDE
+
     def test_a_pack_being_replaced(self):
         # two indexes of one pack behind the alias a moment: still one pack
         client = FakeCluster({**self.DOCS, ('streets', 'us-pa'): {}}, twins={('countries', 'us'), ('places', 'gb')})

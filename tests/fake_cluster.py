@@ -24,7 +24,7 @@ class FakeCluster:
     def __init__(self, docs, prefix='p', fail=False, broken=(), twins=(), silent=()):
         self.docs, self.prefix, self.fail = docs, prefix, fail
         self.broken, self.twins, self.silent = set(broken), set(twins), set(silent)
-        self.requests, self.asked = 0, []
+        self.requests, self.asked, self.includes = 0, [], []
 
     def concrete(self, index, pack, suffix=SUFFIX):
         return '{}-{}-{}{}'.format(self.prefix, INDEXES[index].name, pack + '-' if pack else '', suffix)
@@ -56,6 +56,8 @@ class FakeCluster:
                     if pack not in self.broken and pack not in self.silent]
             within = search['aggs']['slugs']['aggs']['indexes']['terms']
             include = within.get('include')
+            if include is not None:
+                self.includes.append(include)
             buckets = []
             for slug in slugs:
                 having = [(name, self.docs[(kind, pack)][slug]) for kind, pack, name in kept

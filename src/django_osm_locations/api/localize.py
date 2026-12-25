@@ -136,6 +136,12 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
     ``us`` pack's. One whose hit's pack is not known is named where one
     pack alone has its slug.
 
+    A shard that did not answer -- a red index's unassigned primary is
+    counted, not named -- leaves an ancestor its own pack's document if
+    found, as nothing failing elsewhere changes that, and otherwise as it
+    is, not remembered: what the pack lacks, or which pack alone has a
+    slug, is not known then.
+
     And remembered, found or not. Only the names are asked for, but a
     document is read whole to give them, and an ancestor's holds its border:
     Poland's is megabytes, and it is an ancestor of every hit in the country.
@@ -169,21 +175,34 @@ def fetch_ancestor_names(client, keys, language, prefix=None):
         if got is None:
             continue  # failed, or cut short: nothing remembered
         docs, failed = got
+
+        def may_lack(pack):
+            """Whether a shard of the pack's may not have answered: what it lacks is not known."""
+            return failed is True or pack in failed
+
         for pack, slugs in packs.items():
-            if pack is None:
-                # its pack not known: named where one pack has the slug
-                for slug in slugs:
-                    alone = docs.get((slug, None))
-                    if not failed:
-                        fresh[(index, None, slug)] = _name(alone, language) if alone else ''
-                continue
-            # its own pack's, or a group's: a US state's country is the us pack's
-            group = pack.split('-')[0]
-            if failed is True or pack in failed or group in failed:
-                continue  # a shard of what was asked failed
             for slug in slugs:
-                source = docs.get((slug, pack)) or (docs.get((slug, group)) if group != pack else None)
-                fresh[(index, pack, slug)] = _name(source, language) if source else ''
+                key = (index, pack, slug)
+                if pack is None:
+                    # its pack not known: named where one pack alone has the slug
+                    if not failed:
+                        alone = docs.get((slug, None))
+                        fresh[key] = _name(alone, language) if alone else ''
+                    continue
+                own = docs.get((slug, pack))
+                if own:
+                    # its own pack's document, whatever else failed
+                    fresh[key] = _name(own, language)
+                    continue
+                if may_lack(pack):
+                    continue  # asked again next time
+                group = pack.split('-')[0]
+                if docs.get((slug, group)) and group != pack:
+                    # a US state's country is the us pack's
+                    fresh[key] = _name(docs[(slug, group)], language)
+                elif group == pack or not may_lack(group):
+                    # not in its pack: no namesake's name lent
+                    fresh[key] = ''
     if timeout and fresh:
         cache.set_many({cache_keys[key]: name for key, name in fresh.items() if key in cache_keys},
                        timeout)
@@ -196,31 +215,61 @@ def _lucene(text):
     return ''.join('\\' + c if c in '.?+*|{}[]()"\\#@&<>~' else c for c in text)
 
 
+#: The longest regular expression an aggregation's include is given:
+#: OpenSearch refuses one over index.max_regex_length, 1000 by default.
+MAX_INCLUDE = 900
+
+
+def _include(head, packs):
+    """The regular expression naming the indexes of ``packs`` whose names begin ``head``."""
+    parts = []
+    if '' in packs:
+        parts.append(head + '[^-]+')
+    named = sorted(pack for pack in packs if pack)
+    if named:
+        parts.append(head + '(' + '|'.join(_lucene(pack) for pack in named) + ')-[^-]+')
+    return '|'.join(parts)
+
+
+def _chunks(head, packs):
+    """``packs`` (a hit's pack: slugs) in parts whose include, groups and all, is short enough."""
+    chunks, chunk = [], {}
+    for pack in sorted(packs):
+        wanted = dict(chunk, **{pack: packs[pack]})
+        if chunk and len(_include(head, _with_groups(wanted))) > MAX_INCLUDE:
+            chunks.append(chunk)
+            wanted = {pack: packs[pack]}
+        chunk = wanted
+    return chunks + [chunk] if chunk else chunks
+
+
+def _with_groups(packs):
+    return set(packs) | {pack.split('-')[0] for pack in packs}
+
+
 def _ask(client, prefix, by_index):
     """
     ``[((index, {pack: slugs}), answer)]`` of one msearch, one search a type
     over its alias: its slugs, each with the indexes that have it and one
     document of each. Where a hit's pack is known, the indexes are only
     those of its pack and its group's (an aggregation's include), so a slug
-    every pack has costs no more than one; where not, every index with the
-    slug, in a search of its own, to count the packs.
+    every pack has costs no more than one -- and a page of more packs than
+    one include names, a search for each part. Where not known, every index
+    with the slug, in a search of its own, to count the packs.
     """
     searches, lines = [], []
     for index in sorted(by_index):
         packs = by_index[index]
-        known = {pack: slugs for pack, slugs in packs.items() if pack is not None}
-        unknown = packs.get(None)
         head = _lucene('{}-{}-'.format(prefix, INDEXES[index].name))
-        for part, slugs in ((known, set().union(*known.values()) if known else set()),
-                            ({None: unknown} if unknown else {}, unknown or set())):
-            if not part:
-                continue
+        parts = _chunks(head, {pack: slugs for pack, slugs in packs.items() if pack is not None})
+        if packs.get(None):
+            parts.append({None: packs[None]})
+        for part in parts:
             within = {'field': '_index', 'size': 10}
             if None not in part:
-                asked = set(part) | {pack.split('-')[0] for pack in part}
-                within = {'field': '_index', 'size': 2 * len(asked) + 2, 'include': '|'.join(
-                    head + (_lucene(pack) + '-' if pack else '') + '[^-]+' for pack in sorted(asked))}
-            slugs = sorted(slugs)
+                asked = _with_groups(part)
+                within = {'field': '_index', 'size': 2 * len(asked) + 2, 'include': _include(head, asked)}
+            slugs = sorted(set().union(*part.values()))
             body = {'size': 0, 'query': {'terms': {'slug': slugs}},
                     'aggs': {'slugs': {'terms': {'field': 'slug', 'size': len(slugs)}, 'aggs': {
                         'indexes': {'terms': within, 'aggs': {

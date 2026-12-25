@@ -478,9 +478,9 @@ each slug comes back with the indexes that have it, read to their packs by
 their names: one search a type for the whole page, and the API needs no more
 of the cluster than searching. An ancestor the hit's pack does not
 have keeps its name, and is not given a namesake's from another pack, except
-the country of a US state, which is looked up in the `us` pack. An answer
-cut short, or one that a shard of the pack asked failed to give, is not used
-and not remembered. A red index of another country takes nothing from it.
+the country of a US state, which is looked up in the `us` pack. While a shard
+does not answer, as a red index's, an ancestor found in its own pack is still
+named; one that is not is left as it is and asked again the next time.
 
 Names are read the way they are written. A dot between two letters ends a
 word, so "a.d.Saale" is found by "Saale" and by "a.d. Saale"; and a saint is
