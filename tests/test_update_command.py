@@ -163,6 +163,14 @@ class TestUpdate:
         run('isle-of-man')
         assert server.apply_diffs_to_file.call_args.kwargs['extra_headers'] == {'sorting': 'Type_then_ID'}
 
+    def test_one_an_update_from_geofabrik_wrote_says_so_again(self, extract, replication):
+        """An update before 0.4.28 wrote a header with the replication keys alone."""
+        server, utils = replication
+        utils.get_replication_header.return_value = FakeHeader(
+            url='https://download.geofabrik.de/europe/isle-of-man-updates')
+        run('isle-of-man')
+        assert server.apply_diffs_to_file.call_args.kwargs['extra_headers'] == {'sorting': 'Type_then_ID'}
+
     def test_one_that_did_not_does_not(self, extract, replication):
         server, _ = replication
         run('isle-of-man')
