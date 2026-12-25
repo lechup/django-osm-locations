@@ -8,7 +8,7 @@ Schema 1::
     schema, pack, iso, data_as_of, built_with, commit
     counts          index -> documents, as the checks counted them (else the restore table)
     geonames        towns, found_pct, missing, swallowed, found_as, missing_largest
-    api             asked, judged, fails, fails_by_area
+    api             asked, judged, fails, fails_by_area, timed_out (not judged)
     search          asked, first_pct, top20_pct, by_kind
     coverage        country_km2, outside, tiers: {regions, municipalities}
     timings         steps (seconds per step of the build), recalculate (per phase)
@@ -70,7 +70,7 @@ def api_part(rows):
         return None
     failed = rules.fails(rows)
     return {'asked': len(rows), 'judged': rules.judged(rows), 'fails': sum(failed.values()),
-            'fails_by_area': dict(sorted(failed.items()))}
+            'fails_by_area': dict(sorted(failed.items())), 'timed_out': len(rules.timed_out(rows))}
 
 
 def search_rates(rows):

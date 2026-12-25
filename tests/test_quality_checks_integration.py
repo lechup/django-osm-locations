@@ -87,6 +87,27 @@ class TestTheAPICheck:
         habits = {r['check'] for r in rows(out) if r['area'] == 'habits'}
         assert {'ul. street number, city', 'street number, postcode city'} <= habits
 
+    def test_an_answer_that_timed_out_is_not_judged(self, tmp_path, monkeypatch):
+        # every search answered as one that ran out of the API's time
+        from django_osm_locations.api import views
+
+        real = views.format_response
+
+        def timed_out(*args, **kwargs):
+            return dict(real(*args, **kwargs), timed_out=True)
+
+        monkeypatch.setattr(views, 'format_response', timed_out)
+        out = str(tmp_path / 'api.jsonl')
+        api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
+        found = rows(out)
+        listing = [r for r in found if r['area'] == 'listing']
+        assert listing and all(r['ok'] is None for r in listing)
+        assert all(len(r['timed_out']) == 1 and r['timed_out'][0].startswith('/api/{}/ '.format(r['q']))
+                   for r in listing)
+        # a detail is no search: judged as ever
+        details = [r for r in found if r['area'] == 'country' and r['check'] == 'detail']
+        assert details and all(r['ok'] is True and 'timed_out' not in r for r in details)
+
     def test_the_second_pack_is_asked_the_same(self, tmp_path):
         samples = str(tmp_path / 'samples-api.json')
         api_check.run('pl', str(tmp_path / 'api-old.jsonl'), samples_path=samples)

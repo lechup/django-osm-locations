@@ -125,6 +125,15 @@ class TestTheAPI:
         new[3] = dict(new[3], ok=False)  # cities: Sarajevo
         assert 'API cities fails 0 -> 1' in verdict(tmp_path, api_new=new)['hold']
 
+    def test_an_answer_that_timed_out_is_not_judged_and_is_noted(self, tmp_path):
+        """de-2026-12-25: 20 million addresses counted to 16 in the 2 s the API allows."""
+        new = api_rows()
+        new[1] = dict(new[1], ok=None, detail='api 15949354 index 20222533',
+                      timed_out=['/api/addresses/ 2022 ms'])
+        found = verdict(tmp_path, api_new=new)
+        assert found['publish']
+        assert "API timed out, not judged, 0 -> 1: listing total 'places'" in found['notes']
+
     def test_every_fixed_area_counts(self):
         assert FIXED_AREAS == {'country', 'cities', 'errors', 'filters', 'known', 'listing', 'order', 'paging'}
 

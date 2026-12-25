@@ -85,6 +85,11 @@ def judged(rows):
     return sum(1 for r in rows if r['ok'] is not None)
 
 
+def timed_out(rows):
+    """The questions whose answer ran out of the API's time: not judged (api_check)."""
+    return [r for r in rows if r.get('timed_out')]
+
+
 def question(r):
     return r['area'], r['check'], r['q']
 
@@ -143,6 +148,10 @@ def judge(iso, old, new, here):
         fo, fn = fails(a_old), fails(a_new)
         asked = judged(a_new)
         notes.append('API fails %d -> %d of %d' % (sum(fo.values()), sum(fn.values()), asked))
+        slow = timed_out(a_new)
+        if slow:
+            notes.append('API timed out, not judged, %d -> %d: %s' % (
+                len(timed_out(a_old)), len(slow), ', '.join('%s %s %r' % question(r) for r in slow[:5])))
         # A question one pack alone was asked has nothing to be compared with: the
         # cities' questions follow each pack's data, and es-2026-12-06 was held on
         # "Las Palmas", an English name the old pack did not have. It is noted.

@@ -122,6 +122,9 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     factory = RequestFactory()
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
+    # the calls since the last record whose search ran out of the time the API
+    # allows (LOCATIONS_SEARCH_TIMEOUT): each record follows the calls it judges
+    timed_out = []
 
     def call(path, **params):
         """(status, payload, ms) for a GET through the real URLconf."""
@@ -131,6 +134,8 @@ def run(iso, out_path, samples_path=None, strict_city=True):
         response = match.func(request, *match.args, **match.kwargs)
         ms = (time.perf_counter() - started) * 1000
         latencies.append((path.split('/')[2], ms))
+        if isinstance(response.data, dict) and response.data.get('timed_out'):
+            timed_out.append('{} {:.0f} ms'.format(path, ms))
         return response.status_code, response.data, ms
 
     def results(path='/api/search/', **params):
@@ -151,9 +156,15 @@ def run(iso, out_path, samples_path=None, strict_city=True):
         return int(client.count(index=prefix + '-' + index, body={'query': query})['count'])
 
     def record(area, check, q, ok, rank=None, detail=None, ms=None):
-        out.write(json.dumps({'iso': ISO, 'area': area, 'check': check, 'q': q, 'ok': ok,
-                              'rank': rank, 'detail': detail, 'ms': ms and round(ms, 1)},
-                             ensure_ascii=False) + '\n')
+        row = {'iso': ISO, 'area': area, 'check': check, 'q': q, 'ok': ok,
+               'rank': rank, 'detail': detail, 'ms': ms and round(ms, 1)}
+        if timed_out:
+            # what was found in the time allowed, not all there is: no verdict
+            # on the data. de-2026-12-25 was held on a listing of 20 million
+            # addresses counted to 16 in 2022 ms of the 2 s allowed
+            row['ok'], row['timed_out'] = None, list(timed_out)
+            del timed_out[:]
+        out.write(json.dumps(row, ensure_ascii=False) + '\n')
 
     samples = Samples(raw, samples_path)
 
