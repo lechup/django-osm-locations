@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 from ..search.client import get_client, get_index_prefix
 from ..search.indexes import INDEXES
 from ..utils.shared_slugs import SHARED_SLUG
-from .localize import ancestor_keys, apply_language, fetch_ancestor_names
+from .localize import translate
 from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
     parse_types, parse_within, read_query, without_addresses_too_early,
@@ -222,11 +222,9 @@ class SearchView(APIView):
 
         language = (params.get('lang') or '').strip()
         if language:
-            hits = payload.get('results', [])
-            apply_language(
-                hits, language,
-                fetch_ancestor_names(client, ancestor_keys(hits), language, prefix),
-            )
+            # each hit's ancestors as its own pack names them: its _index
+            translate(client, payload.get('results', []),
+                      [hit.get('_index') for hit in result.get('hits', {}).get('hits', [])], language, prefix)
         # after the language, so the path is in it too
         for hit in payload.get('results', []):
             add_path(hit)
@@ -378,8 +376,7 @@ class ReverseView(APIView):
             results.append(result)
         language = (params.get('lang') or '').strip()
         if language:
-            apply_language(results, language,
-                           fetch_ancestor_names(client, ancestor_keys(results), language, prefix))
+            translate(client, results, [hit.get('_index') for hit, _, _ in found], language, prefix)
         for result in results:
             add_path(result)
         if fields is not None:
@@ -462,12 +459,7 @@ class DetailView(APIView):
         payload = format_hit(hits[0])
         language = (request.query_params.get('lang') or '').strip()
         if language:
-            apply_language(
-                [payload], language,
-                fetch_ancestor_names(
-                    client, ancestor_keys([payload]), language, get_index_prefix(),
-                ),
-            )
+            translate(client, [payload], [hits[0].get('_index')], language, get_index_prefix())
         return Response(add_path(payload))
 
     def _ambiguous(self, slug, hits):

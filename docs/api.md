@@ -469,6 +469,14 @@ border included, and asked on every request that took a suggestion from
 10 ms to 190 ms (measured in November 2026). A newer pack's names are seen
 once an entry expires.
 
+Each ancestor is looked up in its hit's own pack. A slug is unique per type
+within a pack, not across the packs loaded together, and asked of all of
+them London, Ontario was named "Londyn" with `lang=pl`, for London, England.
+Each state of the US is a pack of its own, so Moscow, Pennsylvania was named
+for Moscow, Idaho. Where the hit's pack has no index for an ancestor's type,
+as the country of a US state is in the `us` pack, the ancestor is looked up
+in every pack and translated only where a single pack has its slug.
+
 Names are read the way they are written. A dot between two letters ends a
 word, so "a.d.Saale" is found by "Saale" and by "a.d. Saale"; and a saint is
 St, Sankt, Saint or Sint whichever the data has: "Sankt Pauli" finds
