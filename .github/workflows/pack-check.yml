@@ -83,7 +83,7 @@ jobs:
             -v /mnt/snapshots:/snapshots opensearchproject/opensearch:2.18.0
           timeout 300 bash -c 'until curl -fsS http://localhost:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
       - name: The old pack, then the new one
-        # the token for the releases' downloads, here alone
+        # the token for the releases' downloads: the script gives it to gh alone
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/pack_check_ci.sh "$OLD" "$NEW" check

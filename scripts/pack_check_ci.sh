@@ -19,6 +19,11 @@ OPENSEARCH=${OPENSEARCH:-http://localhost:59201}
 SNAPSHOTS=${SNAPSHOTS:-/mnt/snapshots}
 DOWNLOADS=${DOWNLOADS:-/mnt/downloads}
 mkdir -p "$DIR"
+# the token is gh's alone: out of the environment of what else runs here --
+# Django, the package and its dependencies -- for hours
+TOKEN=${GH_TOKEN:-}
+unset GH_TOKEN
+gh_() { GH_TOKEN=$TOKEN gh "$@"; }
 
 step() { echo "=== $* $(date -u '+%F %T') UTC"; }
 iso_of() { echo "${1%-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]}"; }
@@ -44,11 +49,11 @@ restore() {  # restore <pack>
     dl=$DOWNLOADS/$pack
     wipe "$iso"
     mkdir -p "$dl"
-    gh release download "$pack" -R "$REPO" -p SHA256SUMS -D "$dl" --clobber
+    gh_ release download "$pack" -R "$REPO" -p SHA256SUMS -D "$dl" --clobber
     step "$pack: $(awk '$2 ~ /\.part[0-9]+$/' "$dl/SHA256SUMS" | wc -l) parts"
     for part in $(awk '$2 ~ /\.part[0-9]+$/ {print $2}' "$dl/SHA256SUMS" | sort); do
         # stdout is the stream tar reads: nothing else goes there
-        gh release download "$pack" -R "$REPO" -p "$part" -D "$dl" --clobber >&2
+        gh_ release download "$pack" -R "$REPO" -p "$part" -D "$dl" --clobber >&2
         (cd "$dl" && awk -v p="$part" '$2 == p' SHA256SUMS | sha256sum --quiet -c - >&2)
         cat "$dl/$part"
         rm "$dl/$part"
