@@ -89,6 +89,37 @@ class TestTheAPICheck:
         assert given and set(given) == {None}
         assert queries.search_timeout() == '2s'
 
+    def test_a_question_the_cluster_fails_is_a_failed_row(self, tmp_path, monkeypatch):
+        # a cold 20 million addresses past the client's own timeout: one row, not the end
+        from django.conf import settings as live
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.api import views
+
+        real, given = views.get_client, []
+
+        def slow(*args, **kwargs):
+            given.append(dict(live.LOCATIONS_OPENSEARCH_CLIENT_KWARGS))
+            client = real(*args, **kwargs)
+            search = client.search
+
+            def timed_out(index=None, **params):
+                if index.endswith('-addresses'):
+                    raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
+                return search(index=index, **params)
+
+            client.search = timed_out
+            return client
+
+        monkeypatch.setattr(views, 'get_client', slow)
+        out = str(tmp_path / 'api.jsonl')
+        api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
+        found = {(r['area'], r['check'], r['q']): r for r in rows(out)}
+        assert found['listing', 'total', 'addresses']['ok'] is False
+        assert found['listing', 'total', 'places']['ok'] is True
+        assert ('latency', 'addresses', None) in found
+        assert given and all(kw['timeout'] == 300 and kw['retry_on_timeout'] is False for kw in given)
+
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')
         api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))

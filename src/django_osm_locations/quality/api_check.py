@@ -16,9 +16,11 @@ Run by ``locations_check_pack``; it was ``api_check.py`` beside the run.
 import json
 import math
 import re
+import sys
 import time
 import unicodedata
 
+from django.conf import settings
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
@@ -118,9 +120,17 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     cut short at it is what was found in the time, not what the pack holds --
     de-2026-12-25 was held on 20 million addresses counted to 16 in 2022 ms of
     the 2 s allowed. How long the answers took is the latency rows' to say.
+    The client the views build waits as long (CHECK_CLIENT), and asks again
+    of nothing: a question it gives up on is a failed row, not the end.
     """
-    with override_settings(LOCATIONS_SEARCH_TIMEOUT=None):
+    client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}, **CHECK_CLIENT)
+    with override_settings(LOCATIONS_SEARCH_TIMEOUT=None, LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
         return _run(iso, out_path, samples_path, strict_city)
+
+
+#: The views' client while the check asks: long enough for a cold 20 million
+#: addresses, and no search sent again on a timeout (get_client sends it 4 times).
+CHECK_CLIENT = {'timeout': 300, 'retry_on_timeout': False}
 
 
 def _run(iso, out_path, samples_path, strict_city):
@@ -133,12 +143,25 @@ def _run(iso, out_path, samples_path, strict_city):
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
 
+    from opensearchpy.exceptions import TransportError
+
     def call(path, **params):
-        """(status, payload, ms) for a GET through the real URLconf."""
+        """
+        (status, payload, ms) for a GET through the real URLconf; status None
+        where the cluster failed it (a timeout of the client), which every
+        check that asks for 200 counts a failure.
+        """
         match = resolve(path)
         request = factory.get(path, {k: v for k, v in params.items() if v is not None})
         started = time.perf_counter()
-        response = match.func(request, *match.args, **match.kwargs)
+        try:
+            response = match.func(request, *match.args, **match.kwargs)
+        except TransportError as error:
+            ms = (time.perf_counter() - started) * 1000
+            latencies.append((path.split('/')[2], ms))
+            # said where the check's errors are kept (api-<pack>.err)
+            sys.stderr.write('{} {}: {} after {:.0f} ms\n'.format(path, params, error, ms))
+            return None, {'error': '{}: {}'.format(type(error).__name__, error)}, ms
         ms = (time.perf_counter() - started) * 1000
         latencies.append((path.split('/')[2], ms))
         return response.status_code, response.data, ms
