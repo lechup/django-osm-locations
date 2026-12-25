@@ -5,8 +5,13 @@
 # sample and the new one is asked the same. A pack is downloaded from its
 # release a part at a time into tar (one part on disk at once, checked against
 # SHA256SUMS before it is read), restored, its unpacked repository deleted once
-# restored, asked the API check, and deleted. The cluster on $OPENSEARCH reads
-# $SNAPSHOTS as /snapshots; Django is configured by DJANGO_SETTINGS_MODULE.
+# restored, asked the API check twice, and deleted. The first pass warms the
+# cluster's JVM and caches, and is not kept: a fresh cluster's first answers
+# are its slowest, and the old pack would be measured cold and the new one
+# warm. The pass kept asks only the samples, drawn by the old pack's warm pass,
+# so the two packs' measured passes ask the same things the same way.
+# The cluster on $OPENSEARCH reads $SNAPSHOTS as /snapshots; Django is
+# configured by DJANGO_SETTINGS_MODULE.
 set -euo pipefail
 OLD=$1 NEW=$2 DIR=$3
 REPO=${REPO:-lechup/django-osm-locations}
@@ -48,6 +53,9 @@ restore() {  # restore <pack>
         cat "$dl/$part"
         rm "$dl/$part"
     done | tar -xzf - -C "$SNAPSHOTS"
+    # unpacked as this user, written to by the cluster's (it verifies a
+    # repository by writing into it when it is registered)
+    chmod -R a+rwX "${SNAPSHOTS:?}/$iso"
     room
     step "$pack: restoring"
     python -m django locations_import_snapshot "$pack"
@@ -62,10 +70,18 @@ restore() {  # restore <pack>
 }
 
 check() {  # check <pack> <old|new>
+    local iso warm=$DIR/warm-$2
+    iso=$(iso_of "$1")
     restore "$1"
+    mkdir -p "$warm"
+    # what the measured pass will ask: the samples, once the old pack drew them
+    cp "$DIR"/samples-*.json "$warm"/ 2>/dev/null || true
+    step "$1: a pass to warm the cluster, not kept"
+    python -m django locations_check_pack "$iso" "$2" --only api --dir "$warm" >/dev/null
+    cp "$warm"/samples-*.json "$DIR"/
     step "$1: the API check"
-    python -m django locations_check_pack "$(iso_of "$1")" "$2" --only api --dir "$DIR"
-    wipe "$(iso_of "$1")"
+    python -m django locations_check_pack "$iso" "$2" --only api --dir "$DIR"
+    wipe "$iso"
 }
 
 room

@@ -4,7 +4,8 @@
 # in 2022 ms during the build and in 1275 ms the next morning. A trial, run by
 # hand (Actions > pack-check > Run workflow, or gh workflow run pack-check.yml
 # -f old=... -f new=...): nothing waits on it. Giving the new pack as the old
-# one too measures the runner's own spread between two runs of one pack.
+# one too measures the spread between two runs of one pack, each after a pass
+# that warms the cluster (scripts/pack_check_ci.sh).
 name: pack-check
 
 on:
@@ -39,7 +40,6 @@ jobs:
     env:
       DJANGO_SETTINGS_MODULE: local.settings
       LOCATIONS_LOCAL_DB_NAME: postgres
-      GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       OLD: ${{ inputs.old }}
       NEW: ${{ inputs.new }}
@@ -79,6 +79,9 @@ jobs:
             -v /mnt/snapshots:/snapshots opensearchproject/opensearch:2.18.0
           timeout 300 bash -c 'until curl -fsS http://localhost:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
       - name: The old pack, then the new one
+        # the token for the releases' downloads, here alone
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/pack_check_ci.sh "$OLD" "$NEW" check
       - name: Answer times
         if: always()

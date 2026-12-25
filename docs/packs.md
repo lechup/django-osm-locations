@@ -377,7 +377,11 @@ gh workflow run pack-check.yml -f old=de-2026-12-14 -f new=de-2026-12-25
 
 Each pack is downloaded from its release a part at a time into `tar`, checked
 against its `SHA256SUMS`, restored and deleted (`scripts/pack_check_ci.sh`).
-Giving the new pack as the old one too measures the runner's own spread.
+Each is asked twice: the first pass warms the cluster and is not kept, as a
+fresh cluster's first answers are its slowest, and the second asks only the
+samples the old pack drew, so both packs are measured warm and asked the
+same. Giving the new pack as the old one too measures the spread between two
+runs of one pack.
 
 ## Publishing a pack
 
