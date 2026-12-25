@@ -56,11 +56,12 @@ def street(name, slug, x, y, metres=100):
         length=metres, country=[POLSKA], place=[WOLA], way_osm_id=next(OSM_IDS))
 
 
-def address(number, x, y, street_name='Polna', place=WOLA, way=False, postcode=''):
+def address(number, x, y, street_name='Polna', place=WOLA, way=False, postcode='', relation=False):
+    field = 'relation_osm_id' if relation else 'way_osm_id' if way else 'node_osm_id'
     return Address.objects.create(
         name='{} {}'.format(street_name or place[0], number), house_number=number,
         street_name=street_name, center=Point(x, y), country=[POLSKA], place=[place],
-        postcode=postcode, **{'way_osm_id' if way else 'node_osm_id': next(OSM_IDS)})
+        postcode=postcode, **{field: next(OSM_IDS)})
 
 
 def build_wola():
@@ -72,6 +73,8 @@ def build_wola():
     address('5', 20.0 + 50 * EAST, 50.0 + 300 * NORTH)          # set back, 300 m off
     address('7', 20.0 + 30 * EAST, 50.0 + 10 * NORTH, way=True)  # a building
     address('7', 20.0 + 42 * EAST, 50.0 + 10 * NORTH, postcode='34-100')  # a shop in it
+    address('11', 20.0 + 72 * EAST, 50.0 + 10 * NORTH, postcode='34-100')  # a shop, first
+    address('11', 20.0 + 60 * EAST, 50.0 + 10 * NORTH, relation=True)  # a church, a multipolygon
     address('9', 20.0 + 10 * EAST, 50.0 + 5 * NORTH)
     address('9', 20.0 + 6000 * EAST, 50.0 + 5 * NORTH)         # another house 6 km off
     address('3', 20.0 + 30 * EAST, 50.0 + 2250 * NORTH, 'Leśna')
@@ -155,6 +158,11 @@ class TestTheRepair:
         (seven,) = [a for a in addresses if a[0] == 'polna-wola-7']
         assert seven[2] == round(20.0 + 30 * EAST, 7)
         assert seven[4] == '34-100'
+
+    def test_a_multipolygon_is_an_outline_too(self, both):
+        (_, addresses), _ = both
+        (eleven,) = [a for a in addresses if a[0] == 'polna-wola-11']
+        assert eleven[2] == round(20.0 + 60 * EAST, 7)
 
     def test_the_house_6_km_off_is_another(self, both):
         (_, addresses), _ = both

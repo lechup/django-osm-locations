@@ -289,11 +289,13 @@ against the change):
 
 | Extract | Addresses on relations | Private memory | RSS, index pages included | Time |
 |---|---:|---|---|---|
-| Poland, 2.1 GB | 3,456 | 90 → 121 MB | 3.80 → 3.82 GB | 2:25 → 3:56 |
-| Germany, 4.9 GB | 14,641 | 101 → 115 MB | 6.91 → 6.93 GB | 5:25 → 9:17 |
+| Poland, 2.1 GB | 3,454 | 90 → 121–127 MB | 3.80 → 3.82–3.83 GB | 2:25 → 3:56–4:59 |
+| Germany, 4.9 GB | 14,639 | 101 → 115–121 MB | 6.91 → 6.93 GB | 5:25 → 9:17–14:44 |
 
-The relations are read in a first pass over the extract before the second
-assembles their outlines, which is the time added.
+Each "after" was run twice, and the range is the machine's load: the slower
+run of Germany had 4 GB less memory free beside it. The relations are read in
+a first pass over the extract before the second assembles their outlines,
+which is the time added.
 
 ### Slugs
 

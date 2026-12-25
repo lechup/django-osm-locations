@@ -1774,9 +1774,12 @@ class BaseImporter(object):
         A building drawn as a multipolygon relation -- landmarks often are:
         a church, a bank, a museum -- carries its address on the relation.
         Those come as areas, assembled from the member ways of only the
-        relations with a house number (a first pass over the relations,
-        then the members' outlines held until each is complete). A closed
-        way's area is skipped: the way is read as itself.
+        multipolygon relations with a house number (a first pass over the
+        relations, then the members' outlines held until each is complete).
+        libosmium would assemble ``type=boundary`` too -- a parish with its
+        office's address, whose average is kilometres from the office -- so
+        only multipolygons are asked for. A closed way's area is skipped:
+        the way is read as itself.
         """
         start = datetime.now()
         print("Reading Addresses %s ..." % start)
@@ -1787,10 +1790,12 @@ class BaseImporter(object):
             processor = (
                 osmium.FileProcessor(self.file_path, osmium.osm.WAY | osmium.osm.NODE)
                 .with_locations(storage)
-                .with_areas(osmium.filter.KeyFilter('addr:housenumber'))
+                .with_areas(osmium.filter.KeyFilter('addr:housenumber'),
+                            osmium.filter.TagFilter(('type', 'multipolygon')))
                 .with_filter(osmium.filter.KeyFilter('addr:housenumber'))
             )
             for obj in self._progress(processor, desc='addresses', unit='addr'):
+                # (an area has its relation's tags but type, which libosmium drops)
                 if obj.is_area() and obj.from_way():
                     continue
                 tags = {tag.k: tag.v for tag in obj.tags}

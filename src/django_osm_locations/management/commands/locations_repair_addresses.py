@@ -453,7 +453,9 @@ class Command(BaseCommand):
                     if len(members) < 2:
                         continue
                     chosen = [hits[i] for i in members]
-                    outlines = [bool((h['_source'].get('osm') or {}).get('way_id')) for h in chosen]
+                    # an outline: a building way, or a multipolygon -- as the recalculation has it
+                    outlines = [bool((h['_source'].get('osm') or {}).get('way_id')
+                                     or (h['_source'].get('osm') or {}).get('relation_id')) for h in chosen]
                     stays = chosen[keeper(outlines)]
                     lon, lat = merged_center([points[i] for i in members], outlines)
                     gone = [h['_source'] for h in chosen if h is not stays]

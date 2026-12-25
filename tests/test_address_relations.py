@@ -36,6 +36,10 @@ def extract(tmp_path):
     # one with a house number but nothing to hang it on
     writer.add(Relation(id=6, members=[('w', 3, 'outer')], tags={
         'type': 'multipolygon', 'building': 'yes', 'addr:housenumber': '3'}))
+    # a parish with its office's address: a boundary, not the office
+    writer.add(Relation(id=8, members=[('w', 2, 'outer')], tags={
+        'type': 'boundary', 'boundary': 'religious_administration',
+        'addr:housenumber': '4', 'addr:street': 'Lipowa'}))
     # a site is no outline
     writer.add(Relation(id=7, members=[('w', 3, 'outer')], tags={
         'type': 'site', 'addr:housenumber': '9', 'addr:street': 'Lipowa'}))
@@ -72,3 +76,8 @@ def test_at_the_average_of_its_outer_rings(written):
 def test_ways_and_nodes_as_before_and_a_way_only_once(written):
     assert sorted((field, value) for _, field, value, _ in written) == [
         ('node_osm_id', 100), ('relation_osm_id', 5), ('way_osm_id', 1)]
+
+
+def test_a_parish_is_not_its_office(written):
+    # libosmium assembles boundaries too: the parish's average is not the office
+    assert 8 not in [value for _, field, value, _ in written if field == 'relation_osm_id']

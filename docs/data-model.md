@@ -191,7 +191,8 @@ relation, and landmarks often are: a church, a bank, a museum. The pass reads
 those too, as areas (`osmium`'s `with_areas`), assembled from the member ways
 of only the relations that have a house number; such an address stands at
 the average of its outer rings and keeps the relation's id. A `type=site` or
-`type=building` relation is not an outline and is not read. Packs built
+`type=building` relation is not an outline, and a `type=boundary` one with an
+address, as a parish with its office's, is not the building: neither is read. Packs built
 before 0.4.28 have no addresses on relations.
 
 How addresses are searched and ordered is in the [API](api.md#addresses).
