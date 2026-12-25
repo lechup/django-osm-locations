@@ -365,6 +365,34 @@ checks: counts, GeoNames, the API's failures by area, searches found first
 and in the first twenty, coverage, how long each step of the build took -- of
 the new pack and of the old -- and the verdict.
 
+### On GitHub's runner
+
+The build machine's load moves the answer times the check records: the same
+listing of Germany's 20 million addresses took 2022 ms during the build and
+1275 ms the next morning. The `pack-check` workflow asks a pack's API on
+GitHub's runner instead, the old pack and the new one in turn on one machine,
+and writes their answer times side by side into its summary
+(`scripts/pack_latency.py`), the check's files as an artifact. It is a trial,
+run by hand, and nothing waits on it. For now it measures one pack against
+itself, the spread between two runs of it:
+
+```sh
+gh workflow run pack-check.yml -f old=de-2026-12-25 -f new=de-2026-12-25
+```
+
+An old pack against its successor needs both published at once, and they are
+not: a new pack is a draft until it is published, which its download by tag
+does not see, and publishing it deletes the release it replaces. That waits
+on whether publishing is to keep the old release until this check has run.
+
+Each pack is downloaded from its release a part at a time into `tar`, checked
+against its `SHA256SUMS`, restored and deleted (`scripts/pack_check_ci.sh`).
+Each is asked twice: the first pass warms the cluster and is not kept, as a
+fresh cluster's first answers are its slowest, and the second asks only the
+samples the old pack drew, so both packs are measured warm and asked the
+same. Giving the new pack as the old one too measures the spread between two
+runs of one pack.
+
 ## Publishing a pack
 
 Nothing in the repository creates a release; that is done by hand, with the

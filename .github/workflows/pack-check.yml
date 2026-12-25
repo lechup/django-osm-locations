@@ -1,0 +1,100 @@
+# A pack's API asked on GitHub's runner: the old pack and the new one in turn,
+# on one machine, so that their answer times compare as the build machine's do
+# not, its load moving them -- de-2026-12-25's 20 million addresses were listed
+# in 2022 ms during the build and in 1275 ms the next morning. A trial, run by
+# hand (Actions > pack-check > Run workflow, or gh workflow run pack-check.yml
+# -f old=... -f new=...): nothing waits on it. For now one pack is given as
+# both, which measures the spread between two runs of it, each after a pass
+# that warms the cluster (scripts/pack_check_ci.sh): publishing a pack deletes
+# the release it replaces, and a draft is not downloaded by its tag.
+name: pack-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        description: "The pack replaced; for now the new one again (the old release is deleted on publishing)"
+        required: true
+      new:
+        description: "The pack published (de-2026-12-25)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    services:
+      # local.settings connects to a database; nothing the check asks reads it
+      postgis:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: locations
+          POSTGRES_PASSWORD: locations
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U locations"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DJANGO_SETTINGS_MODULE: local.settings
+      LOCATIONS_LOCAL_DB_NAME: postgres
+      REPO: ${{ github.repository }}
+      OLD: ${{ inputs.old }}
+      NEW: ${{ inputs.new }}
+    steps:
+      - name: Pack names
+        run: |
+          for pack in "$OLD" "$NEW"; do
+            [[ $pack =~ ^[a-z]{2}(-[a-z]{2})?-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "not a pack name: $pack"; exit 1; }
+          done
+      - name: Room for a pack, restored beside its download
+        run: |
+          df -h / /mnt
+          # what the runner brings and a pack check does not use
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo mkdir -p /mnt/snapshots /mnt/downloads
+          sudo chmod 777 /mnt/snapshots /mnt/downloads
+          df -h / /mnt
+      - uses: actions/checkout@v4
+        with:
+          # the token is the download step's alone, not in .git/config for every step
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[api,search,importers,coastline]' psycopg2-binary
+      - name: GDAL and GEOS from the wheels
+        run: |
+          W=$(python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+          echo "GDAL_LIBRARY_PATH=$(ls "$W"/pyogrio.libs/libgdal*.so* | head -1)" >> "$GITHUB_ENV"
+          echo "GEOS_LIBRARY_PATH=$(ls "$W"/shapely.libs/libgeos_c*.so* | head -1)" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$W/shapely.libs" >> "$GITHUB_ENV"
+      - name: OpenSearch, reading snapshots from /mnt/snapshots
+        # as docker-compose.local.yml runs it; its indexes on /, the
+        # unpacked snapshots on /mnt
+        run: |
+          docker run -d --name opensearch -p 59201:9200 \
+            -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true \
+            -e DISABLE_INSTALL_DEMO_CONFIG=true -e "OPENSEARCH_JAVA_OPTS=-Xms3g -Xmx3g" \
+            -e path.repo=/snapshots --ulimit nofile=65536:65536 \
+            -v /mnt/snapshots:/snapshots opensearchproject/opensearch:2.18.0
+          timeout 300 bash -c 'until curl -fsS http://localhost:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
+      - name: The old pack, then the new one
+        # the token for the releases' downloads, which the script hands to gh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/pack_check_ci.sh "$OLD" "$NEW" check
+      - name: Answer times
+        if: always()
+        run: |
+          if [ -f check/api-old.jsonl ] && [ -f check/api-new.jsonl ]; then
+            python3 scripts/pack_latency.py check/api-old.jsonl check/api-new.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pack-check-${{ inputs.new }}
+          path: check/
