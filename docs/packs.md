@@ -346,10 +346,10 @@ the capital, cities by their other names, districts, streets and addresses
 everyone knows there, and the ways people there type an address -- "Str." for
 Straße, "1e" for Eerste, a street of Brussels in one of its two languages, the
 number before the street in Britain. A new failure among them holds a pack, as
-one among the API's other fixed questions does. The API is asked with no time
-limit (`LOCATIONS_SEARCH_TIMEOUT`): an answer cut short at it is what was
-found in the time, not what the pack holds. How long the answers took is in
-the `latency` rows.
+one among the API's other fixed questions does. The API is asked with a
+search time limit of 10 s, not its own 2 s (`LOCATIONS_SEARCH_TIMEOUT`): an
+answer cut short at 2 s is what was found in the time, not what the pack
+holds, and the build machine's load moves the time it takes.
 
 `locations_check_geonames` looks for every town of GeoNames over 1,000 people
 (`cities500.txt`, from download.geonames.org/export/dump/) in each pack's dump;

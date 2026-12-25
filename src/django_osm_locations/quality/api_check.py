@@ -16,11 +16,9 @@ Run by ``locations_check_pack``; it was ``api_check.py`` beside the run.
 import json
 import math
 import re
-import sys
 import time
 import unicodedata
 
-from django.conf import settings
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
@@ -106,6 +104,16 @@ def no_repeats(path):
     return all(a != b for a, b in zip(path, path[1:]))
 
 
+#: The time a search is given while the check asks (LOCATIONS_SEARCH_TIMEOUT
+#: is the API's, 2 s): an answer cut short at the API's limit is what was
+#: found in the time, not what the pack holds -- de-2026-12-25 was held on 20
+#: million addresses counted to 16 in 2022 ms of the 2 s, on the build
+#: machine under load, and listed whole in 1275 ms the next morning. Ten
+#: seconds is room for that and more; an answer slower still is a problem
+#: of the pack's, judged as it comes. Each search is bounded, so the check is.
+CHECK_SEARCH_TIMEOUT = '10s'
+
+
 def run(iso, out_path, samples_path=None, strict_city=True):
     """
     Check the pack loaded under this app's index prefix and append a record
@@ -116,30 +124,10 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     districts, streets and addresses are sampled from the city itself, not
     from whatever shares its slug.
 
-    The API is asked with no time limit (LOCATIONS_SEARCH_TIMEOUT): an answer
-    cut short at it is what was found in the time, not what the pack holds --
-    de-2026-12-25 was held on 20 million addresses counted to 16 in 2022 ms of
-    the 2 s allowed. How long the answers took is the latency rows' to say.
-    The client the views build waits as long (CHECK_CLIENT), and asks again
-    of nothing: a question it gives up on is a failed row, not the end. Any
-    other error of the cluster ends the check, as it always did.
+    The API is asked with CHECK_SEARCH_TIMEOUT for its time limit.
     """
-    client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}, **CHECK_CLIENT)
-    with override_settings(LOCATIONS_SEARCH_TIMEOUT=None, LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
+    with override_settings(LOCATIONS_SEARCH_TIMEOUT=CHECK_SEARCH_TIMEOUT):
         return _run(iso, out_path, samples_path, strict_city)
-
-
-#: The views' client while the check asks: long enough for a cold 20 million
-#: addresses, and no search sent again on a timeout (get_client sends it 4 times).
-CHECK_CLIENT = {'timeout': 300, 'retry_on_timeout': False}
-
-#: How long the cluster's health may take, asked after a question given up on.
-HEALTH_TIMEOUT = 30
-
-#: Questions given up on that end the check, counted over all of it: a few are
-#: slow questions, each a failed row; this many, 300 s each, is a slow pack or
-#: a swapping machine, and the check stops after 25 minutes rather than days.
-GIVEN_UP_AT_MOST = 5
 
 
 def _run(iso, out_path, samples_path, strict_city):
@@ -147,55 +135,17 @@ def _run(iso, out_path, samples_path, strict_city):
     #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
     STRICT_CITY = strict_city
     prefix = get_index_prefix()
-    # the check's own queries ask again on a timeout, as they always did:
-    # CHECK_CLIENT is for the views' client
-    client = get_client(timeout=120, retry_on_timeout=True)
+    client = get_client(timeout=120)
     factory = RequestFactory()
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
 
-    from opensearchpy.exceptions import ConnectionError as Unreachable, ConnectionTimeout
-
-    # the calls since the last record that the client gave up on: each record
-    # follows the calls it judges, and one of them unanswered fails it -- an
-    # empty answer would pass "centres inside" or "in order" for nothing
-    gave_up = []
-    given_up = [0]   # in the whole check
-
-    def cluster_answers():
-        """
-        Whether the cluster answers at all, asked after a question given up
-        on: one that does not -- paused, frozen -- ends the check rather than
-        be waited out 300 s a question. One slow but answering is bounded by
-        GIVEN_UP_AT_MOST.
-        """
-        try:
-            client.cluster.health(request_timeout=HEALTH_TIMEOUT)
-        except Unreachable:
-            return False
-        return True
-
     def call(path, **params):
-        """
-        (status, payload, ms) for a GET through the real URLconf; status None
-        where the client gave up on it (CHECK_CLIENT's timeout), which fails
-        the record that follows.
-        """
+        """(status, payload, ms) for a GET through the real URLconf."""
         match = resolve(path)
         request = factory.get(path, {k: v for k, v in params.items() if v is not None})
         started = time.perf_counter()
-        try:
-            response = match.func(request, *match.args, **match.kwargs)
-        except ConnectionTimeout as error:
-            ms = (time.perf_counter() - started) * 1000
-            # said where the check's errors are kept (api-<pack>.err)
-            sys.stderr.write('{} {}: {} after {:.0f} ms\n'.format(path, params, error, ms))
-            given_up[0] += 1
-            if given_up[0] >= GIVEN_UP_AT_MOST or not cluster_answers():
-                raise
-            latencies.append((path.split('/')[2], ms))
-            gave_up.append('{} {:.0f} ms'.format(path, ms))
-            return None, {'error': '{}: {}'.format(type(error).__name__, error)}, ms
+        response = match.func(request, *match.args, **match.kwargs)
         ms = (time.perf_counter() - started) * 1000
         latencies.append((path.split('/')[2], ms))
         return response.status_code, response.data, ms
@@ -218,9 +168,6 @@ def _run(iso, out_path, samples_path, strict_city):
         return int(client.count(index=prefix + '-' + index, body={'query': query})['count'])
 
     def record(area, check, q, ok, rank=None, detail=None, ms=None):
-        if gave_up:
-            ok, detail = False, 'no answer: {}; {}'.format(', '.join(gave_up), detail)
-            del gave_up[:]
         out.write(json.dumps({'iso': ISO, 'area': area, 'check': check, 'q': q, 'ok': ok,
                               'rank': rank, 'detail': detail, 'ms': ms and round(ms, 1)},
                              ensure_ascii=False) + '\n')

@@ -72,8 +72,8 @@ class TestTheAPICheck:
         country = [r for r in found if (r['area'], r['check']) == ('country', 'detail')]
         assert country[0]['ok'] is True
 
-    def test_the_api_is_asked_with_no_time_limit(self, tmp_path, monkeypatch, settings):
-        # de-2026-12-25: 20 million addresses counted to 16 in the 2 s allowed
+    def test_the_api_is_asked_with_the_checks_time_limit(self, tmp_path, monkeypatch, settings):
+        # de-2026-12-25: 20 million addresses counted to 16 in the API's 2 s
         from django_osm_locations.api import queries
 
         settings.LOCATIONS_SEARCH_TIMEOUT = '2s'
@@ -86,124 +86,8 @@ class TestTheAPICheck:
 
         monkeypatch.setattr(queries, 'search_timeout', seen)
         api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
-        assert given and set(given) == {None}
+        assert given and set(given) == {api_check.CHECK_SEARCH_TIMEOUT}
         assert queries.search_timeout() == '2s'
-
-    def test_a_question_the_cluster_fails_is_a_failed_row(self, tmp_path, monkeypatch):
-        # a cold 20 million addresses past the client's own timeout: one row, not the end
-        from django.conf import settings as live
-        from opensearchpy.exceptions import ConnectionTimeout
-
-        from django_osm_locations.api import views
-
-        real, given, slow_left = views.get_client, [], [2]
-
-        def slow(*args, **kwargs):
-            given.append(dict(live.LOCATIONS_OPENSEARCH_CLIENT_KWARGS))
-            client = real(*args, **kwargs)
-            search = client.search
-
-            def timed_out(index=None, **params):
-                # the first two questions of the addresses alone (a search of
-                # every type asks the others too): fewer than end the check
-                if index == live.LOCATIONS_OPENSEARCH_INDEX_PREFIX + '-addresses' and slow_left[0]:
-                    slow_left[0] -= 1
-                    raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
-                return search(index=index, **params)
-
-            client.search = timed_out
-            return client
-
-        monkeypatch.setattr(views, 'get_client', slow)
-        out = str(tmp_path / 'api.jsonl')
-        api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
-        found = {(r['area'], r['check'], r['q']): r for r in rows(out)}
-        assert found['listing', 'total', 'addresses']['ok'] is False
-        assert found['listing', 'total', 'addresses']['detail'].startswith('no answer: /api/addresses/ ')
-        assert found['listing', 'total', 'places']['ok'] is True
-        # an empty answer passes no check, whichever the second was
-        unanswered = [r for r in rows(out) if str(r['detail']).startswith('no answer: ')]
-        assert len(unanswered) == 2 and all(r['ok'] is False for r in unanswered)
-        assert ('latency', 'addresses', None) in found
-        assert given and all(kw['timeout'] == 300 and kw['retry_on_timeout'] is False for kw in given)
-
-    def test_a_pack_too_slow_ends_the_check(self, tmp_path, monkeypatch):
-        # its health answered, but question after question given up on
-        from opensearchpy.exceptions import ConnectionTimeout
-
-        from django_osm_locations.api import views
-
-        real, asked = views.get_client, []
-
-        def slow(*args, **kwargs):
-            client = real(*args, **kwargs)
-
-            def never(**params):
-                asked.append(params.get('index'))
-                raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
-
-            client.search = never
-            return client
-
-        monkeypatch.setattr(views, 'get_client', slow)
-        with pytest.raises(ConnectionTimeout):
-            api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
-        assert len(asked) == api_check.GIVEN_UP_AT_MOST
-
-    def test_a_cluster_that_answers_nothing_ends_the_check(self, tmp_path, monkeypatch):
-        # paused or swapping: its health is not answered either, so no hours of failed rows
-        from opensearchpy.exceptions import ConnectionTimeout
-
-        from django_osm_locations.api import views
-        from django_osm_locations.search import client as clients
-
-        def timeout(*args, **kwargs):
-            raise ConnectionTimeout('TIMEOUT', 'Read timed out', None)
-
-        real_views, real_check, asked = views.get_client, api_check.get_client, []
-
-        def hung(*args, **kwargs):
-            client = real_views(*args, **kwargs)
-
-            def never(**params):
-                asked.append(params.get('index'))
-                timeout()
-
-            client.search = never
-            return client
-
-        def no_health(*args, **kwargs):
-            client = real_check(*args, **kwargs)
-            client.cluster.health = timeout
-            return client
-
-        assert real_check is clients.get_client
-        monkeypatch.setattr(views, 'get_client', hung)
-        monkeypatch.setattr(api_check, 'get_client', no_health)
-        with pytest.raises(ConnectionTimeout):
-            api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
-        assert len(asked) == 1
-
-    def test_another_error_of_the_cluster_ends_the_check(self, tmp_path, monkeypatch):
-        # a body the cluster refuses is a bug of the API, not one row of a pack
-        from opensearchpy.exceptions import RequestError
-
-        from django_osm_locations.api import views
-
-        real = views.get_client
-
-        def refusing(*args, **kwargs):
-            client = real(*args, **kwargs)
-
-            def refused(**params):
-                raise RequestError(400, 'parsing_exception', None)
-
-            client.search = refused
-            return client
-
-        monkeypatch.setattr(views, 'get_client', refusing)
-        with pytest.raises(RequestError):
-            api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
 
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')
