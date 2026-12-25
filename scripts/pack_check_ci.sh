@@ -19,8 +19,9 @@ OPENSEARCH=${OPENSEARCH:-http://localhost:59201}
 SNAPSHOTS=${SNAPSHOTS:-/mnt/snapshots}
 DOWNLOADS=${DOWNLOADS:-/mnt/downloads}
 mkdir -p "$DIR"
-# the token is gh's alone: out of the environment of what else runs here --
-# Django, the package and its dependencies -- for hours
+# the token handed to gh alone, and out of the environment Django and the
+# package's dependencies inherit: tidiness, not a wall -- this shell's own
+# /proc/<pid>/environ still holds it for the same user (contents:read only)
 TOKEN=${GH_TOKEN:-}
 unset GH_TOKEN
 gh_() { GH_TOKEN=$TOKEN gh "$@"; }
