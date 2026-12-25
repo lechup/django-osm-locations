@@ -197,8 +197,10 @@ relation's id; with a point of the same house it is the outline the house
 stands at. A multipolygon without `building` is grounds rather than a house
 -- a school's, an industrial estate -- and is not read, nor a `type=site`,
 `type=building` or `type=boundary` relation: a parish with its office's
-address would stand out in the fields. Packs built before 0.4.28 have no
-addresses on relations.
+address would stand out in the fields. The area manager wants the extract
+sorted by type and id, as Geofabrik's are; one that is not is read again
+without them, with a warning (`osmium sort` makes it so). Packs built before
+0.4.28 have no addresses on relations.
 
 How addresses are searched and ordered is in the [API](api.md#addresses).
 

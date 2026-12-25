@@ -1818,14 +1818,32 @@ class BaseImporter(object):
         fields), and the area manager assembles those alone from their
         member ways in this pass, handing each on as its last way goes by.
         It builds an area of every closed way too, which is dropped at once
-        by its id: nothing is queued, whatever the extract.
+        by its id: nothing is queued, whatever the extract. The area manager
+        wants the extract sorted by type and id, as Geofabrik's are; one that
+        is not is read again without them.
         """
         start = datetime.now()
         print("Reading Addresses %s ..." % start)
         osmium = _load_osmium()
 
+        try:
+            kept = self._read_addresses(osmium, relations=True)
+        except RuntimeError as exc:
+            if 'out of order' not in str(exc):
+                raise
+            # what was read is written again: the writers keep the last of each id
+            print("The extract is not sorted by id (%s): read again without the addresses on "
+                  "buildings drawn as multipolygons; `osmium sort` it to have them." % exc)
+            kept = self._read_addresses(osmium, relations=False)
+
+        self._flush_writes()
+        end = datetime.now()
+        print("Addresses read: %s, took: %s! (%d kept)\n" % (end, end - start, kept))
+
+    def _read_addresses(self, osmium, relations):
+        """One pass over the extract's addresses, those on buildings drawn as multipolygons with them."""
         kept = 0
-        manager, buildings = self._address_relations(osmium)
+        manager, buildings = self._address_relations(osmium) if relations else (None, [])
         outlines = []
         with _location_index() as storage:
             processor = osmium.FileProcessor(
@@ -1844,10 +1862,7 @@ class BaseImporter(object):
                     kept += self._keep_relation_address(*outlines.pop())
             while outlines:
                 kept += self._keep_relation_address(*outlines.pop())
-
-        self._flush_writes()
-        end = datetime.now()
-        print("Addresses read: %s, took: %s! (%d kept)\n" % (end, end - start, kept))
+        return kept
 
     def _address_relations(self, osmium):
         """The area manager after its first pass, and the ids of the buildings it is to assemble."""

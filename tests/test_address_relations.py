@@ -89,3 +89,26 @@ def test_a_parish_is_not_its_office(written):
 
 def test_grounds_are_not_a_building(written):
     assert 9 not in [value for _, field, value, _ in written if field == 'relation_osm_id']
+
+
+def test_an_extract_not_sorted_by_id_is_read_without_them(tmp_path, monkeypatch, capsys):
+    """libosmium's area manager raises on ways out of order; the addresses still come."""
+    from django_osm_locations.management.commands.importers.poland import PolandImporter
+
+    path = str(tmp_path / 'unsorted.osm.pbf')
+    writer = osmium.SimpleWriter(path)
+    for node in square(1, 19.0, 50.0) + square(11, 19.01, 50.0):
+        writer.add(node)
+    writer.add(Way(id=7, nodes=[1, 2, 3, 4, 1], tags={'building': 'yes', 'addr:housenumber': '1', 'addr:street': 'Lipowa'}))
+    writer.add(Way(id=2, nodes=[11, 12, 13, 14, 11]))
+    writer.add(Relation(id=5, members=[('w', 2, 'outer')], tags={
+        'type': 'multipolygon', 'building': 'church', 'addr:housenumber': '2', 'addr:street': 'Lipowa'}))
+    writer.close()
+    importer = PolandImporter('polska', path)
+    importer.country_boundary = None
+    rows = []
+    monkeypatch.setattr(importer, '_upsert', lambda model, field, value, defaults: rows.append((field, value)))
+    monkeypatch.setattr(importer, '_flush_writes', lambda: None)
+    importer.import_addresses()
+    assert ('way_osm_id', 7) in rows and ('relation_osm_id', 5) not in rows
+    assert 'not sorted by id' in capsys.readouterr().out
