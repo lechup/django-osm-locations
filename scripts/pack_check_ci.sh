@@ -18,6 +18,8 @@ REPO=${REPO:-lechup/django-osm-locations}
 OPENSEARCH=${OPENSEARCH:-http://localhost:59201}
 SNAPSHOTS=${SNAPSHOTS:-/mnt/snapshots}
 DOWNLOADS=${DOWNLOADS:-/mnt/downloads}
+# a run of its own: the checks append, and the old pack replays samples found there
+rm -rf "${DIR:?}"
 mkdir -p "$DIR"
 # the token handed to gh alone, and out of the environment Django and the
 # package's dependencies inherit: tidiness, not a wall -- this shell's own
