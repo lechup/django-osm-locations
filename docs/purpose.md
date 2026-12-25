@@ -46,25 +46,28 @@ restriction:
 search is answered: prefixes, missing diacritics (`krakow` finds Kraków),
 typos (`Warszwa` finds Warszawa), and house numbers with postcodes.
 
-Where Google gives a `place_id`, a location here is identified by its type,
-its country and its slug, as in `/api/streets/dale/?within=polska`. A slug is
-unique within one country and type, not across countries, and in the United
-States only within a state. A slug that two of them share is answered with
-409 and its candidates, with several countries loaded or with only the
-United States, and `within` chooses between them (see [Slugs](api.md#slugs)).
-So a reference stored to come back to keeps the country's slug too, and for
-a US location the state's, from `ancestry_slugs`, which `fields=suggest`
-leaves out (see [Responses](api.md#responses) for asking for it by name).
+Where Google gives a `place_id`, a location here has its type and its slug,
+as in `/api/streets/dale/?within=polska`. A slug is unique within one country
+and type, not across countries, and in the United States only within a
+state. A slug that two of them share is answered with 409 and its candidates,
+with several countries loaded or with only the United States. `within`, an
+ancestor's slug, chooses between them: the country's, or for a US location
+the state's, from `ancestry_slugs`, which `fields=suggest` leaves out (see
+[Slugs](api.md#slugs)). A country, or a state asked for by its own slug,
+needs no `within`, as a location is not its own ancestor.
 
-Slugs are readable, but a namesake's slug can change from one pack to the
-next: between two builds of Poland in December 2026, 15,715 of its 105,194
-places changed slug. A pack built with 0.4.22 or later from the slugs of the
-pack before it keeps, on each document, the slugs earlier packs gave it, in
-`former_slugs`. The optional old-slug middleware then answers a link to one
-of them with a 301 (see
-[Slugs that move between packs](data-model.md#slugs-that-move-between-packs)).
-Packs built earlier have no `former_slugs`; the pack index gives the version
-each was built with (see [What an older pack lacks](packs.md#what-an-older-pack-lacks)).
+A slug is not an id for good, though. A namesake's slug can change from one
+pack to the next: between two builds of Poland in December 2026, 15,715 of
+its 105,194 places changed slug. A slug that moved may now be another
+location's, and a link to it then answers with that one. Only a slug no
+location holds any more is redirected. In packs built with 0.4.22 or later
+from the slugs of the pack before, each document keeps the slugs that earlier
+packs gave it in `former_slugs`, and the optional old-slug middleware answers
+a link to one of them with a 301 (see
+[Slugs that move between packs](data-model.md#slugs-that-move-between-packs)
+and [What an older pack lacks](packs.md#what-an-older-pack-lacks)). A
+reference kept across packs stores the location's `osm` ids beside its slug,
+to check against what comes back.
 
 ## Why run it yourself
 
