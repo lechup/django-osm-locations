@@ -201,22 +201,24 @@ def run(iso, out_path, samples_path=None, strict_city=True):
 
     seen = [0]
     client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {})
+    # the check's own queries -- samples, counts -- ask again as configured, as they always did
+    own = {'max_retries': client.get('max_retries', 3)}
     # nothing sent again either: a retry the transport made, of a 503 or a
     # reset connection, would be a whole answer here with a failure in its time
     client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False,
                   max_retries=0, transport_class=counting_transport(seen, client.get('transport_class')))
     with override_settings(LOCATIONS_SEARCH_TIMEOUT=check_limit(search_timeout()),
                            LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
-        return _run(iso, out_path, samples_path, strict_city, seen)
+        return _run(iso, out_path, samples_path, strict_city, seen, own)
 
 
-def _run(iso, out_path, samples_path, strict_city, seen=(0,)):
+def _run(iso, out_path, samples_path, strict_city, seen=(0,), own=None):
     ISO = iso
     #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
     STRICT_CITY = strict_city
     prefix = get_index_prefix()
     # the check's own queries ask again on a timeout, as they always did
-    client = get_client(timeout=120, retry_on_timeout=True)
+    client = get_client(timeout=120, retry_on_timeout=True, **(own or {}))
     factory = RequestFactory()
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []

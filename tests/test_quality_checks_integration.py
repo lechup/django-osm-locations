@@ -105,6 +105,18 @@ class TestTheAPICheck:
         assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False and c['max_retries'] == 0
                                for c in clients)
 
+    def test_the_checks_own_queries_ask_again(self, tmp_path, monkeypatch):
+        # samples and counts on 20 million addresses: a timeout is asked again
+        made, real = [], api_check.get_client
+
+        def client(**overrides):
+            made.append(overrides)
+            return real(**overrides)
+
+        monkeypatch.setattr(api_check, 'get_client', client)
+        api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
+        assert made == [{'timeout': 120, 'retry_on_timeout': True, 'max_retries': 3}]
+
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')
         api_check.run('pl', out, samples_path=str(tmp_path / 'samples-api.json'))
