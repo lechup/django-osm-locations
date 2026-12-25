@@ -346,10 +346,10 @@ the capital, cities by their other names, districts, streets and addresses
 everyone knows there, and the ways people there type an address -- "Str." for
 Straße, "1e" for Eerste, a street of Brussels in one of its two languages, the
 number before the street in Britain. A new failure among them holds a pack, as
-one among the API's other fixed questions does. An answer the API cut short at
-its time limit (`LOCATIONS_SEARCH_TIMEOUT`, 2 s) is not judged: it is what was
-found in the time, not what the pack holds. Its row says `timed_out`, and the
-verdict notes how many answers timed out.
+one among the API's other fixed questions does. The API is asked with no time
+limit (`LOCATIONS_SEARCH_TIMEOUT`): an answer cut short at it is what was
+found in the time, not what the pack holds. How long the answers took is in
+the `latency` rows.
 
 `locations_check_geonames` looks for every town of GeoNames over 1,000 people
 (`cities500.txt`, from download.geonames.org/export/dump/) in each pack's dump;
@@ -360,7 +360,7 @@ the old one had, or whose regions or municipalities cover less than 99.5% of
 the country (`locations_check_coverage`, which the build runs after the clip;
 without its report in the directory the pack is held as not measured). It
 prints PUBLISH or HOLD with the reasons and writes `quality.json` beside the
-checks: counts, GeoNames, the API's failures by area and answers timed out, searches found first
+checks: counts, GeoNames, the API's failures by area, searches found first
 and in the first twenty, coverage, how long each step of the build took -- of
 the new pack and of the old -- and the verdict.
 

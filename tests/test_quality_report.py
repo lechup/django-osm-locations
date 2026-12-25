@@ -65,13 +65,6 @@ class TestTheNumbers:
         api = quality(tmp_path, api_new=new)['api']
         assert (api['asked'], api['judged'], api['fails']) == (39, 38, 1)
         assert api['fails_by_area'] == {'cities': 1}
-        assert api['timed_out'] == 0
-
-    def test_the_api_answers_that_timed_out(self, tmp_path):
-        new = api_rows()
-        new[1] = dict(new[1], ok=None, timed_out=['/api/addresses/ 2022 ms'])
-        api = quality(tmp_path, api_new=new)['api']
-        assert (api['judged'], api['fails'], api['timed_out']) == (36, 0, 1)
 
     def test_search(self, tmp_path):
         search = quality(tmp_path)['search']
