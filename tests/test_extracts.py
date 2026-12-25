@@ -4,6 +4,8 @@ Two extracts read as one: Spain's Canary Islands come from Africa's.
 The merge has to keep each file's order, write a shared object once, and do it
 without holding either file in memory.
 """
+import os
+
 import pytest
 
 osmium = pytest.importorskip('osmium')
@@ -245,3 +247,20 @@ class TestTheyKeepSayingTheyAreSorted:
         out = str(tmp_path / 'corner.osm.pbf')
         cut_extract(whole, (0.0, -1.0, 1.0, 1.0), out)
         assert is_sorted(out)
+
+    def test_one_written_before_it_said_so_is_written_again(self, tmp_path):
+        """A merge from before 0.4.28 would keep the importer from the addresses on multipolygons."""
+        from django_osm_locations.utils.extracts import is_sorted
+
+        one = self.sorted_extract(tmp_path / 'one.osm.pbf', [node(1)])
+        out = extract(tmp_path / 'merged.osm.pbf', [node(1)])
+        os.utime(out, (os.path.getmtime(one) + 10,) * 2)
+        assert is_stale(out, [one])
+        merge_extracts([one], out)
+        assert is_sorted(out) and not is_stale(out, [one])
+
+    def test_not_from_sources_that_do_not_say_so(self, tmp_path):
+        one = extract(tmp_path / 'one.osm.pbf', [node(1)])
+        out = extract(tmp_path / 'merged.osm.pbf', [node(1)])
+        os.utime(out, (os.path.getmtime(one) + 10,) * 2)
+        assert not is_stale(out, [one])
