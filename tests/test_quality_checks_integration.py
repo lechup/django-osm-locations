@@ -84,10 +84,23 @@ class TestTheAPICheck:
             given.append(real())
             return given[-1]
 
+        from django.conf import settings as live
+
+        from django_osm_locations.api import views
+
+        clients, real_client = [], views.get_client
+
+        def client(*args, **kwargs):
+            clients.append(dict(live.LOCATIONS_OPENSEARCH_CLIENT_KWARGS))
+            return real_client(*args, **kwargs)
+
         monkeypatch.setattr(queries, 'search_timeout', seen)
+        monkeypatch.setattr(views, 'get_client', client)
         api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
-        assert given and set(given) == {api_check.CHECK_SEARCH_TIMEOUT}
+        assert set(given) == {api_check.CHECK_SEARCH_TIMEOUT}
         assert queries.search_timeout() == '2s'
+        # a request of several 10 s searches is waited for, and not sent again
+        assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False for c in clients)
 
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')

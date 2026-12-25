@@ -19,6 +19,7 @@ import re
 import time
 import unicodedata
 
+from django.conf import settings
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
@@ -110,8 +111,36 @@ def no_repeats(path):
 #: million addresses counted to 16 in 2022 ms of the 2 s, on the build
 #: machine under load, and listed whole in 1275 ms the next morning. Ten
 #: seconds is room for that and more; an answer slower still is a problem
-#: of the pack's, judged as it comes. Each search is bounded, so the check is.
+#: of the pack's, judged as it comes. A limit set longer, or none, is kept.
 CHECK_SEARCH_TIMEOUT = '10s'
+
+#: The views' client while the check asks: a request of several searches of
+#: 10 s each (the folded forms' msearch is up to eight) outlasts its 30 s, and
+#: is not sent again on a timeout -- a cluster that slow ends the check.
+CHECK_CLIENT_TIMEOUT = 300
+
+#: OpenSearch's time units, in seconds.
+UNITS = {'nanos': 1e-9, 'micros': 1e-6, 'ms': 1e-3, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}
+
+
+def seconds(value):
+    """A time value as OpenSearch reads it -- '2s', '500ms' -- in seconds; None where it is not one."""
+    found = re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*(nanos|micros|ms|s|m|h|d)\s*', str(value or ''))
+    return float(found.group(1)) * UNITS[found.group(2)] if found else None
+
+
+def check_limit(configured):
+    """
+    The search limit the check asks with: CHECK_SEARCH_TIMEOUT, or the one
+    configured where that is longer, or none (None, '') -- the check never
+    cuts an answer the API would give whole. One not understood is kept.
+    """
+    if not configured:
+        return configured
+    given = seconds(configured)
+    if given is None or given >= seconds(CHECK_SEARCH_TIMEOUT):
+        return configured
+    return CHECK_SEARCH_TIMEOUT
 
 
 def run(iso, out_path, samples_path=None, strict_city=True):
@@ -124,9 +153,15 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     districts, streets and addresses are sampled from the city itself, not
     from whatever shares its slug.
 
-    The API is asked with CHECK_SEARCH_TIMEOUT for its time limit.
+    The API is asked with the limit check_limit gives, its client waiting
+    CHECK_CLIENT_TIMEOUT.
     """
-    with override_settings(LOCATIONS_SEARCH_TIMEOUT=CHECK_SEARCH_TIMEOUT):
+    from ..api.queries import search_timeout
+
+    client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {})
+    client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False)
+    with override_settings(LOCATIONS_SEARCH_TIMEOUT=check_limit(search_timeout()),
+                           LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
         return _run(iso, out_path, samples_path, strict_city)
 
 
@@ -135,7 +170,8 @@ def _run(iso, out_path, samples_path, strict_city):
     #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
     STRICT_CITY = strict_city
     prefix = get_index_prefix()
-    client = get_client(timeout=120)
+    # the check's own queries ask again on a timeout, as they always did
+    client = get_client(timeout=120, retry_on_timeout=True)
     factory = RequestFactory()
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
