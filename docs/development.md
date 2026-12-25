@@ -283,6 +283,23 @@ settings: the local stack's PostGIS was sitting on 7.8 GB of page cache from
 the first run, and OpenSearch on 3.8 GB that an import never touches
 (September 2026).
 
+Reading addresses on buildings drawn as multipolygon relations as well, the
+address pass alone, without the database, with the node index on disk,
+before and after one beside the other on a machine busy with other work
+(December 2026, 0.4.27 against the change):
+
+| Extract | Addresses on relations | Private memory | RSS, index pages included | Time |
+|---|---:|---|---|---|
+| Poland, 2.1 GB | 3,250 | 115 → 146 MB | 3.80 → 3.84 GB | 4:53 → 6:09 |
+| Germany, 4.9 GB | 13,108 | 101 → 132 MB | 6.89 → 6.94 GB | 12:42 → 16:22 |
+
+The time added is a first pass over the relations, and the area manager
+building an area of every closed way, each dropped at once by its id. An
+earlier version, which let `FileProcessor.with_areas` queue every closed
+way's area until the next address came by, took 2:25 → 3:56–4:59 for Poland
+on a quieter machine, and its memory grew with a run of buildings without an
+address.
+
 ### Slugs
 
 - On the Isle of Man, 6 of 90 places carried a population in OSM, and all

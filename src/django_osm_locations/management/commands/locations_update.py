@@ -1,8 +1,10 @@
 import os
+from urllib.parse import urlparse
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
+from ...utils.extracts import SORTED, is_sorted
 from .importers import get_importer
 from .locations_import import Command as ImportCommand
 
@@ -18,6 +20,21 @@ def _load_replication():
         ) from exc
     return utils, ReplicationServer
 
+
+
+def _stays_sorted(path, url):
+    """
+    Whether the updated extract is to say it is sorted, as the import wants to
+    read the addresses on multipolygons (see import_addresses). The diffs are
+    merged in order, so a sorted extract stays so, but pyosmium writes a new
+    header, with the replication keys alone: one an update before 0.4.28
+    wrote has lost the word. Geofabrik's are sorted, so one updated from
+    their server is too.
+    """
+    if is_sorted(path):
+        return True
+    host = urlparse(url or '').hostname or ''
+    return host == 'geofabrik.de' or host.endswith('.geofabrik.de')
 
 class Command(BaseCommand):
     """
@@ -138,6 +155,7 @@ class Command(BaseCommand):
                     path, outfile, header.sequence + 1,
                     max_size=options['max_size'],
                     outformat='pbf',
+                    extra_headers={'sorting': SORTED} if _stays_sorted(path, header.url) else None,
                 )
             finally:
                 server.close()

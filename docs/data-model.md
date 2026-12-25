@@ -186,6 +186,27 @@ million for Poland, more than the import can afford to hold. The pass re-reads
 the extract once the country border is known, so each address is filtered as
 it arrives and nothing is kept.
 
+A building drawn as a multipolygon relation carries its address on the
+relation, and landmarks often are: a church, a bank, a museum. The pass reads
+those too. A first pass over the relations picks the multipolygons with a
+house number and a `building` tag, and the pass that reads the addresses
+assembles their outlines from their member ways (`osmium`'s area manager),
+each as its last way goes by. Such an address stands at the average of its
+largest outer ring, not between buildings drawn as one, and keeps the
+relation's id; with a point of the same house it is the outline the house
+stands at. A multipolygon without `building` is grounds rather than a house
+-- a school's, an industrial estate -- and is not read, nor a `type=site`,
+`type=building` or `type=boundary` relation: a parish with its office's
+address would stand out in the fields. The area manager wants the extract
+sorted by type and id, one version of each object, and stops halfway through
+one that is not, so they are read only from an extract whose header says it
+is: Geofabrik's do, and the merged and cut extracts written from them do from
+0.4.28 (one written before is written again: it counts as out of date), and
+`locations_update` keeps saying it of an extract it brings up to date. From any other,
+a file edited by hand or an Overpass export, they are left out with a warning;
+`osmium sort` makes it one. Packs built before 0.4.28 have no addresses on
+relations.
+
 How addresses are searched and ordered is in the [API](api.md#addresses).
 
 ## Population

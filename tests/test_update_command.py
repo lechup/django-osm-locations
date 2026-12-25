@@ -60,6 +60,13 @@ def replication():
 
 
 @pytest.fixture(autouse=True)
+def sorted_extract():
+    """The stand-in extract is no pbf to read a header of: whether it says it is sorted is set here."""
+    with mock.patch('{}.is_sorted'.format(UPDATE), return_value=False) as is_sorted:
+        yield is_sorted
+
+
+@pytest.fixture(autouse=True)
 def no_country_indexes():
     """The check of what a rebuild would evict reads the cluster: see TestTheRebuildIsChecked."""
     with mock.patch('{}.Command._check_the_rebuild'.format(UPDATE)) as check:
@@ -148,6 +155,26 @@ class TestUpdate:
         run('isle-of-man')
         assert server.apply_diffs_to_file.call_args[0][2] == 101, \
             'should resume at the sequence after the one in the file'
+
+    def test_a_sorted_extract_still_says_so(self, extract, replication, sorted_extract):
+        """The import reads the addresses on multipolygons only from an extract that says it is sorted."""
+        server, _ = replication
+        sorted_extract.return_value = True
+        run('isle-of-man')
+        assert server.apply_diffs_to_file.call_args.kwargs['extra_headers'] == {'sorting': 'Type_then_ID'}
+
+    def test_one_an_update_from_geofabrik_wrote_says_so_again(self, extract, replication):
+        """An update before 0.4.28 wrote a header with the replication keys alone."""
+        server, utils = replication
+        utils.get_replication_header.return_value = FakeHeader(
+            url='https://download.geofabrik.de/europe/isle-of-man-updates')
+        run('isle-of-man')
+        assert server.apply_diffs_to_file.call_args.kwargs['extra_headers'] == {'sorting': 'Type_then_ID'}
+
+    def test_one_that_did_not_does_not(self, extract, replication):
+        server, _ = replication
+        run('isle-of-man')
+        assert server.apply_diffs_to_file.call_args.kwargs['extra_headers'] is None
 
     def test_writes_to_a_temporary_file_with_a_known_extension(self, extract, replication):
         """libosmium picks the output format from the extension."""

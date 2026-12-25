@@ -1615,7 +1615,8 @@ class Command(BaseCommand):
             FROM (
                 SELECT id, {slug} AS slug,
                        CASE WHEN {unlinked} THEN street_name ELSE '' END AS named,
-                       center, way_osm_id IS NOT NULL AS outline, postcode,
+                       center, (way_osm_id IS NOT NULL OR relation_osm_id IS NOT NULL) AS outline,
+                       postcode,
                        count(*) OVER (PARTITION BY {slug},
                                       CASE WHEN {unlinked} THEN street_name ELSE '' END) AS n
                 FROM "locations_address" a2

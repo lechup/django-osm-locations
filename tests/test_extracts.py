@@ -4,6 +4,8 @@ Two extracts read as one: Spain's Canary Islands come from Africa's.
 The merge has to keep each file's order, write a shared object once, and do it
 without holding either file in memory.
 """
+import os
+
 import pytest
 
 osmium = pytest.importorskip('osmium')
@@ -205,3 +207,73 @@ class TestBordersOnly:
         assert importer.is_border_relation({'boundary': 'administrative', 'admin_level': '6'})
         assert not importer.is_border_relation({'boundary': 'administrative', 'admin_level': '8'})
         assert get_importer('poland').borders_from is None
+
+
+class TestTheyKeepSayingTheyAreSorted:
+    """The importer reads addresses on multipolygons only from an extract that says it is sorted."""
+
+    @staticmethod
+    def sorted_extract(path, objects):
+        header = osmium.io.Header()
+        header.set('sorting', 'Type_then_ID')
+        writer = osmium.SimpleWriter(str(path), header=header)
+        for obj in objects:
+            writer.add(obj)
+        writer.close()
+        return str(path)
+
+    def test_a_merge_of_sorted_extracts_says_so(self, tmp_path):
+        from django_osm_locations.utils.extracts import is_sorted
+
+        one = self.sorted_extract(tmp_path / 'one.osm.pbf', [node(1), node(3)])
+        two = self.sorted_extract(tmp_path / 'two.osm.pbf', [node(2)])
+        out = str(tmp_path / 'merged.osm.pbf')
+        merge_extracts([one, two], out)
+        assert is_sorted(one) and is_sorted(out)
+
+    def test_not_where_one_of_them_does_not(self, tmp_path):
+        from django_osm_locations.utils.extracts import is_sorted
+
+        one = self.sorted_extract(tmp_path / 'one.osm.pbf', [node(1)])
+        two = extract(tmp_path / 'two.osm.pbf', [node(2)])
+        out = str(tmp_path / 'merged.osm.pbf')
+        merge_extracts([one, two], out)
+        assert not is_sorted(two) and not is_sorted(out)
+
+    def test_a_cut_says_so(self, tmp_path):
+        from django_osm_locations.utils.extracts import is_sorted
+
+        whole = self.sorted_extract(tmp_path / 'whole.osm.pbf', [node(1, x=0.5), node(2, x=5.0)])
+        out = str(tmp_path / 'corner.osm.pbf')
+        cut_extract(whole, (0.0, -1.0, 1.0, 1.0), out)
+        assert is_sorted(out)
+
+    def test_one_written_before_it_said_so_is_written_again(self, tmp_path):
+        """A merge from before 0.4.28 would keep the importer from the addresses on multipolygons."""
+        from django_osm_locations.utils.extracts import is_sorted
+
+        one = self.sorted_extract(tmp_path / 'one.osm.pbf', [node(1)])
+        out = extract(tmp_path / 'merged.osm.pbf', [node(1)])
+        os.utime(out, (os.path.getmtime(one) + 10,) * 2)
+        assert is_stale(out, [one])
+        merge_extracts([one], out)
+        assert is_sorted(out) and not is_stale(out, [one])
+
+    def test_by_what_it_is_written_from(self, tmp_path):
+        """The borders are written from the country's extract, newer than them or not."""
+        country = extract(tmp_path / 'us.osm.pbf', [node(1)])
+        neighbour = self.sorted_extract(tmp_path / 'yukon.osm.pbf', [node(2)])
+        out = extract(tmp_path / 'borders.osm.pbf', [node(1)])
+        os.utime(out, (os.path.getmtime(neighbour) + 10,) * 2)
+        assert is_stale(out, [neighbour])
+        assert not is_stale(out, [neighbour], sorted_from=[country, neighbour])
+
+    def test_nothing_to_go_by_says_nothing(self, tmp_path):
+        out = extract(tmp_path / 'borders.osm.pbf', [node(1)])
+        assert not is_stale(out, [])
+
+    def test_not_from_sources_that_do_not_say_so(self, tmp_path):
+        one = extract(tmp_path / 'one.osm.pbf', [node(1)])
+        out = extract(tmp_path / 'merged.osm.pbf', [node(1)])
+        os.utime(out, (os.path.getmtime(one) + 10,) * 2)
+        assert not is_stale(out, [one])

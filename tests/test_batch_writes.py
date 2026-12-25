@@ -146,6 +146,7 @@ class TestWritersAreNotDeclaredInAdvance:
     @pytest.mark.parametrize('model_name,field', [
         ('Address', 'node_osm_id'),
         ('Address', 'way_osm_id'),
+        ('Address', 'relation_osm_id'),
         ('Place', 'relation_osm_id'),
         ('Place', 'way_osm_id'),
         ('Place', 'node_osm_id'),
