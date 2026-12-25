@@ -73,6 +73,7 @@ class TestTheAPICheck:
         assert country[0]['ok'] is True
 
     def test_the_api_is_asked_with_the_checks_time_limit(self, tmp_path, monkeypatch, settings):
+        monkeypatch.setenv('LOCATIONS_CHECK_TIMES', '1')
         # de-2026-12-25: 20 million addresses counted to 16 in the API's 2 s
         from django_osm_locations.api import queries
 
@@ -101,7 +102,8 @@ class TestTheAPICheck:
         assert given[0] == '2s'
         assert given[1:] and set(given[1:]) == {api_check.CHECK_SEARCH_TIMEOUT}
         assert queries.search_timeout() == '2s'
-        # a request of several 10 s searches is waited for, and not sent again
+        # a request of several 10 s searches is waited for, and not sent
+        # again where times are judged
         assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False and c['max_retries'] == 0
                                for c in clients)
 

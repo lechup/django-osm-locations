@@ -15,6 +15,7 @@ Run by ``locations_check_pack``; it was ``api_check.py`` beside the run.
 """
 import json
 import math
+import os
 import re
 import time
 import unicodedata
@@ -116,7 +117,7 @@ CHECK_SEARCH_TIMEOUT = '10s'
 
 #: The views' client while the check asks: a request of several searches of
 #: 10 s each (the folded forms' msearch is up to eight) outlasts its 30 s, and
-#: is sent once: a cluster that slow, or failing a request, ends the check.
+#: is not sent again on a timeout -- a cluster that slow ends the check.
 CHECK_CLIENT_TIMEOUT = 300
 
 #: OpenSearch's time units, in seconds.
@@ -203,10 +204,14 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {})
     # the check's own queries -- samples, counts -- ask again as configured, as they always did
     own = {'max_retries': client.get('max_retries', 3)}
-    # nothing sent again either: a retry the transport made, of a 503 or a
-    # reset connection, would be a whole answer here with a failure in its time
     client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False,
-                  max_retries=0, transport_class=counting_transport(seen, client.get('transport_class')))
+                  transport_class=counting_transport(seen, client.get('transport_class')))
+    if os.environ.get('LOCATIONS_CHECK_TIMES'):
+        # where the times are judged (the pack-check workflow): nothing sent
+        # again, as a retry the transport made of a 503 or a reset connection
+        # would be timed as a whole answer. The queue's checks judge no times,
+        # and keep the retries that let a blip pass.
+        client['max_retries'] = 0
     with override_settings(LOCATIONS_SEARCH_TIMEOUT=check_limit(search_timeout()),
                            LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
         return _run(iso, out_path, samples_path, strict_city, seen, own)

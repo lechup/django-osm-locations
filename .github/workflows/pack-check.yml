@@ -48,6 +48,8 @@ jobs:
       # two runs of de-2026-12-25 on it: search p95 1.00x, the other
       # endpoints' few answers 0.73x to 1.00x (the user's rule, 2026-12-25)
       SEARCH_P95_AT_MOST: "1.5"
+      # the API check's views send no request again: a retry is timed as a whole answer
+      LOCATIONS_CHECK_TIMES: "1"
       OLD: ${{ inputs.old }}
       NEW: ${{ inputs.new }}
     steps:

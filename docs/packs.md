@@ -393,7 +393,10 @@ only.
 
 It is run once the new pack is public, as a draft is not downloaded by its
 tag, and before the release it replaces is deleted: the old release goes only
-when the run passes (see Publishing a pack).
+when the run passes (see Publishing a pack). It sets `LOCATIONS_CHECK_TIMES`,
+under which the API check's views send no request again: a request retried
+after a 503 or a reset connection would be timed as a whole answer. The
+build machine's checks, which judge no times, keep the client's retries.
 
 ```sh
 gh workflow run pack-check.yml -f old=de-2026-12-14 -f new=de-2026-12-25
@@ -421,8 +424,9 @@ gh release create pl-2026-12-22 dist/snapshots/pl-2026-12-22/* --latest=false \
 python3 scripts/pack_quality.py upload pl-2026-12-22 check/pl/quality.json
 gh release download pl-2026-12-22 -D verify/pl-2026-12-22          # what was uploaded ...
 (cd verify/pl-2026-12-22 && sha256sum -c SHA256SUMS)               # ... checks: only then
-gh workflow run pack-check.yml -f old=pl-2026-12-17 -f new=pl-2026-12-22   # and once it passes
-gh release delete pl-2026-12-17 --cleanup-tag                      # the pack it replaces
+gh workflow run pack-check.yml -f old=pl-2026-12-17 -f new=pl-2026-12-22   # prints the run's URL
+gh run watch <run id> --exit-status \
+    && gh release delete pl-2026-12-17 --cleanup-tag               # the pack it replaces, once it passed
 scripts/pack_index.py --publish                                    # last: the index of what is there
 ```
 
