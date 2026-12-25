@@ -15,6 +15,7 @@ Run by ``locations_check_pack``; it was ``api_check.py`` beside the run.
 """
 import json
 import math
+import os
 import re
 import time
 import unicodedata
@@ -143,6 +144,45 @@ def check_limit(configured):
     return CHECK_SEARCH_TIMEOUT
 
 
+def not_whole(answer):
+    """
+    How many of an OpenSearch answer's searches came back without all of it:
+    one cut short at the time limit (``timed_out``), one some shards failed
+    (``_shards.failed``), each of an msearch's, and an msearch's search that
+    failed whole (``error``). The views answer 200 with what was found, at
+    another time than a whole answer's -- sooner, or at the limit -- and the
+    stages of a search may replace one so that no payload says it.
+    """
+    if not isinstance(answer, dict):
+        return 0
+    if isinstance(answer.get('responses'), list):
+        return sum('error' in one or not_whole(one) for one in answer['responses'] if isinstance(one, dict))
+    return int(bool(answer.get('timed_out') or (answer.get('_shards') or {}).get('failed')))
+
+
+def counting_transport(seen, base=None):
+    """
+    A Transport counting into ``seen[0]`` what the cluster did not answer
+    whole (not_whole), and each request that raised -- a view may catch it
+    and answer without (the ancestors' names of ``lang=``). For the views'
+    client, as ``transport_class``, which get_client passes on; ``base``,
+    the one configured, is kept under it.
+    """
+    from opensearchpy import Transport
+
+    class Counting(base or Transport):
+        def perform_request(self, *args, **kwargs):
+            try:
+                answer = super().perform_request(*args, **kwargs)
+            except Exception:
+                seen[0] += 1
+                raise
+            seen[0] += not_whole(answer)
+            return answer
+
+    return Counting
+
+
 def run(iso, out_path, samples_path=None, strict_city=True):
     """
     Check the pack loaded under this app's index prefix and append a record
@@ -154,24 +194,36 @@ def run(iso, out_path, samples_path=None, strict_city=True):
     from whatever shares its slug.
 
     The API is asked with the limit check_limit gives, its client waiting
-    CHECK_CLIENT_TIMEOUT.
+    CHECK_CLIENT_TIMEOUT and counting the searches not answered whole
+    (counting_transport): an answer that holds one is an error in the
+    latency rows.
     """
     from ..api.queries import search_timeout
 
+    seen = [0]
     client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {})
-    client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False)
+    # the check's own queries -- samples, counts -- ask again as configured, as they always did
+    own = {'max_retries': client.get('max_retries', 3)}
+    client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False,
+                  transport_class=counting_transport(seen, client.get('transport_class')))
+    if os.environ.get('LOCATIONS_CHECK_TIMES'):
+        # where the times are judged (the pack-check workflow): nothing sent
+        # again, as a retry the transport made of a 503 or a reset connection
+        # would be timed as a whole answer. The queue's checks judge no times,
+        # and keep the retries that let a blip pass.
+        client['max_retries'] = 0
     with override_settings(LOCATIONS_SEARCH_TIMEOUT=check_limit(search_timeout()),
                            LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
-        return _run(iso, out_path, samples_path, strict_city)
+        return _run(iso, out_path, samples_path, strict_city, seen, own)
 
 
-def _run(iso, out_path, samples_path, strict_city):
+def _run(iso, out_path, samples_path, strict_city, seen=(0,), own=None):
     ISO = iso
     #: sample a city's districts, streets and addresses from the city, not from whatever shares its slug
     STRICT_CITY = strict_city
     prefix = get_index_prefix()
     # the check's own queries ask again on a timeout, as they always did
-    client = get_client(timeout=120, retry_on_timeout=True)
+    client = get_client(timeout=120, retry_on_timeout=True, **(own or {}))
     factory = RequestFactory()
     out = open(out_path, 'a', encoding='utf-8')
     latencies = []
@@ -180,10 +232,12 @@ def _run(iso, out_path, samples_path, strict_city):
         """(status, payload, ms) for a GET through the real URLconf."""
         match = resolve(path)
         request = factory.get(path, {k: v for k, v in params.items() if v is not None})
+        before = seen[0]
         started = time.perf_counter()
         response = match.func(request, *match.args, **match.kwargs)
         ms = (time.perf_counter() - started) * 1000
-        latencies.append((path.split('/')[2], ms))
+        cut = isinstance(response.data, dict) and bool(response.data.get('timed_out') or response.data.get('partial'))
+        latencies.append((path.split('/')[2], ms, response.status_code >= 500 or cut or seen[0] > before))
         return response.status_code, response.data, ms
 
     def results(path='/api/search/', **params):
@@ -569,13 +623,18 @@ def _run(iso, out_path, samples_path, strict_city):
 
     # -- latency --------------------------------------------------------------------
 
-    by_kind = {}
-    for kind, ms in latencies:
+    # errors: the answers of 500 and up, and those the cluster did not answer
+    # whole (counting_transport) -- they come back at other times than whole
+    # answers, and a time is judged only where there are none (pack_latency.py)
+    by_kind, errors = {}, {}
+    for kind, ms, failed in latencies:
         by_kind.setdefault(kind, []).append(ms)
+        errors[kind] = errors.get(kind, 0) + failed
     for kind, values in sorted(by_kind.items()):
         values.sort()
         record('latency', kind, None, None, detail={
             'n': len(values), 'p50': round(values[len(values) // 2], 1),
-            'p95': round(values[int(len(values) * 0.95)], 1), 'max': round(values[-1], 1)})
+            'p95': round(values[int(len(values) * 0.95)], 1), 'max': round(values[-1], 1),
+            'errors': errors[kind]})
     out.close()
     samples.save()

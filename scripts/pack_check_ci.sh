@@ -10,6 +10,12 @@
 # are its slowest, and the old pack would be measured cold and the new one
 # warm. The pass kept asks only the samples, drawn by the old pack's warm pass,
 # so the two packs' measured passes ask the same things the same way.
+#
+# A pack's times judge nothing where its answers are not whole, and a search
+# whose shards failed answers 200 with what the others found, fast. So the
+# script fails -- and the old release is kept -- when a restore is not green
+# in 30 minutes, or when the cluster turned a search away (the search thread
+# pool's rejections) or a circuit breaker tripped during a measured pass.
 # The cluster on $OPENSEARCH reads $SNAPSHOTS as /snapshots; Django is
 # configured by DJANGO_SETTINGS_MODULE.
 set -euo pipefail
@@ -31,6 +37,16 @@ gh_() { GH_TOKEN=$TOKEN gh "$@"; }
 step() { echo "=== $* $(date -u '+%F %T') UTC"; }
 iso_of() { echo "${1%-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]}"; }
 room() { df -h / "$SNAPSHOTS" | tail -n +2; }
+
+refused() {  # the searches the cluster turned away and the breakers it tripped, so far, as one number
+    curl -fsS "$OPENSEARCH/_nodes/stats/breaker,thread_pool?filter_path=nodes.*.thread_pool.search.rejected,nodes.*.breakers.*.tripped" |
+        python3 -I -c 'import json, sys
+total = 0
+for node in json.load(sys.stdin).get("nodes", {}).values():
+    total += node.get("thread_pool", {}).get("search", {}).get("rejected", 0)
+    total += sum(b.get("tripped", 0) for b in node.get("breakers", {}).values())
+print(total)'
+}
 
 forget() {  # forget <iso>: its repository, registered and unpacked
     curl -s -XDELETE "$OPENSEARCH/_snapshot/locations-$1" >/dev/null || true
@@ -67,11 +83,19 @@ restore() {  # restore <pack>
     room
     step "$pack: restoring"
     python -m django locations_import_snapshot "$pack"
+    local health=
     for _ in $(seq 1 180); do
-        curl -fsS "$OPENSEARCH/_cluster/health/locations-*?filter_path=status" | grep -q green && break
+        health=$(curl -fsS "$OPENSEARCH/_cluster/health/locations-*?filter_path=status" || true)
+        [[ $health == *green* ]] && break
         sleep 10
     done
-    curl -fsS "$OPENSEARCH/_cat/indices/locations-*?h=index,docs.count,store.size&v"
+    curl -fsS "$OPENSEARCH/_cat/indices/locations-*?h=index,health,docs.count,store.size&v"
+    if [[ $health != *green* ]]; then
+        # a shard not there, and what it holds is not answered: fast, and partial
+        curl -fsS "$OPENSEARCH/_cat/shards/locations-*?h=index,shard,prirep,state,unassigned.reason&v" | grep -v STARTED || true
+        echo "$pack: not green after 30 minutes (${health:-no answer}): its answers would be partial" >&2
+        exit 1
+    fi
     # restored: the repository is not read again, and its room is the next pack's
     forget "$iso"
     room
@@ -88,7 +112,14 @@ check() {  # check <pack> <old|new>
     python -m django locations_check_pack "$iso" "$2" --only api --dir "$warm" >/dev/null
     cp "$warm"/samples-*.json "$DIR"/
     step "$1: the API check"
+    local before after
+    before=$(refused)
     python -m django locations_check_pack "$iso" "$2" --only api --dir "$DIR"
+    after=$(refused)
+    if [ "$after" -gt "$before" ]; then
+        echo "$1: the cluster turned away searches or tripped a breaker $((after - before)) times in its check: its times judge nothing" >&2
+        exit 1
+    fi
     wipe "$iso"
 }
 
