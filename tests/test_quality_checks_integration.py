@@ -97,7 +97,9 @@ class TestTheAPICheck:
         monkeypatch.setattr(queries, 'search_timeout', seen)
         monkeypatch.setattr(views, 'get_client', client)
         api_check.run('pl', str(tmp_path / 'api.jsonl'), samples_path=str(tmp_path / 'samples-api.json'))
-        assert set(given) == {api_check.CHECK_SEARCH_TIMEOUT}
+        # the configured limit read once, to be raised; every search after with the raised one
+        assert given[0] == '2s'
+        assert given[1:] and set(given[1:]) == {api_check.CHECK_SEARCH_TIMEOUT}
         assert queries.search_timeout() == '2s'
         # a request of several 10 s searches is waited for, and not sent again
         assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False for c in clients)
