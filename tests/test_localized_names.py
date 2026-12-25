@@ -395,6 +395,15 @@ class TestAnAncestorIsAskedOfItsOwnPack:
         assert fetch_ancestor_names(client, {('places', 'gb', 'london')}, 'pl', 'p') == {
             ('places', 'gb', 'london'): 'Londyn'}
 
+    def test_a_shard_that_never_answered(self):
+        # counted in the total, neither successful nor failed: any pack's, so nothing is used
+        client = FakeCluster(self.DOCS, silent={'gb'})
+        keys = {('places', 'gb', 'london'), ('places', None, 'london')}
+        assert fetch_ancestor_names(client, keys, 'pl', 'p') == {}
+        client.silent.clear()
+        assert fetch_ancestor_names(client, keys, 'pl', 'p') == {('places', 'gb', 'london'): 'Londyn'}
+        assert client.requests == 2
+
     def test_a_pack_being_replaced(self):
         # two indexes of one pack behind the alias a moment: still one pack
         client = FakeCluster({**self.DOCS, ('streets', 'us-pa'): {}}, twins={('countries', 'us'), ('places', 'gb')})

@@ -248,19 +248,24 @@ def _found(answer, prefix):
     ``({(slug, pack): source}, failed)`` of an answer, None where it is not
     whole: failed, cut short, no index there. ``(slug, None)`` holds the
     document of a slug one pack alone has (a pack being replaced has two
-    indexes a moment, and is one pack). ``failed``: the packs a shard of
-    failed, or True where a failure does not name its index.
+    indexes a moment, and is one pack). ``failed``: the packs a shard of did
+    not answer, or True where one cannot be told: a failure not naming its
+    index, or a shard missing from the answer with no failure listed.
     """
     if not isinstance(answer, dict) or 'error' in answer or answer.get('timed_out'):
         return None
     shards = answer.get('_shards') or {}
     if not shards.get('total'):
         return None
+    # a shard that did not answer, failed or never asked (a red index's
+    # unassigned primary): skipped shards are among the successful
+    unanswered = max(shards.get('failed') or 0, shards['total'] - shards.get('successful', shards['total']))
     failed = set()
-    if shards.get('failed'):
+    if unanswered:
         failures = shards.get('failures') or []
         named = [failure.get('index') for failure in failures]
-        failed = True if len(failures) < shards['failed'] or not all(named) else {
+        # one not named, or not listed at all, may be of any pack
+        failed = True if len(failures) < unanswered or not all(named) else {
             pack_of(index, prefix) for index in named}
     docs = {}
     for bucket in ((answer.get('aggregations') or {}).get('slugs') or {}).get('buckets') or []:
