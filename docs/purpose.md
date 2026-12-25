@@ -47,19 +47,24 @@ search is answered: prefixes, missing diacritics (`krakow` finds Kraków),
 typos (`Warszwa` finds Warszawa), and house numbers with postcodes.
 
 Where Google gives a `place_id`, a location here is identified by its type,
-its country (or US state) and its slug, as in `/api/streets/dale/?within=polska`.
-A slug is unique within one country and type, not across countries. With
-several countries loaded, a slug that two of them share is answered with 409
-and its candidates, and `within` chooses between them (see
-[Slugs](api.md#slugs)), so a reference stored to come back to keeps the
-country too.
+its country and its slug, as in `/api/streets/dale/?within=polska`. A slug is
+unique within one country and type, not across countries, and in the United
+States only within a state. A slug that two of them share is answered with
+409 and its candidates, with several countries loaded or with only the
+United States, and `within` chooses between them (see [Slugs](api.md#slugs)).
+So a reference stored to come back to keeps the country's slug too, and for
+a US location the state's, from `ancestry_slugs`, which `fields=suggest`
+leaves out (see [Responses](api.md#responses) for asking for it by name).
 
 Slugs are readable, but a namesake's slug can change from one pack to the
 next: between two builds of Poland in December 2026, 15,715 of its 105,194
-places changed slug. Each document keeps the slugs that earlier packs gave it
-in `former_slugs`, and the optional old-slug middleware answers a link to one
+places changed slug. A pack built with 0.4.22 or later from the slugs of the
+pack before it keeps, on each document, the slugs earlier packs gave it, in
+`former_slugs`. The optional old-slug middleware then answers a link to one
 of them with a 301 (see
 [Slugs that move between packs](data-model.md#slugs-that-move-between-packs)).
+Packs built earlier have no `former_slugs`; the pack index gives the version
+each was built with (see [What an older pack lacks](packs.md#what-an-older-pack-lacks)).
 
 ## Why run it yourself
 
@@ -87,8 +92,10 @@ of them with a 301 (see
   of 27 to 55 ms for Liechtenstein and about 130 to 145 ms for Germany,
   whose index holds 20 million addresses (December 2026).
 - **Nothing to import.** A published pack is a country's index, already
-  built and checked. It is restored into the cluster without an OSM extract
-  or a database: Germany's took about half an hour (November 2026). Several
+  built and checked. It is restored into the cluster with no OSM extract, no
+  import and no rows in PostGIS, though the Django project still needs its
+  PostGIS database (see the [README](../README.md#requirements)). Germany's
+  took about half an hour (November 2026). Several
   packs loaded together are searched as one.
 
 ### Against Nominatim's public server
