@@ -9,10 +9,18 @@ answers, and the median, the 95th percentile and the slowest of them, in ms.
 What the pack-check workflow writes into its summary. Standard library only.
 
 With ``--search-p95-at-most``, the new pack's search p95 is judged against
-the old one's: exit 1 when it is more than that many times slower, 2 when the
-two checks do not both measure it. Only search: it is asked hundreds of times
-a check (686 in Germany's), where the other endpoints' few answers moved by a
-quarter between two runs of one pack. The rest is in the table.
+the old one's: exit 1 when it is more than that many times slower (as the
+table rounds it), 2 when it is not judged:
+
+- either check has no search time, or fewer than MIN_ANSWERS answers;
+- their numbers of answers differ by more than ANSWERS_APART of the old one's
+  (both ask the old pack's samples: 686 and 686 in Germany's two runs);
+- the new check's searches answered with more errors (500 and up) than the
+  old one's: a search the cluster fails is answered fast.
+
+Only search: it is asked hundreds of times a check, where the other
+endpoints' few answers moved by a quarter between two runs of one pack. The
+rest is in the table.
 """
 import argparse
 import json
@@ -20,6 +28,12 @@ import sys
 
 #: Exit statuses of a judged comparison.
 WITHIN, SLOWER, NOT_MEASURED = 0, 1, 2
+
+#: Fewer search answers than this, and their p95 is their slowest few.
+MIN_ANSWERS = 20
+
+#: The most the two checks' numbers of search answers may differ by, of the old one's.
+ANSWERS_APART = 0.1
 
 KEYS = ('n', 'p50', 'p95', 'max')
 
@@ -57,11 +71,25 @@ def table(old, new):
 
 def judge(old, new, at_most):
     """``(status, line)``: the new search p95 against ``at_most`` times the old one's."""
-    a, b = (old.get('search') or {}).get('p95'), (new.get('search') or {}).get('p95')
+    so, sn = old.get('search') or {}, new.get('search') or {}
+    a, b = so.get('p95'), sn.get('p95')
+    na, nb = so.get('n') or 0, sn.get('n') or 0
+    ea, eb = so.get('errors') or 0, sn.get('errors') or 0
+
+    def not_judged(why):
+        return NOT_MEASURED, 'Search p95 not judged: {}'.format(why)
+
     if not a or b is None:
-        return NOT_MEASURED, 'Search p95 not measured in both checks ({} -> {} ms): not judged'.format(
-            a if a is not None else '-', b if b is not None else '-')
-    times = b / a
+        return not_judged('not measured in both checks ({} -> {} ms)'.format(
+            a if a is not None else '-', b if b is not None else '-'))
+    if min(na, nb) < MIN_ANSWERS:
+        return not_judged('{} -> {} answers, fewer than {}'.format(na, nb, MIN_ANSWERS))
+    if abs(nb - na) > ANSWERS_APART * na:
+        return not_judged('{} -> {} answers, more than {:.0%} apart'.format(na, nb, ANSWERS_APART))
+    if eb > ea:
+        return not_judged('errors {} -> {}'.format(ea, eb))
+    # as the table says it: 273.4 -> 410.1 ms is 1.50x, not 1.5000000000000002
+    times = round(b / a, 2)
     status = WITHIN if times <= at_most else SLOWER
     return status, 'Search p95 new/old: {:.2f}x ({} -> {} ms), at most {}x: {}'.format(
         times, a, b, at_most, 'within' if status == WITHIN else 'SLOWER')

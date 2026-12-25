@@ -183,7 +183,7 @@ def _run(iso, out_path, samples_path, strict_city):
         started = time.perf_counter()
         response = match.func(request, *match.args, **match.kwargs)
         ms = (time.perf_counter() - started) * 1000
-        latencies.append((path.split('/')[2], ms))
+        latencies.append((path.split('/')[2], ms, response.status_code))
         return response.status_code, response.data, ms
 
     def results(path='/api/search/', **params):
@@ -569,13 +569,17 @@ def _run(iso, out_path, samples_path, strict_city):
 
     # -- latency --------------------------------------------------------------------
 
-    by_kind = {}
-    for kind, ms in latencies:
+    # errors: the answers of 500 and up -- a 503 of a search the cluster
+    # failed comes back fast, and a time is judged only beside them
+    by_kind, errors = {}, {}
+    for kind, ms, status in latencies:
         by_kind.setdefault(kind, []).append(ms)
+        errors[kind] = errors.get(kind, 0) + (status >= 500)
     for kind, values in sorted(by_kind.items()):
         values.sort()
         record('latency', kind, None, None, detail={
             'n': len(values), 'p50': round(values[len(values) // 2], 1),
-            'p95': round(values[int(len(values) * 0.95)], 1), 'max': round(values[-1], 1)})
+            'p95': round(values[int(len(values) * 0.95)], 1), 'max': round(values[-1], 1),
+            'errors': errors[kind]})
     out.close()
     samples.save()

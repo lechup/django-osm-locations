@@ -56,6 +56,10 @@ jobs:
           for pack in "$OLD" "$NEW"; do
             [[ $pack =~ ^[a-z]{2}(-[a-z]{2})?-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "not a pack name: $pack"; exit 1; }
           done
+          # a country's pack against its own successor: another's samples
+          # are not found in it, and its times would judge nothing
+          [ "${OLD%-*-*-*}" = "${NEW%-*-*-*}" ] || { echo "not the same country: $OLD, $NEW"; exit 1; }
+          [[ ! ${OLD#"${OLD%-*-*-*}"-} > ${NEW#"${NEW%-*-*-*}"-} ]] || { echo "the old pack is the newer: $OLD, $NEW"; exit 1; }
       - name: Room for a pack, restored beside its download
         run: |
           df -h / /mnt

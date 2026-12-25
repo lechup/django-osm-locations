@@ -19,12 +19,12 @@ def pl():
     return module
 
 
-def check(path, search_p95, failed=0):
+def check(path, search_p95, failed=0, n=688, errors=0):
     rows = [{'area': 'listing', 'check': 'total', 'q': 'places', 'ok': True}]
     rows += [{'area': 'cities', 'check': 'name', 'q': 'x', 'ok': False}] * failed
     rows += [{'area': 'data', 'check': 'shared', 'q': 'y', 'ok': None}]
     rows += [{'area': 'latency', 'check': 'search', 'q': None, 'ok': None,
-              'detail': {'n': 688, 'p50': 45.0, 'p95': search_p95, 'max': 4207.8}}]
+              'detail': {'n': n, 'p50': 45.0, 'p95': search_p95, 'max': 4207.8, 'errors': errors}}]
     path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
     return str(path)
 
@@ -46,6 +46,9 @@ def test_an_endpoint_one_check_lacks(pl):
     (100.0, 150.0, 0, '1.50x (100.0 -> 150.0 ms), at most 1.5x: within'),
     (108.4, 108.2, 0, '1.00x'),
     (100.0, 151.0, 1, '1.51x (100.0 -> 151.0 ms), at most 1.5x: SLOWER'),
+    # 410.1 / 273.4 is 1.5000000000000002 as a float: 1.50x as the table says
+    (273.4, 410.1, 0, '1.50x (273.4 -> 410.1 ms), at most 1.5x: within'),
+    (250.2, 375.3, 0, 'within'),
 ])
 def test_the_new_search_is_judged_against_the_old(pl, tmp_path, capsys, old, new, status, said):
     paths = [check(tmp_path / 'api-old.jsonl', old), check(tmp_path / 'api-new.jsonl', new)]
@@ -62,3 +65,19 @@ def test_a_check_without_search_is_not_judged(pl):
 def test_not_judged_unless_asked(pl, tmp_path, capsys):
     assert pl.main([check(tmp_path / 'a.jsonl', 100.0), check(tmp_path / 'b.jsonl', 900.0)]) == 0
     assert 'Search p95' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('old, new, why', [
+    ({'n': 686, 'p95': 300.0}, {'n': 40, 'p95': 200.0}, '686 -> 40 answers, more than 10% apart'),
+    ({'n': 7, 'p95': 3.0}, {'n': 7, 'p95': 3.0}, '7 -> 7 answers, fewer than 20'),
+    # a search the cluster fails is answered fast: 503s lower the p95
+    ({'n': 686, 'p95': 300.0, 'errors': 0}, {'n': 686, 'p95': 200.0, 'errors': 230}, 'errors 0 -> 230'),
+])
+def test_what_is_not_judged(pl, old, new, why):
+    status, line = pl.judge({'search': old}, {'search': new}, 1.5)
+    assert status == pl.NOT_MEASURED and line.endswith(why)
+
+
+def test_a_few_answers_apart_or_the_same_errors_are_judged(pl):
+    assert pl.judge({'search': {'n': 686, 'p95': 100.0, 'errors': 2}},
+                    {'search': {'n': 650, 'p95': 120.0, 'errors': 2}}, 1.5)[0] == pl.WITHIN
