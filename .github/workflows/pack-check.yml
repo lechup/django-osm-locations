@@ -3,16 +3,17 @@
 # not, its load moving them -- de-2026-12-25's 20 million addresses were listed
 # in 2022 ms during the build and in 1275 ms the next morning. A trial, run by
 # hand (Actions > pack-check > Run workflow, or gh workflow run pack-check.yml
-# -f old=... -f new=...): nothing waits on it. Giving the new pack as the old
-# one too measures the spread between two runs of one pack, each after a pass
-# that warms the cluster (scripts/pack_check_ci.sh).
+# -f old=... -f new=...): nothing waits on it. For now one pack is given as
+# both, which measures the spread between two runs of it, each after a pass
+# that warms the cluster (scripts/pack_check_ci.sh): publishing a pack deletes
+# the release it replaces, and a draft is not downloaded by its tag.
 name: pack-check
 
 on:
   workflow_dispatch:
     inputs:
       old:
-        description: "The pack replaced (de-2026-12-14), or the new one again"
+        description: "The pack replaced; for now the new one again (the old release is deleted on publishing)"
         required: true
       new:
         description: "The pack published (de-2026-12-25)"
@@ -58,6 +59,9 @@ jobs:
           sudo chmod 777 /mnt/snapshots /mnt/downloads
           df -h / /mnt
       - uses: actions/checkout@v4
+        with:
+          # the token is the download step's alone, not in .git/config for every step
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
