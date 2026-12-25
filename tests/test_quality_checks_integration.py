@@ -102,7 +102,8 @@ class TestTheAPICheck:
         assert given[1:] and set(given[1:]) == {api_check.CHECK_SEARCH_TIMEOUT}
         assert queries.search_timeout() == '2s'
         # a request of several 10 s searches is waited for, and not sent again
-        assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False for c in clients)
+        assert clients and all(c['timeout'] == 300 and c['retry_on_timeout'] is False and c['max_retries'] == 0
+                               for c in clients)
 
     def test_what_everyone_knows_is_asked(self, tmp_path):
         out = str(tmp_path / 'api.jsonl')

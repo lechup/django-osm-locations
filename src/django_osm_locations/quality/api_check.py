@@ -116,7 +116,7 @@ CHECK_SEARCH_TIMEOUT = '10s'
 
 #: The views' client while the check asks: a request of several searches of
 #: 10 s each (the folded forms' msearch is up to eight) outlasts its 30 s, and
-#: is not sent again on a timeout -- a cluster that slow ends the check.
+#: is sent once: a cluster that slow, or failing a request, ends the check.
 CHECK_CLIENT_TIMEOUT = 300
 
 #: OpenSearch's time units, in seconds.
@@ -201,8 +201,10 @@ def run(iso, out_path, samples_path=None, strict_city=True):
 
     seen = [0]
     client = dict(getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {})
+    # nothing sent again either: a retry the transport made, of a 503 or a
+    # reset connection, would be a whole answer here with a failure in its time
     client.update(timeout=max(client.get('timeout') or 0, CHECK_CLIENT_TIMEOUT), retry_on_timeout=False,
-                  transport_class=counting_transport(seen, client.get('transport_class')))
+                  max_retries=0, transport_class=counting_transport(seen, client.get('transport_class')))
     with override_settings(LOCATIONS_SEARCH_TIMEOUT=check_limit(search_timeout()),
                            LOCATIONS_OPENSEARCH_CLIENT_KWARGS=client):
         return _run(iso, out_path, samples_path, strict_city, seen)
