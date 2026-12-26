@@ -1129,10 +1129,10 @@ class BaseImporter(object):
     def _is_node_place(cls, osm_id, tags, coords):
         return False
 
-    #: The ``place`` values of a district mapped as a point. Not
-    #: ``neighbourhood``: an estate or a few streets, many to a district, and
-    #: of the three the one whose name people type least.
-    DISTRICT_NODES = frozenset({'suburb', 'quarter'})
+    #: The ``place`` values of a district, mapped as a point or as an area.
+    #: Not ``neighbourhood``: an estate or a few streets, many to a district,
+    #: and of the three the one whose name people type least.
+    DISTRICT_PLACES = frozenset({'suburb', 'quarter'})
 
     @classmethod
     def _is_node_placesubarea(cls, osm_id, tags, coords):
@@ -1147,7 +1147,38 @@ class BaseImporter(object):
         (``_merge_district_points``). The same in every country, so it is here
         and not in each importer.
         """
-        return tags.get('place') in cls.DISTRICT_NODES and bool(tags.get('name'))
+        return tags.get('place') in cls.DISTRICT_PLACES and bool(tags.get('name'))
+
+    @classmethod
+    def _is_district_area(cls, tags):
+        """
+        The tags of a district drawn as an area, on a way or a relation.
+
+        A district with an administrative border is each country's to take,
+        by its admin_level. Many are drawn otherwise, as ``place=suburb`` or
+        ``quarter`` on an outline of their own: Lisbon's Alfama and Bairro
+        Alto, Monte Estoril, Bari's Palese, Zürich's quarters. Taginfo counts
+        some hundreds a country (Germany 362 ways and 554 relations,
+        administrative ones among them; Portugal 43 ways). They were not
+        imported at all: half of Portugal's and Switzerland's were in no pack
+        under their name (the GeoNames review, 2026-12-26).
+        """
+        return (tags.get('place') in cls.DISTRICT_PLACES and bool(tags.get('name'))
+                and tags.get('boundary') != 'administrative')
+
+    @classmethod
+    def _is_way_placesubarea(cls, osm_id, tags, refs):
+        """A district drawn as a closed way, which is not a place by the country's rules."""
+        return (len(refs) > 2 and cls._is_way_closed(refs) and cls._is_district_area(tags)
+                and not cls._is_way_place(osm_id, tags, refs))
+
+    @classmethod
+    def _is_relation_district_area(cls, osm_id, tags, members):
+        """A district drawn as a relation, which the country's rules do not already take."""
+        return cls._is_district_area(tags) and not (
+            cls._is_relation_placesubarea(osm_id, tags, members)
+            or cls._is_relation_place(osm_id, tags, members)
+            or cls._is_relation_countrysubarea(osm_id, tags, members))
 
     @classmethod
     def _is_relation_street(cls, osm_id, tags, members):
@@ -1338,6 +1369,7 @@ class BaseImporter(object):
             self._is_relation_street(osm_id, tags, members),
             self._is_relation_place(osm_id, tags, members),
             self._is_relation_placesubarea(osm_id, tags, members),
+            self._is_relation_district_area(osm_id, tags, members),
             self._is_relation_countrysubarea(osm_id, tags, members),
         ])
 
@@ -1345,6 +1377,7 @@ class BaseImporter(object):
         return any([
             self._is_way_street(osm_id, tags, refs),
             self._is_way_place(osm_id, tags, refs),
+            self._is_way_placesubarea(osm_id, tags, refs),
         ])
 
     def _is_node_to_cache(self, osm_id, tags, coords):
@@ -1740,8 +1773,22 @@ class BaseImporter(object):
                 'wikidata': item_id(tags.get('wikidata')),
             })
 
+    def _import_placesubarea_from_way(self, osm_id, tags, coords):
+        if self._is_way_placesubarea(osm_id, tags, coords):
+            border = self._get_multipolygon_from_multiline(self._get_multiline_from_coords(coords))
+            if not border or not self._within_country(border):
+                return
+            self._upsert(PlaceSubarea, 'way_osm_id', osm_id, {
+                'name': tags.get('name'),
+                'names': language_names(tags),
+                'border': border,
+                'population': tags.get('population'),
+                'wikidata': item_id(tags.get('wikidata')),
+            })
+
     def _import_placesubarea_from_relation(self, osm_id, tags, members):
-        if self._is_relation_placesubarea(osm_id, tags, members) and self._are_all_members_cached(members):
+        if (self._is_relation_placesubarea(osm_id, tags, members)
+                or self._is_relation_district_area(osm_id, tags, members)) and self._are_all_members_cached(members):
             border = self._get_border_from_members(members)
             if border and not self._within_country(border):
                 return
@@ -1906,6 +1953,7 @@ class BaseImporter(object):
 
     def _import_way(self, osm_id, tags, coords):
         self._import_place_from_way(osm_id, tags, coords)
+        self._import_placesubarea_from_way(osm_id, tags, coords)
         self._import_street_from_way(osm_id, tags, coords)
 
     def _import_node(self, osm_id, tags, coords):

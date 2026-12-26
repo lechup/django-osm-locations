@@ -18,7 +18,7 @@ keep their tables and migration history.
 | `Country` | `MultiPolygon` | ISO alpha-2/alpha-3 and UN codes |
 | `CountrySubarea` | `MultiPolygon` | regions, voivodeships, counties |
 | `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets; a village mapped as a node has a centre and no border |
-| `PlaceSubarea` | `MultiPolygon`, or a point | districts, with a border or drawn as a `place=suburb` / `quarter` node |
+| `PlaceSubarea` | `MultiPolygon`, or a point | districts: an administrative border, a `place=suburb` / `quarter` outline, or such a node |
 | `Street` | `MultiLineString` | ordered by length |
 | `Address` | `Point` | house number, its street and its settlement |
 
@@ -182,6 +182,21 @@ Do not add an index over `country`, `countrysubarea`, `place`, `placesubarea` or
 `street` on those tables without measuring a recalculation afterwards: it makes
 every one of those rewrites non-HOT again, whatever the fillfactor. There is a
 test that fails if one appears.
+
+## Districts drawn as an area
+
+A district with an administrative border is taken by each country's rules,
+by its `admin_level`. Many are drawn otherwise: `place=suburb` or
+`place=quarter` on an outline of their own, a closed way or a relation that
+is no administrative border. Examples are Lisbon's Alfama and Bairro Alto,
+Monte Estoril, Bari's Palese and Zürich's quarters. Taginfo counts some
+hundreds a country.
+
+These are place subareas with that border, in every country. A way the
+country's rules take as a place, or a relation they take as a region, a place
+or a district, stays what they make it. A district point of the same name
+inside one is merged into it, as into any district border. Streets and
+addresses inside it have it as their district.
 
 ## Districts without a border
 
