@@ -1404,10 +1404,10 @@ class BaseImporter(object):
 
     @classmethod
     def _get_duplicated_placesubarea_names(cls, place):
-        # borders only: a district drawn as a point has none to join, and is
-        # folded into the border it repeats by _merge_district_points; and in
-        # the place's border, not its box, which holds the next town's too
-        return place.subareas_within_border.exclude(border=None).values('name').annotate(
+        # administrative borders only: a district drawn as a point or as an
+        # area of its own is folded into the border it repeats by
+        # _merge_district_points
+        return place.subareas.exclude(border=None).exclude(admin_level=None).values('name').annotate(
             Count('name')).filter(name__count__gt=1).values_list(
             'name',
             flat=True
@@ -1422,41 +1422,19 @@ class BaseImporter(object):
         )
         for duplicated_subarea_name in duplicated_subarea_names:
             with transaction.atomic():
-                duplicated_subareas = place.subareas_within_border.exclude(border=None).filter(
-                    name=duplicated_subarea_name).order_by('id')
-                for merge_base, *rest in cls._joined_districts(duplicated_subareas):
-                    if not rest:
-                        continue
-                    for duplicated_subarea in rest:
-                        merge_base.border += duplicated_subarea.border
-                        duplicated_subarea.mark_as_merged(into=merge_base)
-                    merge_base.border = cls._merge_multipolygon(merge_base.border)
-                    merge_base.save()
-
-    #: How near two outlines of one name have to be to be one district drawn
-    #: in pieces: about 100 m, a gap left between two ways.
-    JOIN_DEGREES = 0.001
-
-    @classmethod
-    def _joined_districts(cls, districts):
-        """
-        The districts of one name in a place, in the groups that are one.
-
-        Administrative borders of a name are one district, split over
-        relations, as they always were. A district drawn as an area of its
-        own is one with another only where they touch: a municipality of two
-        villages may have an Ortskern in each.
-        """
-        groups = []
-        for district in districts:
-            for group in groups:
-                if ((district.admin_level is not None and all(d.admin_level is not None for d in group))
-                        or any(district.border.distance(d.border) <= cls.JOIN_DEGREES for d in group)):
-                    group.append(district)
-                    break
-            else:
-                groups.append([district])
-        return groups
+                duplicated_subareas = place.subareas.exclude(border=None).exclude(admin_level=None).filter(
+                    name=duplicated_subarea_name).order_by('id').iterator()
+                # next(it), not it.next(): the Python 2 spelling survived here
+                # because no extract in the test set had duplicate place
+                # subareas to merge
+                merge_base = next(duplicated_subareas, None)
+                if merge_base is None:
+                    continue
+                for duplicated_subarea in duplicated_subareas:
+                    merge_base.border += duplicated_subarea.border
+                    duplicated_subarea.mark_as_merged(into=merge_base)
+                merge_base.border = cls._merge_multipolygon(merge_base.border)
+                merge_base.save()
 
     @classmethod
     def _get_duplicated_street_tuples(cls, place):
@@ -1505,14 +1483,17 @@ class BaseImporter(object):
     #: dumps of DE and PL have such pairs up to 920 m apart in one town, and
     #: districts that only share a name kilometres apart.
     BESIDE_ITS_BORDER_M = 1000
-    #: A district point beside a border of its name, both in one place.
+    #: A district point beside an administrative border of its name, both in
+    #: one place. Not beside an area drawn on its own: a quarter's outline is
+    #: a village's, and the next village of the municipality may have a point
+    #: of that name 800 m off.
     SQL_FOR_DISTRICT_POINTS_BESIDE_A_BORDER = """
         UPDATE "locations_placesubarea" AS p SET is_merged = true, merged_into_id = m.district
         FROM (
             SELECT DISTINCT ON (p.id) p.id AS point, d.id AS district
             FROM "locations_placesubarea" p
             JOIN "locations_placesubarea" d
-              ON d.border IS NOT NULL AND NOT d.is_merged AND {d_name} = {p_name}
+              ON d.border IS NOT NULL AND d.admin_level IS NOT NULL AND NOT d.is_merged AND {d_name} = {p_name}
              AND d.border && ST_Expand(p.center, {degrees})
              AND ST_DWithin(d.border::geography, p.center::geography, {metres})
             JOIN "locations_place" c
@@ -1526,6 +1507,15 @@ class BaseImporter(object):
     """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'),
                metres=BESIDE_ITS_BORDER_M, degrees=BESIDE_ITS_BORDER_M / 111000 * 2)
 
+    #: What the steps below made of the districts drawn as areas of their own
+    #: (no admin_level: see _import_placesubarea_from_relation) is made again
+    #: on every merge, so an update over a database finds them as the extract
+    #: has them now, not as an earlier one did.
+    SQL_FOR_DISTRICT_AREAS_AGAIN = """
+        UPDATE "locations_placesubarea" SET is_merged = false, merged_into_id = NULL
+        WHERE border IS NOT NULL AND admin_level IS NULL AND is_merged
+    """
+
     #: A district drawn as an area of its own, named as the place around it,
     #: adds nothing to the place -- and a point of that name in it is then
     #: the place's, not the area's.
@@ -1536,6 +1526,39 @@ class BaseImporter(object):
           AND c.border IS NOT NULL AND NOT c.is_merged AND {c_name} = {p_name}
           AND c.border && p.center AND ST_Intersects(c.border, p.center)
     """.format(c_name=SAME_NAME.format('c.name'), p_name=SAME_NAME.format('p.name'))
+
+    #: A district drawn as an area, its centre in a border of its name, is
+    #: that district drawn twice: a way and the relation made of it, or an
+    #: outline in an administrative district of the name. It goes to the
+    #: administrative one, or else to the first imported -- never the other
+    #: way, so two are not merged into each other. Areas of one name that do
+    #: not overlap stay two: a municipality may have an Ortskern in each
+    #: village.
+    SQL_FOR_DISTRICT_AREAS_OF_A_BORDER = """
+        UPDATE "locations_placesubarea" AS p SET is_merged = true, merged_into_id = m.district
+        FROM (
+            SELECT DISTINCT ON (p.id) p.id AS area, d.id AS district
+            FROM "locations_placesubarea" p
+            JOIN "locations_placesubarea" d
+              ON d.id <> p.id AND d.border IS NOT NULL AND NOT d.is_merged AND {d_name} = {p_name}
+             AND (d.admin_level IS NOT NULL OR d.id < p.id)
+             AND d.border && p.center AND ST_Intersects(d.border, p.center)
+            WHERE p.border IS NOT NULL AND p.admin_level IS NULL AND p.center IS NOT NULL AND NOT p.is_merged
+            ORDER BY p.id, d.admin_level IS NULL, d.area, d.id
+        ) AS m
+        WHERE p.id = m.area
+    """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'))
+
+    #: What was merged into a row merged since goes on to where that went, as
+    #: mark_as_merged has it: a third outline of a name merged into a second,
+    #: the second into the first.
+    SQL_FOR_MERGED_INTO_MERGED = """
+        UPDATE "locations_placesubarea" AS p SET merged_into_id = t.merged_into_id
+        FROM "locations_placesubarea" t
+        WHERE p.merged_into_id = t.id AND t.is_merged
+    """
+    #: Enough for any chain of the above; a bound, not a count.
+    MERGED_INTO_MERGED_ROUNDS = 10
 
     #: A district point named as the place around it adds nothing to the place.
     SQL_FOR_DISTRICT_POINTS_OF_THEIR_PLACE = """
@@ -1549,22 +1572,34 @@ class BaseImporter(object):
     @classmethod
     def _merge_district_points(cls):
         """
-        Fold the districts drawn as points into the borders they repeat.
+        Fold the districts drawn as points, or as areas of their own, into the
+        borders they repeat.
 
         Dortmund's Huckarde is a border and a point inside it; the point's
         ids go to the border as any merged row's do, and so do Grafenberg's,
         a point just over its border in the same city. A point whose name no
-        border has -- Dorstfeld -- stays, a district without a border.
+        border has -- Dorstfeld -- stays, a district without a border. An
+        area goes the way of a point inside a border, not beside one.
+
+        Returns how many went into a district border, and how many into the
+        place of their name.
         """
         with connection.cursor() as cursor:
+            cursor.execute(cls.SQL_FOR_DISTRICT_AREAS_AGAIN)
             cursor.execute(cls.SQL_FOR_DISTRICT_AREAS_OF_THEIR_PLACE)
             into_places = cursor.rowcount
-            cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_A_BORDER)
+            cursor.execute(cls.SQL_FOR_DISTRICT_AREAS_OF_A_BORDER)
             into_borders = cursor.rowcount
+            cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_A_BORDER)
+            into_borders += cursor.rowcount
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_BESIDE_A_BORDER)
             into_borders += cursor.rowcount
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_THEIR_PLACE)
             into_places += cursor.rowcount
+            for _ in range(cls.MERGED_INTO_MERGED_ROUNDS):
+                cursor.execute(cls.SQL_FOR_MERGED_INTO_MERGED)
+                if not cursor.rowcount:
+                    break
         return into_borders, into_places
 
     @classmethod
@@ -1840,8 +1875,9 @@ class BaseImporter(object):
             })
 
     def _import_placesubarea_from_relation(self, osm_id, tags, members):
-        if (self._is_relation_placesubarea(osm_id, tags, members)
-                or self._is_relation_district_area(osm_id, tags, members)) and self._are_all_members_cached(members):
+        administrative = self._is_relation_placesubarea(osm_id, tags, members)
+        if (administrative or self._is_relation_district_area(osm_id, tags, members)) \
+                and self._are_all_members_cached(members):
             border = self._get_border_from_members(members)
             if border and not self._within_country(border):
                 return
@@ -1850,7 +1886,9 @@ class BaseImporter(object):
                     'name': tags.get('name'),
                     'names': language_names(tags),
                     'border': border,
-                    'admin_level': self._admin_level(tags),
+                    # a district drawn as an area of its own has none, whatever
+                    # its tags say: the merge tells it from a border by that
+                    'admin_level': self._admin_level(tags) if administrative else None,
                     'population': tags.get('population'),
                     'wikidata': item_id(tags.get('wikidata')),
                 }

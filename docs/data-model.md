@@ -200,11 +200,22 @@ are:
   district.
 - A district point of the same name inside one is merged into it, as into any
   district border.
+- An area has no `admin_level`, whatever its tags say. That is how the merge
+  tells it from an administrative border.
 - An area named as the place around it adds nothing, as such a point adds
   nothing.
-- Two areas of one name in a place are one district only where they touch.
-  Administrative borders of one name are joined as before; a place's districts
-  are those whose centre is in its border, not just in its box.
+- An area whose centre lies in a border of its name is that district drawn
+  twice: a way and the relation made of it, or an outline in an
+  administrative district of the name. It is merged into the administrative
+  one, or else into the one imported first.
+- Areas of one name that do not overlap stay two: a municipality may have an
+  Ortskern in each village. A district point is merged into an area it lies
+  in, but not into one it is only beside (that rule is for administrative
+  borders).
+- Administrative borders of one name in a place are joined as before; areas
+  take no part in that.
+- These merges are made again on every merge, so an update over a database
+  finds the areas as the extract has them now.
 - Streets and addresses inside an area have it as their district.
 
 ## Districts without a border
