@@ -78,6 +78,11 @@ class TestATownFoundOrNot:
 
 
 class TestNamesWrittenAnotherWay:
+    def test_an_apostrophe_dropped_or_as_a_space(self):
+        """Sant Agata of GeoNames is Sant'Agata 3 km off, as it was before apostrophes were dropped."""
+        found = geonames.check(town('Sant Agata di Militello'), [doc("Sant'Agata di Militello", 40.027, -3.0)])
+        assert (found.get('missing', 0), found.get('by_name_part', 0)) == (0, 0)
+
     @pytest.mark.parametrize('one, other', [
         ("Shepherd's Bush", 'Shepherds Bush'), ('Cassino d\u2019Alberi', "Cassino d'Alberi"),
         ('St. Georgen an der Gusen', 'Sankt Georgen an der Gusen'), ('Saint-Paul', 'St Paul'),
@@ -102,14 +107,40 @@ class TestUnderALongerName:
         found = geonames.check(town(name), [doc(in_pack, 40.002, -3.0)])
         assert (found.get('missing', 0), found['point'], found['by_name_part']) == (0, 1, 1)
 
-    def test_inside_its_border_s_box(self):
-        found = geonames.check(town('Caravaca'), [doc('Caravaca de la Cruz', 40.1, -3.1, area=850.0,
-                                                      bbox=(-3.3, 39.9, -2.9, 40.2))])
+    def test_inside_its_border_s_box_with_its_centre_as_near_as_a_namesake_s(self):
+        box = dict(area=850.0, bbox=(-3.3, 39.9, -2.9, 40.2))
+        found = geonames.check(town('Caravaca'), [doc('Caravaca de la Cruz', 40.03, -3.0, **box)])
         assert (found.get('missing', 0), found['border']) == (0, 1)
+        # 14 km off, a box that big holds other places too
+        assert geonames.check(town('Caravaca'), [doc('Caravaca de la Cruz', 40.1, -3.1, **box)])['missing'] == 1
+        assert geonames.check(town('Caravaca'), [doc('Caravaca', 40.1, -3.1, **box)]).get('missing', 0) == 0
 
-    @pytest.mark.parametrize('in_pack', ['East Caravaca', 'Little Caravaca', 'Stary Caravaca', 'Neu-Caravaca'])
-    def test_not_under_a_word_that_makes_another_place(self, in_pack):
-        assert geonames.check(town('Caravaca'), [doc(in_pack, 40.0, -3.0)])['missing'] == 1
+    @pytest.mark.parametrize('name, in_pack', [
+        ('Caravaca', 'East Caravaca'), ('Caravaca', 'Little Caravaca'), ('Caravaca', 'Neu-Caravaca'),
+        ('Kiszewa', 'Stara Kiszewa'), ('Hempstead', 'Town of North Hempstead'),
+        ('Wola', 'Wola Wielka'), ('Elkins Park', 'Elkins Park Gardens'), ('Hanover', 'Hanover North'),
+        ('Brno', 'Brno-střed'), ('Lobeda', 'Lobeda-Altstadt'), ('Budapest', 'Budapest XI. kerület'),
+        ('Praha', 'Praha 1'), ('Paris', 'Paris 4e Arrondissement'), ('Jauca', 'Jauca II'),
+        ('Село', 'Нове Село'), ('Άγιος', 'Άνω Άγιος')])
+    def test_not_under_a_word_that_makes_another_place(self, name, in_pack):
+        assert geonames.check(town(name), [doc(in_pack, 40.0, -3.0)])['missing'] == 1
+
+    @pytest.mark.parametrize('name, in_pack', [
+        ('Metz', 'Montigny-lès-Metz'), ('Nancy', 'Villers-lès-Nancy'), ('Gusen', 'St. Georgen an der Gusen'),
+        ('Thames', 'Kingston upon Thames'), ('Avon', 'Stratford-on-Avon')])
+    def test_not_what_comes_after_near(self, name, in_pack):
+        assert geonames.check(town(name), [doc(in_pack, 40.0, -3.0)])['missing'] == 1
+
+    def test_not_by_an_article_or_an_abbreviation(self):
+        """Los Angeles is LA and L.A. in GeoNames, Sète has an alternate that folds to St."""
+        assert geonames.check(town('Los Angeles', alternates='LA,L.A.'), [doc('La Puente', 40.0, -3.0)])['missing'] == 1
+        assert geonames.check(town('Sète', alternates='St'), [doc('Saint-Clair', 40.0, -3.0)])['missing'] == 1
+        assert geonames.check(town('Son'), [doc('O Porto do Son', 40.0, -3.0)]).get('missing', 0) == 0
+
+    def test_not_a_city(self):
+        """More of a city's parts are named after it than any list of words tells."""
+        found = geonames.check(town('Caravaca', pop=60000), [doc('Caravaca de la Cruz', 40.0, -3.0)])
+        assert found['missing'] == 1
 
     def test_not_a_municipality_named_after_it_and_others(self):
         found = geonames.check(town('Bute'), [doc('Argyll and Bute', 40.0, -3.0, index='country-subareas',

@@ -33,17 +33,16 @@ APOSTROPHES = re.compile(r"['\u2019\u02bc\u2018`]")
 #: A word written two ways: St. Georgen is Sankt Georgen, St-Paul Saint-Paul.
 SAINTS = {'sankt': 'st', 'saint': 'st', 'sainte': 'ste'}
 
-#: How near a town has to be to a place under a longer name, or inside its
-#: border's box, to be taken for it: a namesake 5 km off may be the town
-#: drawn elsewhere, a longer name there is another place -- Waipio Acres
-#: beside Waipio.
-PART_KM = 1.0
+#: Below how many people a town may be found under a longer name: a city has
+#: to be under its own, as more of its parts are named after it than
+#: DIVISIONS can tell.
+PART_MAX_POP = 50000
 
-#: Words before a name that make another place of it: East Hanover is not
-#: Hanover, nor Little Kohler Kohler.
-MODIFIERS = {'new', 'old', 'little', 'great', 'upper', 'lower', 'north', 'south', 'east', 'west', 'lake',
-             'neu', 'alt', 'ober', 'unter', 'nieder', 'klein', 'gross', 'stary', 'nowy', 'maly', 'wielki',
-             'gorny', 'dolny', 'oud', 'oude', 'nieuw', 'vieux', 'nouveau'}
+#: How near a town has to be to a place under a longer name to be taken for
+#: it: a namesake 5 km off may be the town drawn elsewhere, a longer name
+#: there is another place -- Waipio Acres beside Waipio. Inside the box of
+#: its border, the place's centre has to be as near as a namesake's.
+PART_KM = 1.0
 
 #: The indices a town may be under a longer name in: a municipality named
 #: after it and others (Argyll and Bute, Rhondda Cynon Taf) is not the town.
@@ -53,24 +52,105 @@ QUALIFIER = re.compile(r'\s*\(.*$|\s*/.*$|\s+(?:an|am|bei|im|in|ob|vor|auf|unter
                        re.IGNORECASE)
 
 
-def fold(s):
+def fold(s, apostrophe=''):
     s = unicodedata.normalize('NFKD', (s or '').casefold())
-    s = APOSTROPHES.sub('', ''.join(c for c in s if not unicodedata.combining(c)).translate(LETTERS))
+    s = APOSTROPHES.sub(apostrophe, ''.join(c for c in s if not unicodedata.combining(c)).translate(LETTERS))
     return ' '.join(SAINTS.get(w, w) for w in re.sub(r'[\s\-–—/,.()]+', ' ', s).split())
+
+
+def folds(s):
+    """A name folded, its apostrophes dropped and as spaces: Sant'Agata is Santagata and Sant Agata."""
+    return {fold(s), fold(s, ' ')}
+
+
+def _folded(words):
+    return {fold(w) for w in words.split()}
+
+
+#: Words that make another place of a name, before it or after: East Hanover
+#: is not Hanover, nor Wola Wielka Wola, Stara Kiszewa Kiszewa, or Elkins
+#: Park Gardens Elkins Park.
+MODIFIERS = _folded('''
+    new old little great upper lower north south east west mid lake mount port fort
+    heights acres estates park gardens manor hills beach center centre
+    key island isle bay valley creek springs point ridge woods terrace meadows landing junction station
+    neu alt ober unter nieder klein groß nord süd ost mittel hinter vorder mitte zentrum
+    nowy nowa nowe stary stara stare mały mała małe wielki wielka wielkie duży duża duże
+    górny górna górne dolny dolna dolne wyżni wyżna wyżne niżni niżna niżne
+    nový nová nové starý stará staré velký velká velké malý malá malé horní dolní horný horná dolný dolná střed
+    novi nova novo stari staro veliki velika veliko mali malo gornji gornja gornje donji donja donje
+    nouveau nouvelle neuf neuve vieux vieille grand grande petit petite haut haute bas basse ouest
+    nuevo nueva viejo vieja alto alta bajo baja chico chica arriba abajo
+    novo velho velha baixo baixa cima
+    nuovo nuova vecchio vecchia basso bassa piccolo piccola superiore inferiore sopra sotto
+    nieuw nieuwe oud oude groot grote noord zuid oost boven beneden
+    ny nya nye gamla gamle stora store stor lilla lille norra södra östra västra övre nedre sør vest
+    yeni eski büyük küçük yukarı aşağı orta
+    új nagy kis felső alsó
+    sus jos
+    ano kato nea neo neos palaio palaia megalo megali mikro mikri
+    άνω κάτω νέα νέο νέος παλαιό παλαιά μεγάλο μεγάλη μικρό μικρή
+    нова нови нове ново новий новый стара стари старе старо старий старый
+    велика велики велике велико великий мала мали мале мало малий малый
+    горни горна горње горња долни долна доње доња верхній верхний нижній нижний
+''')
+
+#: Words after a name that make a part of the place of it: Budapest I.
+#: kerület, Brno-střed, Lobeda-Altstadt. Before it they do not: Quartier de
+#: la Gare is the Gare of GeoNames.
+DIVISIONS = _folded('''
+    district arrondissement kerület bezirk stadtbezirk stadtteil ortsteil altstadt innenstadt stadt
+    sector sektor dzielnica obvod čtvrť quartier quartiere centro downtown rayon район округ
+''')
+
+#: Words a part of a name cannot be made of alone: O Porto do Son gives
+#: Porto do Son, not O; Los Angeles, LA in GeoNames, is no La Puente.
+ARTICLES = _folded('''
+    a o os as el la los las l le les il lo gli the es sa els en
+    de di da do du des del della dello delle dei degli dos das d al au aux y e i et and und of
+    st ste san santa santo sant são sv sveti sveta
+''')
+
+#: Words after which what follows is another place, or a river: Metz of
+#: Montigny-lès-Metz, Gusen of St. Georgen an der Gusen, Thames of Kingston
+#: upon Thames.
+NEAR = _folded('lès lez près sur sous upon on an am der bei beim ob aan bij by nad pod pri near sobre')
+
+ROMAN = {'ii', 'iii', 'iv', 'vi', 'vii', 'viii', 'ix', 'xi', 'xii'}
+
+
+def _another_place(words, after=False):
+    """
+    Whether words cut off a name make another place of what is left: a
+    modifier, a number, or ``after`` it a division of the place.
+    """
+    return any(w in MODIFIERS or w in ROMAN or (after and w in DIVISIONS) or any(c.isdigit() for c in w)
+               for w in words)
+
+
+def _says_something(part):
+    """Whether a part of a name names anything: three letters or more, not articles or modifiers alone."""
+    return len(part.replace(' ', '')) >= 3 and not set(part.split()) <= ARTICLES | MODIFIERS
 
 
 def name_parts(key):
     """
     The forms of a folded name a town of GeoNames may be under in it: its
     first or last words -- Caravaca of Caravaca de la Cruz, Porto do Son of
-    O Porto do Son, Offenheim of Stutzheim-Offenheim, but not Hanover of
-    East Hanover (MODIFIERS) -- and its words written together, Röchlinghöhe
-    of Röchling-Höhe.
+    O Porto do Son, Offenheim of Stutzheim-Offenheim -- unless the words cut
+    off make another place of it (East Hanover, Wola Wielka, Praha 1,
+    Brno-střed) or the last come after a word of NEAR; and its words written together,
+    Röchlinghöhe of Röchling-Höhe.
     """
     words = key.split()
-    return ({' '.join(words[:i]) for i in range(1, len(words))}
-            | {' '.join(words[i:]) for i in range(1, len(words)) if not set(words[:i]) <= MODIFIERS}
-            | {''.join(words)})
+    parts = {''.join(words)}
+    for i in range(1, len(words)):
+        head, tail = words[:i], words[i:]
+        if not _another_place(tail, after=True):
+            parts.add(' '.join(head))
+        if not _another_place(head) and head[-1] not in NEAR:
+            parts.add(' '.join(tail))
+    return {p for p in parts if _says_something(p)}
 
 
 def km(lat1, lon1, lat2, lon2):
@@ -84,7 +164,8 @@ def load_geonames(lines, min_pop=MIN_POP):
         f = line.rstrip('\n').split('\t')
         if f[7] not in CODES or int(f[14] or 0) < min_pop:
             continue
-        row = {'id': f[0], 'name': f[1], 'names': {fold(f[1]), fold(f[2])} | {fold(a) for a in f[3].split(',') if a},
+        row = {'id': f[0], 'name': f[1], 'names': folds(f[1]) | folds(f[2]) | {n for a in f[3].split(',') if a
+                                                                             for n in folds(a)},
                'lat': float(f[4]), 'lon': float(f[5]), 'code': f[7], 'pop': int(f[14])}
         geo[(f[8], None)].append(row)
         geo[(f[8], f[10])].append(row)
@@ -103,7 +184,7 @@ def check(rows, docs):
     """Each town of ``rows`` found among ``docs`` or not: the counts, and the ones missing."""
     by_name, by_part = collections.defaultdict(list), collections.defaultdict(list)
     for d in docs:
-        keys = {fold(d['name'])} | {fold(v) for v in (d.get('names') or {}).values()}
+        keys = folds(d['name']) | {n for v in (d.get('names') or {}).values() for n in folds(v)}
         # the official name says more than the one GeoNames has: Singen (Hohentwiel),
         # Weiden in der Oberpfalz, Auerbach/Vogtland, Schwarzenbach a.d.Saale, Bad Kötzting
         keys |= {fold(QUALIFIER.sub('', d['name']))} - {''}
@@ -120,10 +201,11 @@ def check(rows, docs):
     counts, missing = collections.Counter(), []
     for r in rows:
         lim = 10.0 if r['pop'] >= 10000 else 5.0
-        best = _nearest(r, r['names'], by_name)
-        # under a longer name, or its words together; a namesake, if missing, is one of the same name
-        found = best if best and best[0] <= lim else _nearest(r, r['names'] | {''.join(n.split()) for n in r['names']},
-                                                              by_part)
+        best = found = _nearest(r, r['names'], by_name)
+        if not (best and best[0] <= lim) and r['pop'] < PART_MAX_POP:
+            # under a longer name, or its words together; a namesake, if missing, is one of the same name
+            names = {n for n in r['names'] | {''.join(n.split()) for n in r['names']} if _says_something(n)}
+            found = _nearest(r, names, by_part, box_km=lim)
         if found and found[0] <= (lim if found is best else PART_KM):
             d = found[1]
             kind = 'subarea' if d['index'] == 'place-subareas' else ('border' if (d.get('area') or 0) > 0 else 'point')
@@ -140,17 +222,20 @@ def check(rows, docs):
     return {'towns': len(rows), **counts, 'missing_list': missing}
 
 
-def _nearest(row, names, by_key):
-    """(km, doc) of the doc under one of ``names`` nearest the town: 0 inside its border's box."""
+def _nearest(row, names, by_key, box_km=None):
+    """
+    (km, doc) of the doc under one of ``names`` nearest the town: 0 inside its
+    border's box -- with ``box_km``, only where its centre is that near too.
+    """
     best = None
     for n in names:
         for d in by_key.get(n, []):
             b, c = d.get('bbox') or [], d.get('center')
-            if len(b) == 4 and (d.get('area') or 0) > 0 and b[0] <= row['lon'] <= b[2] and b[1] <= row['lat'] <= b[3]:
+            x = km(row['lat'], row['lon'], c['lat'], c['lon']) if c else None
+            if (len(b) == 4 and (d.get('area') or 0) > 0 and b[0] <= row['lon'] <= b[2] and b[1] <= row['lat'] <= b[3]
+                    and (box_km is None or (x is not None and x <= box_km))):
                 x = 0.0
-            elif c:
-                x = km(row['lat'], row['lon'], c['lat'], c['lon'])
-            else:
+            if x is None:
                 continue
             if best is None or x < best[0]:
                 best = (x, d)
