@@ -9,8 +9,7 @@ from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
 from ...utils.recalc_scope import (
-    METRES_PER_DEGREE, ORPHAN_METRES, RecalcScope, assigned, cos_lat, flattened, metres_between,
-    within_reach,
+    METRES_PER_DEGREE, ORPHAN_METRES, RecalcScope, assigned, cos_lat, flattened, within_reach,
 )
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
@@ -528,13 +527,21 @@ class Command(BaseCommand):
           border the point at the edge is in: deeper, not across the water to
           a quay beyond, nor sideways over a border.
 
-        A shore none of them does for is passed over for the next one if it
-        is in a country of the database: the near bank of an estuary is the
+        A shore is the nearest point of a stretch of coast -- a segment of a
+        tile -- so that both banks of an estuary are shores, in one tile or
+        two. A shore none of them does for is passed over for the next one if
+        it is in a country of the database: the near bank of an estuary is the
         other county's, and the row is in the county of its own bank. A shore
         that is in none ends the search: the nearest land, not the nearest
         border, places a row, and a Swedish hamlet off Helsingborg in a
         Danish database is nearer to Denmark's border than to any other the
         database holds, but its nearest land is Sweden's.
+
+        A place whose point on land is in a town of its own name is that
+        town, drawn again in its harbour: the importer folds a point of a
+        town's name into the town when it is inside the border or within
+        SAME_SPOT of it (_merge_places), and one further out at sea is left
+        out, as it was, rather than put under itself -- "Port X, Port X".
 
         All of this is asked as of the whole database, scoped or not, so a
         scoped run places a row where a global one does; it then keeps only
@@ -572,7 +579,7 @@ class Command(BaseCommand):
             INSERT INTO "{anchors}" (model, id, point)
             SELECT '{name}', t.id, w.point
             FROM (
-                SELECT t.id, t.center, {k} AS k
+                SELECT t.id, t.name, t.center, {k} AS k
                 FROM "locations_{name}" t
                 WHERE t.border IS NULL AND t.center IS NOT NULL{scope}
                   AND NOT {on_centre}
@@ -581,10 +588,14 @@ class Command(BaseCommand):
             CROSS JOIN LATERAL (
                 SELECT p.point
                 FROM (
-                    -- the shores within reach, nearest first in metres
+                    -- the shores within reach, nearest first in metres: the
+                    -- nearest point of each stretch of coast, as the two banks
+                    -- of an estuary can be one tile
                     SELECT n.* FROM (
-                        SELECT l.geom, {flat_shore} AS shore, {metres} AS far
+                        SELECT l.geom, ST_ClosestPoint(g.geom, {flat_centre}) AS shore,
+                               ST_Distance(g.geom, {flat_centre}) * {per_degree} AS far
                         FROM "{tiles}" l
+                        CROSS JOIN LATERAL ST_DumpSegments({flat_tile}) g
                         WHERE l.geom && {reach}
                     ) n
                     WHERE n.far <= {reach_metres}
@@ -620,18 +631,17 @@ class Command(BaseCommand):
                 ) p
                 -- the first shore that places it, or the first in no country
                 WHERE p.point IS NOT NULL
-                   OR NOT ({owned_edge} OR {owned_tip} OR {owned_shore})
+                   OR NOT ({owned_deep} OR {owned_edge} OR {owned_tip} OR {owned_shore})
                 ORDER BY n.far
                 LIMIT 1
             ) w
-            WHERE w.point IS NOT NULL{own};
+            WHERE w.point IS NOT NULL{namesake}{own};
         """.format(
             anchors=cls.SEA_ANCHORS, name=name, tiles=tiles,
             scope=RecalcScope.sql(name, 't') if scoped else '',
             on_centre=on_land('t.center'), k=cos_lat('t.center'),
-            flat_shore='ST_ClosestPoint({}, {})'.format(flattened('l.geom', 't.center'),
-                                                       flattened('t.center', 't.center')),
-            metres=metres_between('l.geom', 't.center'), reach=within_reach('t.center'),
+            flat_centre=flattened('t.center', 't.center'), flat_tile=flattened('l.geom', 't.center'),
+            reach=within_reach('t.center'),
             per_degree=METRES_PER_DEGREE,
             deep=cls.INLAND_METRES / METRES_PER_DEGREE, edge=cls.EDGE_METRES / METRES_PER_DEGREE,
             deeper=cls._within_all(model, 'i.deep', 'i.edge'),
@@ -639,8 +649,13 @@ class Command(BaseCommand):
             over_land=over_land('ST_MakeLine(i.edge, i.deep)'),
             on_tip='e.tip IS NOT NULL', placed_tip=placed('e.tip'),
             placed_shore=placed('i.shore'), reach_metres=cls.SEA_REACH_METRES,
+            owned_deep='({} AND {})'.format(over_land('ST_MakeLine(i.edge, i.deep)'), in_a_country('i.deep')),
             owned_edge='({} AND {})'.format(on_land('i.edge'), in_a_country('i.edge')),
-            owned_tip=in_a_country('e.tip'), owned_shore=in_a_country('i.shore'), own=own)
+            owned_tip=in_a_country('e.tip'), owned_shore=in_a_country('i.shore'), own=own,
+            namesake='' if model is not Place else (
+                '\n              AND NOT EXISTS (SELECT 1 FROM "locations_place" b WHERE b.border IS NOT NULL'
+                ' AND NOT b.is_merged AND b.name = t.name'
+                ' AND b.border && w.point AND ST_Intersects(b.border, w.point))'))
 
     @classmethod
     def find_points_at_sea(cls, report=None, scoped=True):

@@ -134,7 +134,8 @@ The point that qualifies must:
   point on land only adds what that border does not answer, and never takes
   the other bank of an estuary.
 
-Shores are tried nearest first. A shore in a country of the database that
+Shores are tried nearest first, one for each stretch of coast (a segment of
+a land tile), so both banks of an estuary are tried. A shore in a country of the database that
 gives no such point is passed over for the next: the near bank of an
 estuary can be the other county's, outside the border the row is in. A
 shore in no country of the database ends the search.
@@ -143,6 +144,11 @@ All of this is decided as of the whole database, also in a scoped run,
 which then keeps only the rows its own country places. A scoped run's
 scope claims the fresh points at sea that its country's land places, since
 the nearest border can be a neighbour's that still reaches over the water.
+
+A place whose point on land falls in a town of its own name is that town,
+drawn again in its harbour, and is left out as before. On land the importer
+folds such a point into the town when it lies inside the border or within
+about 50 m of it.
 
 A row nothing places keeps what the push-down gives it. The
 centre itself is not moved, so the index and the API give it where OSM has

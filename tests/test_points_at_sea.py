@@ -165,9 +165,12 @@ class TestBordersTheClipLeftAsTheyWere:
         recalculate()
         assert ancestry(buoy) == ([], [['Fairway', 'fairway']], [])
 
-    @pytest.mark.parametrize('coast', [{
-        'land': [square(19.4, 19.6, SHORE + 0.0007, SHORE + 0.002)],  # the far bank
-    }], indirect=True)
+    @pytest.mark.parametrize('coast', [
+        {'land': [square(19.4, 19.6, SHORE + 0.0007, SHORE + 0.002)]},  # the far bank, a tile of its own
+        {'base': [  # the far bank an arm of the same land, one tile
+            'POLYGON((18 49, 23 49, 23 {s}, 19.61 {s}, 19.61 {n}, 19.4 {n}, 19.4 {f}, 19.6 {f}, 19.6 {s},'
+            ' 18 {s}, 18 49))'.format(s=SHORE, f=SHORE + 0.0007, n=SHORE + 0.002)]},
+    ], indirect=True, ids=['two tiles', 'one tile'])
     def test_the_near_bank_outside_that_border_is_passed_over_for_its_own(self, coast):
         """
         The hamlet is in Southbank's border, which reaches over the estuary;
@@ -180,6 +183,24 @@ class TestBordersTheClipLeftAsTheyWere:
         recalculate()
         # Southbank first: reaching over the water, it is the larger
         assert ancestry(hamlet) == (WESTLAND, [['Southbank', 'southbank']] + COUNTY, HARBOURTOWN)
+
+    @pytest.mark.parametrize('coast', [{
+        'land': [square(22.0, 22.01, SHORE + 0.0008, SHORE + 0.002)],  # an isle off the land no country owns
+    }], indirect=True)
+    def test_a_shore_only_its_deep_point_owns_is_passed_over_too(self, coast):
+        """
+        Farland's border keeps its own coast 5m inland, so on the shore
+        south of the buoy only the point 22m in is Farland's, and that one
+        is outside the buoy field the buoy is in: the isle north of it is
+        Farland's and in the field.
+        """
+        Country.objects.create(name='Farland', slug='farland', iso2='F9', iso3='FA9', un=938, border=MultiPolygon(
+            box(21.5, 22.5, 50.0, SHORE - 0.00005)[0], box(21.99, 22.02, SHORE + 0.0007, SHORE + 0.003)[0]))
+        CountrySubarea.objects.create(name='Buoy Field', slug='buoy-field', admin_level=8,
+                                      border=box(21.9, 22.1, SHORE + 0.0001, SHORE + 0.0025), countrysubarea=[])
+        buoy = place('Field Buoy', 22.005, SHORE + 0.0003)  # 33m off the land, 55m off the isle
+        recalculate()
+        assert ancestry(buoy)[:2] == ([['Farland', 'farland']], [['Buoy Field', 'buoy-field']])
 
     def test_a_place_in_a_district_only_is_placed_by_the_land(self, coast):
         """A district is not pushed onto a place, so for a place it is no border at all."""
@@ -269,6 +290,15 @@ class TestAPlaceIsWhatContainsThePointOnLand:
 
 @pytest.mark.django_db(transaction=True)
 class TestWhatIsLeftAtSea:
+    def test_a_town_drawn_again_in_its_harbour(self, coast):
+        """
+        A point of Harbourtown's name 78m out, too far for the importer to
+        fold it into the town: it is the town, not a village under itself.
+        """
+        again = place('Harbourtown', 19.5, SHORE + 0.0007)
+        recalculate()
+        assert ancestry(again) == ([], [], [])
+
     def test_beyond_reach(self, coast):
         far = place('Far Out', 19.5, SHORE + 0.06)  # 6.7km
         recalculate()
