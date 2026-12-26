@@ -357,6 +357,16 @@ takes. A longer limit, or none, is kept.
 `locations_check_geonames` looks for every town of GeoNames over 1,000 people
 (`cities500.txt`, from download.geonames.org/export/dump/) in each pack's dump;
 the dumps have to be named `<pack>.jsonl.gz`.
+- A town is found under one of its names, as long as it is within 5 km, 10 km from 10,000 people, or inside the border's box. The name is folded:
+  - without accents or the dot of St.;
+  - with an apostrophe dropped or read as a space;
+  - with Sankt and Saint as St;
+  - with its words together or apart (Torredelcampo is Torre del Campo);
+  - without a leading article (O Porto do Son is Porto do Son).
+- A place whose name only begins or ends with a missing town's does not make the town found. It may be the town under a longer name (Caravaca de la Cruz, Stutzheim-Offenheim, Brick Township), or it may be all that is left of a town lost (Ljungby kommun, Komorów-Wieś), and no list of words tells the two apart.
+  - Such a place within 1 km, or inside its box with the centre within 5 km, is noted beside the missing town (`longer_name`) for whoever reads the list.
+  - It is noted only for towns under 50,000 people, and not where the other words make another place: East Hanover, Wola Wielka, Praha 1, Brno-střed, Metz of Montigny-lès-Metz, Argyll and Bute.
+- `quality.json` gives how many of the missing are noted this way (`missing_under_longer_name`). The found share and the namesakes, and so the judge, go by the same name only.
 
 `locations_compare_packs` holds a pack that lost documents, towns or answers
 the old one had, or whose regions or municipalities cover less than 99.5% of
