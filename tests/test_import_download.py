@@ -31,6 +31,7 @@ class Answer:
         if content_type:
             self.headers['content-type'] = content_type
         self.text = body.decode('latin-1')
+        self.ok = status < 400
 
     def __enter__(self):
         return self
@@ -620,8 +621,11 @@ class TestTheExtractsAddress:
             Command()._download(MIRROR, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
         assert list(tmp_path.iterdir()) == []
 
-    def test_a_mirror_failing_otherwise_is_not_taken_for_the_flat_layout(self, served, tmp_path):
-        served['extract'] = [Answer(status=500)]
+    @pytest.mark.parametrize('error', [Answer(status=500), Answer(b'<html>Bad Gateway</html>', status=502,
+                                                                   content_type='text/html')],
+                             ids=['500', '502 page'])
+    def test_a_mirror_failing_otherwise_is_not_taken_for_the_flat_layout(self, served, tmp_path, error):
+        served['extract'] = [error]
         served['md5'] = [checksum(EXTRACT)]
         with pytest.raises(CommandError, match='Could not download {}'.format(MIRROR)):
             Command()._download(MIRROR, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
