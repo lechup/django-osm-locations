@@ -8,7 +8,7 @@ from django.utils.text import slugify
 from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
-from ...utils.recalc_scope import ORPHAN_DEGREES, RecalcScope, assigned
+from ...utils.recalc_scope import RecalcScope, assigned, unplaced
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
 from .locations_clip_borders_to_land import SIMPLIFY_DEGREES, Command as Clip, land_polygons_table
@@ -433,18 +433,26 @@ class Command(BaseCommand):
     #: meant to claim nothing.
     AT_SEA = (Place, PlaceSubarea)
 
-    #: How far inland of the shore the point that places one at sea is, in
-    #: degrees: about 11cm north-south. On the shore itself it would be on
-    #: the edge of the land and of every border the clip cut along it, and
-    #: whether a point on an edge is inside is a coin a rounding error tosses.
-    INLAND_DEGREES = 0.000001
+    #: How far off the land a point at sea may be and still be placed by it,
+    #: in metres: all of the 82 points measured were within 5km. In metres,
+    #: not degrees, which shrink east to west towards the pole -- 0.05 degrees
+    #: of longitude is 2.4km at 65 degrees north.
+    SEA_REACH_METRES = 5000
 
-    #: How far from the point on land a border of a covering level may be and
-    #: still place it, where none contains it: twice the clip's simplification
-    #: of the coastline. A border the clip did not rewrite keeps its own
-    #: coast, and one drawn along the coastline is then up to SIMPLIFY_DEGREES
-    #: inland of the simplified land, which the point is just inside.
-    NEAR_SHORE_DEGREES = 2 * SIMPLIFY_DEGREES
+    #: How far inland of the shore the point that places one at sea is, in
+    #: metres: twice the clip's simplification of the coastline. The clip
+    #: rewrites a coastal border only when cutting it changed it enough, so a
+    #: border drawn along the coastline can keep its own coast, up to
+    #: SIMPLIFY_DEGREES -- about 11m -- inland of the simplified land. A point
+    #: further in is inside it, and so inside every border that holds that
+    #: shore, by containment alone, as the push-down asks.
+    INLAND_METRES = round(2 * SIMPLIFY_DEGREES * 111320)
+
+    #: The step for land too narrow for INLAND_METRES -- a breakwater, a
+    #: skerry -- where that would be in the water beyond: 10cm, off the shore
+    #: itself, on which whether a point is inside is a coin a rounding error
+    #: tosses.
+    EDGE_METRES = 0.1
 
     #: Rows at sea in this run, per model, or None when there are no land
     #: tiles to say what is sea: borders that were never clipped reach over
@@ -454,7 +462,7 @@ class Command(BaseCommand):
     @classmethod
     def get_sql_for_points_at_sea(cls, model_name, tiles):
         """
-        Each point at sea, and the point on the nearest land that places it.
+        The statements that list a model's points at sea, and place them.
 
         Borders are clipped to the coastline, and the push-down asks which
         borders contain a row's centre, so a place whose point stands in the
@@ -466,77 +474,100 @@ class Command(BaseCommand):
         Across 43 countries 79 of 82 such points were in no pack; 69 of them
         are within 100m of the shore, and all within 5km.
 
-        Such a point is placed by the nearest land instead, within the reach
-        a scoped run already lets the nearest country claim it from
-        (ORPHAN_DEGREES), and there by the borders the push-down uses for
-        everything else. The nearest land, not the nearest border: a Swedish
-        hamlet off Helsingborg is nearer to Denmark's border than to any other
-        a Danish database holds, but its nearest land is Sweden's. And the
-        land has to be in a country of the database, or in the run's own when
-        it is scoped (within NEAR_SHORE_DEGREES, as the levels below are
-        found), so a neighbour's shore across the water places nothing.
+        First the rows at sea: a point row on no land tile. A row on land is
+        ruled out by the tile under it, which is the whole of the cost:
+        France's 275,023 place points are looked through in 28s, 15 of them
+        at sea -- once for each level the walk pushes down, so four times in
+        a recalculation of hours.
 
-        A row inside any border is left to the push-down, whatever its level:
-        a border the clip left as it was can reach over the water, and the
-        row in it is in it. Placing the levels that border does not answer
-        from the point on land instead could take them from the other bank of
-        an estuary -- the municipality of one country, the county and the
-        country of the other -- so the whole of a row's ancestry comes from
-        one point, its centre or the point on land, and never from both.
+        A row at sea inside a border of any level is marked, and keeps what
+        the push-down gives it: a border the clip left as it was can reach
+        over the water, and the row in it is in it. Taking the levels that
+        border does not answer from the shore instead could take them from
+        the other bank of an estuary -- the municipality of one country, the
+        county and the country of the other -- so a row's ancestry comes from
+        one point, its centre or the point on land, never both. Its country,
+        where none is around it, is the one of the border it is in
+        (get_sql_for_country_at_sea).
 
-        A row on land is ruled out by the tile under it before the nearest
-        tile is looked for: that search is the expensive part, and only the
-        few rows at sea need it. France's 275,023 place points are looked
-        through in 28s, 15 of them at sea -- once for each level the walk
-        pushes down, so four times in a recalculation of hours.
+        Any other is placed by a point INLAND_METRES inland of the nearest
+        shore within SEA_REACH_METRES: inland along the line from the row,
+        from the nearest point of the nearest land. The nearest land, not the
+        nearest border: a Swedish hamlet off Helsingborg is nearer to
+        Denmark's border than to any other a Danish database holds, but its
+        nearest land is Sweden's. And the point has to be inside a country of
+        the database, or of the run's own when it is scoped, so a neighbour's
+        shore across the water places nothing. A row that is not is dropped
+        from the list.
         """
         country = (' AND k.id = {}'.format(int(RecalcScope.country.id))
                    if RecalcScope.active() else '')
-        return """
-            INSERT INTO "{anchors}" (model, id, point)
-            SELECT '{model_name}', t.id, a.point
-            FROM (
-                SELECT t.id, t.center FROM "locations_{model_name}" t
-                WHERE t.border IS NULL AND t.center IS NOT NULL{scope}
-                  AND NOT EXISTS (
-                      SELECT 1 FROM "{tiles}" l
-                      WHERE l.geom && t.center AND ST_Intersects(l.geom, t.center))
-                OFFSET 0
-            ) t
+        in_a_border = ' OR '.join(
+            'EXISTS (SELECT 1 FROM "{table}" b WHERE b.border && t.center'
+            ' AND ST_Intersects(b.border, t.center){merged})'.format(
+                table=model._meta.db_table, merged='' if model is Country else ' AND NOT b.is_merged')
+            for model in cls.MODEL_CLASSES_TO_UPDATE)
+        on_land = 'EXISTS (SELECT 1 FROM "{}" l WHERE l.geom && {{0}} AND ST_Intersects(l.geom, {{0}}))'.format(tiles)
+        # the few rows at sea, fenced off so that what is asked of each is
+        # asked of them, not of every row of the table before the join
+        at_sea = ('SELECT t.id, t.center FROM "{anchors}" s2 JOIN "locations_{model}" t ON t.id = s2.id '
+                  "WHERE s2.model = '{model}' AND {{}} OFFSET 0").format(
+                      anchors=cls.SEA_ANCHORS, model=model_name)
+        return [
+            """
+            INSERT INTO "{anchors}" (model, id, inside)
+            SELECT '{model_name}', t.id, false FROM "locations_{model_name}" t
+            WHERE t.border IS NULL AND t.center IS NOT NULL{scope}
+              AND NOT {on_centre};
+            """.format(anchors=cls.SEA_ANCHORS, model_name=model_name,
+                       scope=RecalcScope.sql(model_name, 't'), on_centre=on_land.format('t.center')),
+            """
+            UPDATE "{anchors}" s SET inside = true
+            FROM ({at_sea}) t
+            WHERE s.model = '{model_name}' AND t.id = s.id AND ({in_a_border});
+            """.format(anchors=cls.SEA_ANCHORS, model_name=model_name, in_a_border=in_a_border,
+                       at_sea=at_sea.format('true')),
+            """
+            UPDATE "{anchors}" s SET point = p.point
+            FROM ({at_sea}) t
             CROSS JOIN LATERAL (
-                SELECT l.geom FROM "{tiles}" l
-                ORDER BY l.geom <-> t.center
+                -- the nearest few by the index, then the nearest shore in
+                -- metres: measured to the shore's point, as a tile's edge in
+                -- geography is a great circle, which can run kilometres off
+                -- the line between two vertices far apart
+                SELECT n.shore FROM (
+                    SELECT ST_ClosestPoint(l.geom, t.center) AS shore FROM "{tiles}" l
+                    ORDER BY l.geom <-> t.center LIMIT 8
+                ) n
+                ORDER BY ST_Distance(n.shore::geography, t.center::geography)
                 LIMIT 1
-            ) n
+            ) c
             CROSS JOIN LATERAL (
-                SELECT ST_ClosestPoint(n.geom, t.center) AS shore,
-                       nullif(ST_Distance(n.geom, t.center), 0) AS far
-            ) s
+                SELECT ST_Azimuth(t.center::geography, c.shore::geography) AS inland
+            ) a
             CROSS JOIN LATERAL (
-                -- on from the shore, away from the sea
-                SELECT ST_Translate(s.shore,
-                                    (ST_X(s.shore) - ST_X(t.center)) / s.far * {inland},
-                                    (ST_Y(s.shore) - ST_Y(t.center)) / s.far * {inland}) AS inland
+                SELECT ST_Project(c.shore::geography, {deep}, a.inland)::geometry AS deep,
+                       ST_Project(c.shore::geography, {edge}, a.inland)::geometry AS edge
             ) i
             CROSS JOIN LATERAL (
-                -- a sharp point of land the step overshoots: its tip, then
-                SELECT CASE WHEN ST_Intersects(n.geom, i.inland) THEN i.inland
-                            ELSE s.shore END AS point
-            ) a
-            WHERE s.far <= {reach}
+                SELECT CASE WHEN {on_deep} THEN i.deep
+                            WHEN {on_edge} THEN i.edge
+                            ELSE c.shore END AS point
+            ) p
+            WHERE s.model = '{model_name}' AND t.id = s.id
+              AND ST_DWithin(c.shore::geography, t.center::geography, {reach})
               AND EXISTS (
                   SELECT 1 FROM "locations_country" k
                   WHERE k.border IS NOT NULL{country}
-                    AND ST_DWithin(k.border, a.point, {near})){in_no_border};
-        """.format(anchors=cls.SEA_ANCHORS, model_name=model_name, tiles=tiles,
-                   scope=RecalcScope.sql(model_name, 't'), inland=cls.INLAND_DEGREES,
-                   reach=ORPHAN_DEGREES, country=country, near=cls.NEAR_SHORE_DEGREES,
-                   in_no_border=''.join(
-                       '\n              AND NOT EXISTS (SELECT 1 FROM "{table}" b WHERE b.border && t.center'
-                       ' AND ST_Intersects(b.border, t.center){merged})'.format(
-                           table=model._meta.db_table,
-                           merged='' if model is Country else ' AND NOT b.is_merged')
-                       for model in cls.MODEL_CLASSES_TO_UPDATE))
+                    AND k.border && p.point AND ST_Intersects(k.border, p.point));
+            """.format(anchors=cls.SEA_ANCHORS, model_name=model_name, tiles=tiles,
+                       deep=cls.INLAND_METRES, edge=cls.EDGE_METRES,
+                       on_deep=on_land.format('i.deep'), on_edge=on_land.format('i.edge'),
+                       reach=cls.SEA_REACH_METRES, country=country, at_sea=at_sea.format('NOT s2.inside')),
+            """
+            DELETE FROM "{anchors}" WHERE model = '{model_name}' AND NOT inside AND point IS NULL;
+            """.format(anchors=cls.SEA_ANCHORS, model_name=model_name),
+        ]
 
     @classmethod
     def find_points_at_sea(cls, report=None):
@@ -553,14 +584,21 @@ class Command(BaseCommand):
             cursor.execute('DROP TABLE IF EXISTS "{}"'.format(cls.SEA_ANCHORS))
             cursor.execute(
                 'CREATE TEMPORARY TABLE "{}" (model varchar(32) NOT NULL, id integer NOT NULL, '
-                'point geometry(Point, 4326) NOT NULL, PRIMARY KEY (model, id))'.format(cls.SEA_ANCHORS))
+                'inside boolean NOT NULL, point geometry(Point, 4326), '
+                'PRIMARY KEY (model, id))'.format(cls.SEA_ANCHORS))
             cls.at_sea = {}
             for model in cls.AT_SEA:
-                cursor.execute(cls.get_sql_for_points_at_sea(model.__name__.lower(), tiles))
-                cls.at_sea[model.__name__] = cursor.rowcount
+                for statement in cls.get_sql_for_points_at_sea(model.__name__.lower(), tiles):
+                    cursor.execute(statement)
+                cursor.execute(
+                    'SELECT count(point), count(*) FILTER (WHERE inside) FROM "{}" '
+                    'WHERE model = %s'.format(cls.SEA_ANCHORS), [model.__name__.lower()])
+                cls.at_sea[model.__name__] = cursor.fetchone()
         if report:
-            report('at sea, placed by the nearest land: {}'.format(', '.join(
-                '{} {}'.format(rows, name) for name, rows in cls.at_sea.items())))
+            report('at sea: {}'.format(', '.join(
+                '{} {}, {} by the nearest land and {} in a border'.format(
+                    placed + inside, name, placed, inside)
+                for name, (placed, inside) in cls.at_sea.items())))
         return cls.at_sea
 
     @classmethod
@@ -571,67 +609,85 @@ class Command(BaseCommand):
         with connection.cursor() as cursor:
             cursor.execute('DROP TABLE IF EXISTS "{}"'.format(cls.SEA_ANCHORS))
 
-    #: The levels that cover their country, so that a point on land is in
-    #: one of each: a border near it is that one, its coast a few metres off.
-    #: Places and their districts cover only themselves, and a hamlet near a
-    #: town's border is no part of the town.
-    COVERING = (Country, CountrySubarea)
+    @staticmethod
+    def _ancestor_scope(ancestor_model, alias):
+        """The scope's restriction for an ancestor table, as the push-down's queryset has it."""
+        if not RecalcScope.active():
+            return ''
+        if ancestor_model is Country:
+            return ' AND {}.id = {}'.format(alias, int(RecalcScope.country.id))
+        return RecalcScope.sql(ancestor_model.__name__.lower(), alias)
 
     @classmethod
     def get_sql_for_update_denorm_fields_at_sea(cls, model_name, field_name, ancestor_model):
         """
-        One ancestor level for the points at sea, from the point on land.
+        One ancestor level for the points at sea, by what contains the point
+        on land: the push-down's own test, at another point, with its filters.
 
-        A place and a place subarea are what contains that point, as the
-        push-down has them for a centre. A country and a country subarea,
-        which cover their country, are at each admin_level -- a country as
-        one -- the border nearest it, within NEAR_SHORE_DEGREES: the clip
-        leaves a coastal border as it was when cutting it changed little, and
-        that border's coast can lie a few metres inland of the simplified
-        land the point is just inside.
+        The whole array is written, though the push-down found nothing for
+        these rows, which are inside no border: it is the level's answer.
         """
         ancestor_table = ancestor_model._meta.db_table
-        clauses = cls.one_pass_clauses(model_name, ancestor_table)
-        if not RecalcScope.active():
-            scope = ''
-        elif ancestor_model is Country:
-            scope = '\n                     AND anc.id = {}'.format(int(RecalcScope.country.id))
-        else:
-            scope = RecalcScope.sql(ancestor_model.__name__.lower(), 'anc')
-        leveled = ancestor_model is not Country
-        if ancestor_model in cls.COVERING:
-            match = 'ST_DWithin(s.point, anc.border, {})'.format(cls.NEAR_SHORE_DEGREES)
-        else:
-            match = 'ST_Intersects(s.point, anc.border)'
         return """
             UPDATE "locations_{model_name}" AS d
             SET {field_name} = a.pairs
             FROM (
-                SELECT m.id,
-                       array_agg(ARRAY[m.name, m.slug]::varchar[]
-                                 ORDER BY m.area DESC NULLS LAST{level}, m.anc_id) AS pairs
-                FROM (
-                    SELECT d2.id, anc.id AS anc_id, anc.name, anc.slug, anc.area{admin_level},
-                           c.far, min(c.far) OVER w AS level_nearest
-                    FROM "{anchors}" s
-                    JOIN "locations_{model_name}" d2 ON d2.id = s.id
-                    JOIN "{ancestor_table}" anc
-                      ON anc.border IS NOT NULL
-                     AND {match}{not_merged}{same_level}{region}{scope}
-                    CROSS JOIN LATERAL (SELECT ST_Distance(s.point, anc.border) AS far) c
-                    WHERE s.model = '{model_name}'
-                    WINDOW w AS (PARTITION BY d2.id{partition})
-                ) m
-                WHERE m.far = m.level_nearest
-                GROUP BY m.id
+                SELECT d2.id,
+                       array_agg(ARRAY[anc.name, anc.slug]::varchar[]
+                                 ORDER BY anc.area DESC NULLS LAST{level}, anc.id) AS pairs
+                FROM "{anchors}" s
+                JOIN "locations_{model_name}" d2 ON d2.id = s.id
+                JOIN "{ancestor_table}" anc
+                  ON anc.border IS NOT NULL
+                 AND anc.border && s.point AND ST_Intersects(anc.border, s.point){not_merged}{same_level}{region}{scope}
+                WHERE s.model = '{model_name}' AND s.point IS NOT NULL
+                GROUP BY d2.id
             ) AS a
             WHERE d.id = a.id;
         """.format(model_name=model_name, field_name=field_name, ancestor_table=ancestor_table,
-                   anchors=cls.SEA_ANCHORS, scope=scope, match=match,
-                   not_merged=clauses['not_merged'], same_level=clauses['same_level'],
-                   region=clauses['region'], level=clauses['level'].replace('anc.', 'm.'),
-                   admin_level=', anc.admin_level' if leveled else '',
-                   partition=', anc.admin_level' if leveled else '')
+                   anchors=cls.SEA_ANCHORS, scope=cls._ancestor_scope(ancestor_model, 'anc'),
+                   **cls.one_pass_clauses(model_name, ancestor_table))
+
+    #: The levels whose borders can hold a row at sea that no country does.
+    HOLDERS = (CountrySubarea, Place, PlaceSubarea)
+
+    @classmethod
+    def get_sql_for_country_at_sea(cls, model_name):
+        """
+        The country of a row at sea inside a border, where no country's is.
+
+        The clip cut the country's border back to the shore, and left the
+        smaller one the row is in -- a town's, a county's, reaching over its
+        harbour -- as it was, cutting it having changed it too little. That
+        border's own country is the row's: the smallest of them, which is as
+        near the row as a border gets. It cannot take the other bank's, since
+        it is the border around the row that says.
+        """
+        holders = '\n                        UNION ALL\n'.join(
+            """                        SELECT b.country, b.area FROM "{table}" b
+                        WHERE b.border && t.center AND ST_Intersects(b.border, t.center)
+                          AND NOT b.is_merged AND {held} IS NOT NULL{scope}""".format(
+                table=model._meta.db_table, held=assigned('b'),
+                scope=cls._ancestor_scope(model, 'b'))
+            for model in cls.HOLDERS)
+        return """
+            UPDATE "locations_{model_name}" AS d
+            SET country = h.country
+            FROM (
+                SELECT t.id, (
+                    SELECT x.country FROM (
+{holders}
+                    ) x
+                    ORDER BY x.area ASC NULLS LAST
+                    LIMIT 1
+                ) AS country
+                FROM "{anchors}" s JOIN "locations_{model_name}" t ON t.id = s.id
+                WHERE s.model = '{model_name}' AND s.inside AND {unplaced}
+                OFFSET 0
+            ) h
+            WHERE d.id = h.id AND h.country IS NOT NULL;
+        """.format(model_name=model_name, anchors=cls.SEA_ANCHORS, holders=holders,
+                   unplaced=unplaced('t'))
 
     @classmethod
     def place_points_at_sea(cls, model_class_to_update, report=None):
@@ -640,18 +696,27 @@ class Command(BaseCommand):
             return
         for descendant in cls.DENORMALIZED_MODEL_CLASSES_TO_UPDATE_DICT[
                 model_class_to_update.__name__]:
-            if descendant not in cls.AT_SEA or not cls.at_sea.get(descendant.__name__):
+            placed, inside = cls.at_sea.get(descendant.__name__, (0, 0))
+            if descendant not in cls.AT_SEA:
                 continue
-            sql = cls.get_sql_for_update_denorm_fields_at_sea(
-                descendant.__name__.lower(), model_class_to_update.__name__.lower(),
-                model_class_to_update)
-            with connection.cursor() as cursor:
-                cursor.execute(sql)
-                rows = cursor.rowcount
-            cls._tally(model_class_to_update, descendant, rows)
-            if report:
-                report('  {} -> {} at sea: {} rows'.format(
-                    model_class_to_update.__name__, descendant.__name__, rows))
+            statements = []
+            if placed:
+                statements.append(('by the nearest land', cls.get_sql_for_update_denorm_fields_at_sea(
+                    descendant.__name__.lower(), model_class_to_update.__name__.lower(),
+                    model_class_to_update)))
+            if inside and model_class_to_update is Country:
+                # every border's own country is written by now: this level
+                # has just been pushed onto each of them
+                statements.append(('by the border it is in', cls.get_sql_for_country_at_sea(
+                    descendant.__name__.lower())))
+            for how, sql in statements:
+                with connection.cursor() as cursor:
+                    cursor.execute(sql)
+                    rows = cursor.rowcount
+                cls._tally(model_class_to_update, descendant, rows)
+                if report:
+                    report('  {} -> {} at sea, {}: {} rows'.format(
+                        model_class_to_update.__name__, descendant.__name__, how, rows))
 
     #: Fields left as they are when the arrays are emptied, per model.
     #:

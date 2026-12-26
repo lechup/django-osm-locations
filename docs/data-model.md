@@ -105,27 +105,29 @@ no border at all. It got no country, and its country's pack left it out:
 69 of them within 100 m of the shore.
 
 So a place or a district with no border of its own, whose centre is on no
-land and in no border of any level, is placed by the nearest land within
-about 5 km (`ORPHAN_DEGREES`, the reach a scoped run already lets the nearest
-country claim it from). A point about 11 cm inland of the shore stands in for
-its centre:
-- Its places and districts are those that contain that point.
-- Its country and its country subareas, which cover their country, are at
-  each admin level the border nearest that point, within about 20 m
-  (`NEAR_SHORE_DEGREES`, twice the coastline's simplification). The clip
-  rewrites a coastal border only when cutting it changed it enough, so a
-  border drawn along the coastline can keep a coast a few metres inland of
-  the simplified land.
+land, is placed again:
+- **In no border at all:** it is placed by the nearest land within 5 km
+  (`SEA_REACH_METRES`, in metres, as degrees of longitude shrink towards the
+  pole). A point 22 m inland of the nearest shore stands in for its centre,
+  and every level is what contains that point, as for any centre.
+  - 22 m (`INLAND_METRES`) is twice the coastline's simplification. The clip
+    rewrites a coastal border only when cutting it changed it enough, so a
+    border drawn along the coastline can keep a coast a few metres inland of
+    the simplified land.
+  - Land too narrow for that step, such as a breakwater, takes 10 cm.
+  - It is placed by the nearest land, not the nearest border, and the point
+    must be inside a country of the database, or inside the run's own country
+    when the run is scoped. So a point off a neighbour's shore stays the
+    neighbour's.
+- **Inside some border, but in no country's:** for example inside a town's
+  border the clip left reaching over its harbour. It keeps what that border
+  gives it, and takes its country from the smallest border it is in. The
+  whole of a row's ancestry comes from one point, so it cannot mix the two
+  banks of an estuary.
 
-It is placed by the nearest land, not the nearest border, and that land must
-be in a country of the database, or in the run's own country when the run is
-scoped. So a point off a neighbour's shore stays the neighbour's. A point
-inside a border of any level, such as one the clip left reaching over the
-water, is left to the push-down: the whole of a row's ancestry comes from one
-point, so it cannot mix the two banks of an estuary. The centre itself is not
-moved, so the index and the API give it where OSM has it. A database without
-land tiles (`<table>_subdivided`, which the clip makes) has no clipped
-borders, and nothing is done.
+The centre itself is not moved, so the index and the API give it where OSM
+has it. A database without land tiles (`<table>_subdivided`, which the clip
+makes) has no clipped borders, and nothing is done.
 
 ### Why the big tables have fillfactor 70
 

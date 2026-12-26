@@ -18,7 +18,7 @@ from django_osm_locations.management.commands.locations_recalculate_denormalized
     Command as Denorm,
 )
 from django_osm_locations.models import Country, CountrySubarea, Place, PlaceSubarea
-from django_osm_locations.utils.recalc_scope import ORPHAN_DEGREES, RecalcScope
+from django_osm_locations.utils.recalc_scope import RecalcScope
 
 LAND = 'test_sea_points_land'
 
@@ -85,11 +85,12 @@ class TestAPointJustOffTheShore:
         assert cove.place == [['Harbourtown', 'harbourtown']]
 
     def test_off_the_border_between_two_countries_by_the_land_it_is_off(self, coast):
+        """Every level from the one point: no county of the country next door."""
         west_rock = place('West Rock', 19.9998, SHORE + 0.0003)
         east_rock = place('East Rock', 20.0002, SHORE + 0.0003)
-        recalculate('Country')
-        assert ancestry(west_rock)[0] == [['Westland', 'westland']]
-        assert ancestry(east_rock)[0] == [['Eastland', 'eastland']]
+        recalculate()
+        assert ancestry(west_rock)[:2] == ([['Westland', 'westland']], [['Coast County', 'coast-county']])
+        assert ancestry(east_rock)[:2] == ([['Eastland', 'eastland']], [])
 
     def test_a_point_on_land_is_left_to_the_push_down(self, coast):
         village = place('Inland', 19.5, 50.6)
@@ -115,21 +116,28 @@ class TestBordersTheClipLeftAsTheyWere:
         assert ancestry(quay)[1] == [['Coast County', 'coast-county'],
                                      [gemeinde.name, gemeinde.slug]]
 
-    def test_a_centre_in_a_border_over_the_water_is_left_to_the_push_down(self, coast):
+    def test_a_towns_too(self, coast):
+        shoreton = Place.objects.create(name='Shoreton', slug='shoreton', border=box(19.0, 19.1, 50.5, SHORE - 0.00005),
+                                        country=[], countrysubarea=[], place=[])
+        jetty = PlaceSubarea.objects.create(name='Jetty', slug='jetty', center=Point(19.05, SHORE + 0.0003),
+                                            country=[], countrysubarea=[], place=[])
+        recalculate()
+        jetty.refresh_from_db()
+        assert jetty.place == [[shoreton.name, shoreton.slug]]
+
+    def test_a_centre_in_a_border_over_the_water_takes_that_borders_country(self, coast):
         """
-        The whole of an ancestry comes from one point. Taking the levels the
-        channel's border does not answer from the bank instead could mix the
-        two banks of an estuary, the municipality of one country and the
-        county of the other.
+        The whole of an ancestry comes from one point: the levels the
+        channel's border does not answer are not taken from the bank, which
+        could be the other bank of an estuary. The country, which no border
+        around the row gives, is the channel's own.
         """
         channel = CountrySubarea.objects.create(
             name='Channel', slug='channel', admin_level=8,
-            border=box(19.0, 20.0, SHORE + 0.0001, SHORE + 0.001), countrysubarea=[])
-        CountrySubarea.objects.create(name='Bankside', slug='bankside', admin_level=8,
-                                      border=box(19.0, 20.0, y1=SHORE), countrysubarea=[])
+            border=box(19.4, 19.6, y1=SHORE + 0.0005), countrysubarea=[])
         buoy = place('Buoy', 19.5, SHORE + 0.0003)
         recalculate()
-        assert ancestry(buoy) == ([], [[channel.name, channel.slug]], [])
+        assert ancestry(buoy) == ([['Westland', 'westland']], [[channel.name, channel.slug]], [])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -144,26 +152,26 @@ class TestAPlaceIsWhatContainsThePointOnLand:
 @pytest.mark.django_db(transaction=True)
 class TestWhatIsLeftAtSea:
     def test_beyond_reach(self, coast):
-        far = place('Far Out', 19.5, SHORE + ORPHAN_DEGREES * 1.2)
+        far = place('Far Out', 19.5, SHORE + 0.06)  # 6.7km
         recalculate()
         assert ancestry(far) == ([], [], [])
 
     def test_off_a_shore_no_country_owns(self, coast):
         """
         The nearest land, not the nearest border: off the neighbour's shore,
-        35m past Eastland's last border, the nearest border is Eastland's but
+        7m past Eastland's last border, the nearest border is Eastland's but
         the land is the neighbour's -- the Swedish hamlet off Helsingborg,
         nearer to Denmark's border than to any other a Danish database holds.
         """
-        foreign = place('Foreign Bay', 21.0005, SHORE + 0.0003)
+        foreign = place('Foreign Bay', 21.0001, SHORE + 0.0003)
         recalculate()
-        assert ancestry(foreign)[0] == []
+        assert ancestry(foreign) == ([], [], [])
 
     def test_a_scoped_run_places_by_its_own_country_alone(self, coast):
         west, _ = coast
         RecalcScope.country = west  # the clause alone; the scope's table is not needed for it
         try:
-            assert 'k.id = {}'.format(west.id) in Denorm.get_sql_for_points_at_sea('place', 'tiles')
+            assert 'k.id = {}'.format(west.id) in ''.join(Denorm.get_sql_for_points_at_sea('place', 'tiles'))
             assert 'anc.id = {}'.format(west.id) in Denorm.get_sql_for_update_denorm_fields_at_sea(
                 'place', 'country', Country)
         finally:
@@ -182,53 +190,53 @@ class TestWithoutLand:
 
 
 class TestTheSql:
-    def test_only_point_rows_are_looked_at(self):
-        sql = Denorm.get_sql_for_points_at_sea('place', 'tiles')
-        assert 't.border IS NULL' in sql
+    def statements(self):
+        return Denorm.get_sql_for_points_at_sea('place', 'tiles')
 
-    def test_a_row_on_land_is_ruled_out_before_the_nearest_tile_is_searched(self):
-        sql = Denorm.get_sql_for_points_at_sea('place', 'tiles')
-        assert sql.index('NOT EXISTS') < sql.index('ORDER BY l.geom <-> t.center')
-        assert 'OFFSET 0' in sql
+    def test_only_point_rows_off_the_land_are_listed(self):
+        listing = self.statements()[0]
+        assert 't.border IS NULL' in listing
+        assert 'NOT EXISTS (SELECT 1 FROM "tiles" l' in listing
 
-    def test_the_whole_array_is_written(self):
-        sql = Denorm.get_sql_for_update_denorm_fields_at_sea('place', 'countrysubarea', CountrySubarea)
-        assert 'SET countrysubarea = a.pairs' in sql
-        assert 'array_cat' not in sql
+    def test_the_rows_at_sea_are_fenced_off_before_the_costly_tests(self):
+        for statement in self.statements()[1:3]:
+            assert 'OFFSET 0' in statement
+
+    def test_a_row_inside_any_border_is_marked(self):
+        marking = self.statements()[1]
+        for table in ('locations_country', 'locations_countrysubarea', 'locations_place',
+                      'locations_placesubarea'):
+            assert 'FROM "{}" b'.format(table) in marking
+
+    def test_the_reach_and_the_step_are_metres(self):
+        placing = self.statements()[2]
+        assert 'ST_DWithin(c.shore::geography, t.center::geography, 5000)' in placing
+        assert 'ST_Project(c.shore::geography, {}'.format(Denorm.INLAND_METRES) in placing
+        assert Denorm.SEA_REACH_METRES == 5000
+
+    def test_the_step_inland_passes_the_coastlines_simplification(self):
+        from django_osm_locations.management.commands.locations_clip_borders_to_land import (
+            SIMPLIFY_DEGREES,
+        )
+        assert Denorm.INLAND_METRES == round(2 * SIMPLIFY_DEGREES * 111320) == 22
+        assert Denorm.EDGE_METRES < 1
+
+    def test_every_level_is_by_containment(self):
+        for field, ancestor in (('country', Country), ('countrysubarea', CountrySubarea),
+                                ('place', Place), ('placesubarea', PlaceSubarea)):
+            sql = Denorm.get_sql_for_update_denorm_fields_at_sea('placesubarea', field, ancestor)
+            assert 'ST_Intersects(anc.border, s.point)' in sql
+            assert 'ST_DWithin' not in sql
 
     def test_it_filters_as_the_push_down_does(self):
         sql = Denorm.get_sql_for_update_denorm_fields_at_sea('place', 'place', Place)
         assert 'NOT anc.is_merged' in sql
         assert 'anc.id <> d2.id' in sql
 
+    def test_the_country_in_a_border_is_the_smallest_borders(self):
+        sql = Denorm.get_sql_for_country_at_sea('place')
+        assert 'ORDER BY x.area ASC NULLS LAST' in sql
+        assert sql.count('UNION ALL') == len(Denorm.HOLDERS) - 1
+
     def test_the_levels_that_can_be_at_sea(self):
         assert Denorm.AT_SEA == (Place, PlaceSubarea)
-
-    def test_a_border_left_as_it_was_is_reached_by_the_coastlines_simplification(self):
-        from django_osm_locations.management.commands.locations_clip_borders_to_land import (
-            SIMPLIFY_DEGREES,
-        )
-        assert Denorm.NEAR_SHORE_DEGREES == 2 * SIMPLIFY_DEGREES
-
-    def test_only_the_levels_that_cover_their_country_reach_past_the_point(self):
-        assert Denorm.COVERING == (Country, CountrySubarea)
-        assert 'ST_DWithin(s.point, anc.border' in Denorm.get_sql_for_update_denorm_fields_at_sea(
-            'place', 'countrysubarea', CountrySubarea)
-        town = Denorm.get_sql_for_update_denorm_fields_at_sea('placesubarea', 'place', Place)
-        assert 'ST_Intersects(s.point, anc.border)' in town
-        assert 'ST_DWithin' not in town
-
-    def test_a_row_inside_any_border_gets_no_point_on_land(self):
-        sql = Denorm.get_sql_for_points_at_sea('place', 'tiles')
-        for table in ('locations_country', 'locations_countrysubarea', 'locations_place',
-                      'locations_placesubarea'):
-            assert 'NOT EXISTS (SELECT 1 FROM "{}" b'.format(table) in sql
-
-    def test_one_border_a_level(self):
-        sql = Denorm.get_sql_for_update_denorm_fields_at_sea('place', 'countrysubarea', CountrySubarea)
-        assert 'PARTITION BY d2.id, anc.admin_level' in sql
-        assert 'PARTITION BY d2.id)' in Denorm.get_sql_for_update_denorm_fields_at_sea(
-            'place', 'country', Country)
-
-    def test_the_step_inland_is_centimetres(self):
-        assert Denorm.INLAND_DEGREES * 111_000 < 0.2
