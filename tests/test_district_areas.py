@@ -186,12 +186,8 @@ def area(name, x, y, size=0.01, admin_level=None):
     return PlaceSubarea.objects.create(name=name, border=MultiPolygon(square(x, y, size)), admin_level=admin_level)
 
 
-WORLD = Polygon(((-180, -90), (180, -90), (180, 90), (-180, 90), (-180, -90)))
-
-
-def merge(place=None, box=WORLD):
-    """The merge's district steps, as do_merge runs them, for a country of that box."""
-    BaseImporter._unmerge_district_borders(box)
+def merge(place=None):
+    """The merge's district steps, as do_merge runs them."""
     if place is not None:
         BaseImporter._merge_place_subareas(place)
     return BaseImporter._merge_district_points()
@@ -264,25 +260,37 @@ class TestMerge:
         merge()
         assert merged(suburb) == [(False, None)]
 
-    def test_an_area_administrative_since_is_merged_again(self):
-        """Merged as an area by an earlier extract; administrative now, beside another border of its name."""
-        stadt = Place.objects.create(name='Stadt', border=MultiPolygon(square(7.0, 51.0, 1.0)))
-        relation = area('Nord', 7.1, 51.8, admin_level=10)
-        district = area('Nord', 7.5, 51.5, admin_level=10)
-        PlaceSubarea.objects.filter(id=relation.id).update(is_merged=True, merged_into=district.id)
-        merge(stadt)
-        alive = PlaceSubarea.objects.filter(name='Nord', is_merged=False)
-        assert alive.count() == 1 and alive.get().border.num_geom == 2
-
-    def test_not_another_country_s(self):
-        """Norway merged after Poland, in one database: Poland's namesakes stay merged."""
+    def test_a_merge_is_not_undone(self):
+        """Merged by an earlier extract, or by another country's merge in one database: it stays, as ever."""
         Place.objects.create(name='Łódź', border=MultiPolygon(square(19.3, 51.6, 0.4)))
         one = area('Polesie', 19.35, 51.7, admin_level=10)
         other = area('Polesie', 19.4, 51.75, admin_level=10)
+        apart = area('Graça', 9.1, 38.7)
+        away = area('Graça', 9.3, 38.9)
         PlaceSubarea.objects.filter(id=other.id).update(is_merged=True, merged_into=one.id)
-        norway = Polygon(((4.0, 57.0), (31.5, 57.0), (31.5, 71.5), (4.0, 71.5), (4.0, 57.0)))
-        merge(box=norway)
-        assert merged(one, other) == [(False, None), (True, one.id)]
+        PlaceSubarea.objects.filter(id=away.id).update(is_merged=True, merged_into=apart.id)
+        merge()
+        assert merged(one, other, away) == [(False, None), (True, one.id), (True, apart.id)]
+
+    def test_the_area_left_is_their_outlines_together(self):
+        """A street in the part only the smaller covered keeps the district."""
+        smaller = PlaceSubarea.objects.create(name='Graça', border=MultiPolygon(Polygon((
+            (9.0, 38.0), (9.1, 38.0), (9.1, 38.1), (9.0, 38.1), (9.0, 38.0)))))
+        larger = PlaceSubarea.objects.create(name='Graça', border=MultiPolygon(Polygon((
+            (9.04, 38.0), (9.25, 38.0), (9.25, 38.1), (9.04, 38.1), (9.04, 38.0)))))
+        merge()
+        larger.refresh_from_db()
+        assert larger.border.contains(Point(9.02, 38.05)) and larger.border.contains(Point(9.2, 38.05))
+        assert larger.border.num_geom == 1 and larger.center is not None and larger.border.contains(larger.center)
+        assert larger.bbox == [9.0, 38.0, 9.25, 38.1]
+
+    def test_an_administrative_border_is_not_joined_to_an_area(self):
+        district = area('Altstadt', 7.0, 51.0, size=0.01, admin_level=10)
+        PlaceSubarea.objects.create(name='Altstadt', border=MultiPolygon(Polygon((
+            (6.99, 50.99), (7.06, 50.99), (7.06, 51.02), (6.99, 51.02), (6.99, 50.99)))))
+        merge()
+        district.refresh_from_db()
+        assert district.border.equals(MultiPolygon(square(7.0, 51.0, 0.01)))
 
     def test_an_area_around_an_administrative_district_of_its_name_goes_to_it(self):
         """Altstadt the suburb outline around Altstadt the district, its centre outside it: not Altstadt > Altstadt."""
@@ -339,14 +347,6 @@ class TestMerge:
         point = PlaceSubarea.objects.create(name='Grafenberg', center=Point(6.815, 51.235), node_osm_id=33)
         merge()
         assert merged(point) == [(True, district.id)]
-
-    def test_made_again_on_an_update(self):
-        """Merged by an earlier extract, redrawn apart since: two districts now."""
-        first, second = area('Ortskern', 8.1, 47.1), area('Ortskern', 8.3, 47.3)
-        second.is_merged, second.merged_into = True, first
-        second.save()
-        merge()
-        assert merged(first, second) == [(False, None), (False, None)]
 
     def test_a_point_of_an_area_merged_since_goes_on(self):
         first, second = area('Graça', 9.1, 38.7), area('Graça', 9.1, 38.7)

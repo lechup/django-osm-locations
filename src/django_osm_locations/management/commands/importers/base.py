@@ -552,7 +552,6 @@ class BaseImporter(object):
 
         # remove duplicates from locations below places eg:
         # streets (one street can be saved as more than one line in OSM)
-        self._unmerge_district_borders(self.country.bbox_polygon)
         places = self.country.places.not_merged().exclude(border=None).iterator()
         places_count = self.country.places.not_merged().exclude(border=None).count()
         for place in progress(places, total=places_count,
@@ -1508,33 +1507,6 @@ class BaseImporter(object):
     """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'),
                metres=BESIDE_ITS_BORDER_M, degrees=BESIDE_ITS_BORDER_M / 111000 * 2)
 
-    #: What the merge made of the districts with a border is made again on
-    #: every merge, so an update over a database finds them as the extract
-    #: has them now: a relation drawn as an area then, administrative since,
-    #: or an outline moved off the one it was merged into. A fresh import has
-    #: nothing merged yet. Only what this merge goes over again: every area,
-    #: as _merge_district_points goes over them all, and the borders in the
-    #: box of a place _merge_place_subareas goes over (one whose centre is in
-    #: the country's box) -- not another country's, in a database of more
-    #: than one. District points keep what they were merged into, and go on
-    #: with it (SQL_FOR_MERGED_INTO_MERGED).
-    SQL_FOR_DISTRICT_BORDERS_AGAIN = """
-        UPDATE "locations_placesubarea" AS s SET is_merged = false, merged_into_id = NULL
-        WHERE s.border IS NOT NULL AND s.is_merged AND (
-            s.admin_level IS NULL OR EXISTS (
-                SELECT 1 FROM "locations_place" c
-                WHERE c.border IS NOT NULL AND NOT c.is_merged
-                  AND c.center && ST_GeomFromText(%(box)s, 4326)
-                  AND ST_Intersects(c.center, ST_GeomFromText(%(box)s, 4326))
-                  AND s.center && c.border))
-    """
-
-    @classmethod
-    def _unmerge_district_borders(cls, box):
-        """``box``: the country's, a Polygon; empty, no border is gone over again but the areas."""
-        with connection.cursor() as cursor:
-            cursor.execute(cls.SQL_FOR_DISTRICT_BORDERS_AGAIN, {'box': box.wkt})
-
     #: A district drawn as an area of its own, named as the place around it
     #: and no larger, adds nothing to the place -- and a point of that name
     #: in it is then the place's, not the area's. A suburb ten times the size
@@ -1626,7 +1598,30 @@ class BaseImporter(object):
                 cursor.execute(cls.SQL_FOR_MERGED_INTO_MERGED)
                 if not cursor.rowcount:
                     break
+        cls._join_district_areas()
         return into_borders, into_places
+
+    @classmethod
+    def _join_district_areas(cls):
+        """
+        An area that others of its name were merged into is their outlines
+        together, so a street in a part only one of them covered keeps the
+        district -- as administrative borders of a name are joined by
+        _merge_place_subareas. An area merged into an administrative district
+        adds nothing to its border, the one the country draws.
+
+        Every merge joins them again, from what is merged into it, as
+        _merge_place_subareas does: an update writes the area's own outline.
+        """
+        pieces = PlaceSubarea.objects.filter(is_merged=True, merged_into__isnull=False).exclude(border=None)
+        joined = PlaceSubarea.objects.filter(is_merged=False, admin_level=None).exclude(border=None).filter(
+            id__in=pieces.values('merged_into_id'))
+        for area in joined.iterator():
+            with transaction.atomic():
+                for piece in pieces.filter(merged_into=area).order_by('id'):
+                    area.border += piece.border
+                area.border = cls._merge_multipolygon(area.border)
+                area.save()
 
     @classmethod
     def _merge_place_streets(cls, place):
