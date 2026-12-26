@@ -187,7 +187,8 @@ def area(name, x, y, size=0.01, admin_level=None):
 
 
 def merge(place=None):
-    """The merge's two district steps, as do_merge runs them."""
+    """The merge's district steps, as do_merge runs them."""
+    BaseImporter._unmerge_district_borders()
     if place is not None:
         BaseImporter._merge_place_subareas(place)
     return BaseImporter._merge_district_points()
@@ -233,6 +234,42 @@ class TestMerge:
         assert third.border.point_on_surface.intersects(second.border)
         merge()
         assert merged(first, second, third) == [(False, None), (True, first.id), (True, first.id)]
+
+    def test_the_smaller_goes_to_the_larger_whichever_came_first(self):
+        """A small multipolygon, imported first as relations are, in a way that holds it."""
+        small = area('Ortskern', 8.1, 47.1, size=0.01)
+        large = area('Ortskern', 8.1, 47.1, size=0.05)
+        assert not large.border.point_on_surface.intersects(small.border)
+        merge()
+        assert merged(small, large) == [(True, large.id), (False, None)]
+
+    def test_a_point_in_an_area_merged_away_goes_with_it(self):
+        """In the smaller outline, not in the larger one it went to."""
+        smaller = PlaceSubarea.objects.create(name='Graça', border=MultiPolygon(Polygon((
+            (9.0, 38.0), (9.1, 38.0), (9.1, 38.1), (9.0, 38.1), (9.0, 38.0)))))
+        larger = PlaceSubarea.objects.create(name='Graça', border=MultiPolygon(Polygon((
+            (9.04, 38.0), (9.25, 38.0), (9.25, 38.1), (9.04, 38.1), (9.04, 38.0)))))
+        point = PlaceSubarea.objects.create(name='Graça', center=Point(9.02, 38.05), node_osm_id=35)
+        merge()
+        assert merged(smaller, larger, point) == [(True, larger.id), (False, None), (True, larger.id)]
+
+    def test_an_area_larger_than_the_place_of_its_name_in_it_stays(self):
+        """Kirchdorf the suburb, ten times Kirchdorf the village it holds: a district beyond the village."""
+        Place.objects.create(name='Kirchdorf', border=MultiPolygon(square(10.0, 53.0, 0.02)))
+        suburb = area('Kirchdorf', 9.975, 52.975, size=0.07)
+        assert suburb.border.point_on_surface.intersects(Place.objects.get().border)
+        merge()
+        assert merged(suburb) == [(False, None)]
+
+    def test_an_area_administrative_since_is_merged_again(self):
+        """Merged as an area by an earlier extract; administrative now, beside another border of its name."""
+        stadt = Place.objects.create(name='Stadt', border=MultiPolygon(square(7.0, 51.0, 1.0)))
+        relation = area('Nord', 7.1, 51.8, admin_level=10)
+        district = area('Nord', 7.5, 51.5, admin_level=10)
+        PlaceSubarea.objects.filter(id=relation.id).update(is_merged=True, merged_into=district.id)
+        merge(stadt)
+        alive = PlaceSubarea.objects.filter(name='Nord', is_merged=False)
+        assert alive.count() == 1 and alive.get().border.num_geom == 2
 
     def test_an_area_in_an_administrative_district_of_its_name_goes_to_it(self):
         """Whichever was imported first: the border stays, with its admin_level."""
