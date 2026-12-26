@@ -23,11 +23,13 @@ def md5(data):
 
 
 class Answer:
-    def __init__(self, body=b'', status=200, length=None, encoding=None):
+    def __init__(self, body=b'', status=200, length=None, encoding=None, content_type=None):
         self.body, self.status_code = body, status
         self.headers = {'content-length': str(len(body) if length is None else length)}
         if encoding:
             self.headers['content-encoding'] = encoding
+        if content_type:
+            self.headers['content-type'] = content_type
         self.text = body.decode('latin-1')
 
     def __enter__(self):
@@ -601,6 +603,16 @@ class TestTheExtractsAddress:
         assert served['asked'] == [MIRROR, MIRROR_FLAT + '.md5', MIRROR_FLAT]
         assert path.read_bytes() == EXTRACT
         assert 'may be older' in capsys.readouterr().out
+
+    def test_a_mirror_answering_a_missing_path_with_its_page(self, served, tmp_path):
+        """A soft 404: its index, 200, for any path it has not -- the directory one too."""
+        page = Answer(b'<html>index</html>', content_type='text/html; charset=utf-8')
+        served['extract'] = [page, Answer(EXTRACT, content_type='application/octet-stream')]
+        served['md5'] = [checksum(EXTRACT)]
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        Command()._download(MIRROR, str(path))
+        assert served['asked'] == [MIRROR, MIRROR_FLAT + '.md5', MIRROR_FLAT]
+        assert path.read_bytes() == EXTRACT
 
     def test_a_mirror_missing_both_is_said_of_the_flat_one(self, served, tmp_path):
         served['missing'] = {MIRROR, MIRROR_FLAT}
