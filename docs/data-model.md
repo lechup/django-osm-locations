@@ -94,6 +94,72 @@ than being tested against every ancestor's border; the recalculation walks
 the hierarchy from the top down, settling each level's slugs before pushing
 them below. `locations_recalculate_all` prints each phase, and what it cost.
 
+### A point in the sea
+
+Borders are clipped to the coastline (see [The coastline,
+once](building.md#the-coastline-once)), and a row's ancestors are the borders
+that contain its centre. A place drawn as a point just off the shore — a
+harbour village at the quay's edge, a hamlet named for its cove — was inside
+no border at all. It got no country, and its country's pack left it out:
+79 of 82 such points across 43 countries, Port Bannatyne on Bute among them,
+69 of them within 100 m of the shore.
+
+So a place or a district with no border of its own, whose centre is on no
+land, is placed by the nearest shore within 5 km instead. The distance is
+measured in metres, as degrees of longitude shrink towards the pole, and the
+same reach in metres is what lets a scoped run (`--country`) claim a row
+outside every border.
+
+A point on the land, along the line from the row, stands in for its centre,
+and every level is what contains that point, as for any centre. The point is
+the first of these that qualifies:
+1. 22 m inland (`INLAND_METRES`), twice the coastline's simplification. The
+   clip rewrites a coastal border only when cutting it changed it enough, so
+   a border drawn along the coastline can keep a coast a few metres inland of
+   the simplified land. Taken only if it is reached over land (across the
+   seams of the tiles land is cut into), and lies inside every border the
+   10 cm point is in: deeper, not
+   across a harbour's gap to the quay beyond, nor sideways over a border.
+2. 10 cm inland.
+3. Off the tip of a spit, where the line from the row runs on into the
+   water: a point of the land 10 cm from the tip.
+4. The shore itself.
+
+The point that qualifies must:
+- lie inside a country of the database. So a point off a neighbour's shore
+  stays the neighbour's: it is the nearest land that places a row, not the
+  nearest border;
+- lie inside every border that contains the row itself. A border the clip
+  left as it was can reach over the water, and the row in it keeps it; the
+  point on land only adds what that border does not answer, and never takes
+  the other bank of an estuary.
+
+Shores are tried nearest first, one for each stretch of coast (a segment of
+a land tile), so both banks of an estuary are tried. A shore in a country of the database that
+gives no such point is passed over for the next: the near bank of an
+estuary can be the other county's, outside the border the row is in. A
+shore in no country of the database ends the search.
+
+All of this is decided as of the whole database, also in a scoped run,
+which then keeps only the rows its own country places. A scoped run's
+scope claims the fresh points at sea that its country's land places, since
+the nearest border can be a neighbour's that still reaches over the water.
+
+A place whose point on land falls in a town of its own name, or that lies
+within 1 km of a place of its name, is that place drawn again in its
+harbour, and is left out as before. On land the importer folds such a point
+into the place when it lies inside the border or within about 50 m of it.
+
+Only points are placed so. An area the clip found next to no land in (under
+1%) loses its border, keeps its centre out in the water, and claims nothing.
+
+A row nothing places keeps what the push-down gives it: one in a border no
+land within reach is in, such as a fairway's, or one the first 1,000 shores
+do not place. The
+centre itself is not moved, so the index and the API give it where OSM has
+it. A database without land tiles (`<table>_subdivided`, which the clip
+makes) has no clipped borders, and nothing is done.
+
 ### Why the big tables have fillfactor 70
 
 Pushing ancestry down rewrites rows, and a rewrite in PostgreSQL is a new row

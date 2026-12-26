@@ -17,7 +17,9 @@ been through one, such as those of a fresh import. So a row is in scope when
   border, or
 * its country array is empty, it lies inside no border at all -- a pier's
   centre after the border was clipped to the coastline -- and this is the
-  nearest country, within ORPHAN_DEGREES.
+  nearest country in metres, within ORPHAN_METRES, or
+* it is a place or a place subarea in the sea, and the country's land is
+  what places it (claim_points_at_sea).
 
 The last rule cannot pull in a neighbour's rows across a land border: those
 lie inside the neighbour's border, so the nearest border to them is at distance
@@ -43,9 +45,46 @@ TILES = 'locations_recalc_border_tiles'
 TILE_VERTICES = 256
 
 #: How far outside every border an unplaced row may be and still be claimed by
-#: the nearest country: about 5km, enough for a pier or a bridge off a clipped
-#: coastline, and nowhere near enough to reach across a country.
-ORPHAN_DEGREES = 0.05
+#: the nearest country: enough for a pier or a bridge off a clipped coastline,
+#: and nowhere near enough to reach across a country. In metres, not degrees,
+#: which shrink east to west towards the pole: 0.05 degrees, as this was, is
+#: 5.6km north-south everywhere but 2.4km east-west at 65 degrees north.
+ORPHAN_METRES = 5000
+
+#: Metres in a degree of latitude, and of longitude on the equator: near
+#: enough over the few kilometres it measures.
+METRES_PER_DEGREE = 111320
+
+
+def cos_lat(point):
+    """How long a degree of longitude is at the point, in degrees of latitude."""
+    # bounded away from zero for a point on a pole, which divides by it
+    return 'greatest(cos(radians(ST_Y({}))), 0.01)'.format(point)
+
+
+def flattened(geometry, at):
+    """
+    The geometry with its degrees of longitude shrunk to their length at the
+    latitude of the point `at`, so that a distance between the two, in
+    degrees, is a distance in metres over METRES_PER_DEGREE.
+
+    The geometry stays planar, as ST_Intersects sees it, rather than becoming
+    geography: a tile's edges in geography are great circles, which a cut
+    line a degree long bows 100m off.
+    """
+    return 'ST_Scale({}, {}, 1)'.format(geometry, cos_lat(at))
+
+
+def metres_between(geometry, point):
+    """The distance from the point to the geometry, in metres; see flattened()."""
+    return 'ST_Distance({}, {}) * {}'.format(
+        flattened(geometry, point), flattened(point, point), METRES_PER_DEGREE)
+
+
+def within_reach(point, metres=ORPHAN_METRES):
+    """A box around the point that holds everything within `metres` of it."""
+    degrees = metres / METRES_PER_DEGREE
+    return 'ST_Expand({0}, {1} / {2}, {1})'.format(point, degrees, cos_lat(point))
 
 #: The point that places a row, per model. Centres are written by the areas
 #: phase, which a scoped run restricts too, so a freshly imported row may not
@@ -104,8 +143,11 @@ class RecalcScope:
 
         The third rule asks the tile index for the nearest tile: if it is at
         distance zero the row lies inside some border and the rule is not for
-        it; otherwise the nearest tile's country, within ORPHAN_DEGREES, is the
-        one that claims it.
+        it. The few rows that are not are fenced off, and for each the tiles
+        within reach are measured in metres: the nearest one's country is the
+        one that claims it. The index's own nearest is in degrees, and at 65
+        degrees north a border 3km east of a row is further, in degrees, than
+        one 5km north.
 
         Its prefilter box is an uncorrelated subquery, so it is computed once.
         Written against a joined country row, ST_Expand(c.border) was
@@ -126,24 +168,39 @@ class RecalcScope:
                     AND b.geom && {placed_by}
                     AND ST_Intersects(b.geom, {placed_by}))
             UNION
-            SELECT '{model}', t.id
-            FROM "{table}" t
+            SELECT '{model}', o.id
+            FROM (
+                SELECT t.id, {placed_by} AS at
+                FROM "{table}" t
+                CROSS JOIN LATERAL (
+                    SELECT b.geom FROM "{tiles}" b
+                    ORDER BY b.geom <-> {placed_by}
+                    LIMIT 1
+                ) n
+                WHERE {unplaced}
+                  AND {placed_by} && (
+                      SELECT ST_Expand(e, {degrees} / cos(radians(
+                                           least(greatest(abs(ST_YMin(e)), abs(ST_YMax(e))), 85))),
+                                       {degrees})
+                      FROM (SELECT ST_Envelope(border) AS e
+                            FROM "locations_country" WHERE id = {country_id}) e)
+                  AND NOT ST_Intersects(n.geom, {placed_by})
+                OFFSET 0
+            ) o
             CROSS JOIN LATERAL (
-                SELECT b.country_id, b.geom FROM "{tiles}" b
-                ORDER BY b.geom <-> {placed_by}
+                SELECT b.country_id, {metres} AS far FROM "{tiles}" b
+                WHERE b.geom && {reach}
+                ORDER BY far
                 LIMIT 1
-            ) n
-            WHERE {unplaced}
-              AND {placed_by} && (
-                  SELECT ST_Expand(ST_Envelope(border), {orphan})
-                  FROM "locations_country" WHERE id = {country_id})
-              AND n.country_id = {country_id}
-              AND NOT ST_Intersects(n.geom, {placed_by})
-              AND ST_DWithin(n.geom, {placed_by}, {orphan})
+            ) m
+            WHERE m.country_id = {country_id}
+              AND m.far <= {orphan}
             ON CONFLICT DO NOTHING;
         """.format(scope=TABLE, tiles=TILES, model=model_name, table=table,
                    country_id=int(country_id), assigned=ASSIGNED, unplaced=UNPLACED,
-                   placed_by=placed_by, orphan=ORPHAN_DEGREES)
+                   placed_by=placed_by, orphan=ORPHAN_METRES,
+                   degrees=ORPHAN_METRES / METRES_PER_DEGREE,
+                   metres=metres_between('b.geom', 'o.at'), reach=within_reach('o.at'))
 
     @classmethod
     def sql_for_tiles(cls):
@@ -178,8 +235,52 @@ class RecalcScope:
                 if report:
                     report('  {}: {} rows in {}'.format(model.__name__, cursor.rowcount, country.name))
             cursor.execute('DROP TABLE "{}"'.format(TILES))
+        cls.claim_points_at_sea(country, models, report=report)
+        with connection.cursor() as cursor:
             cursor.execute('ANALYZE "{}"'.format(TABLE))
         cls.country = country
+
+    @classmethod
+    def claim_points_at_sea(cls, country, models, report=None):
+        """
+        The fresh points at sea the country's land places, as a global run
+        places them (get_sql_for_points_at_sea), so that its scoped run is
+        the one that does.
+
+        The third rule's nearest border can be another country's, one the
+        clip left reaching over the water -- Bosnia's at Neum, for a Croatian
+        hamlet drawn in the bay -- and the row was then in the scope of the
+        country that cannot place it, and not in the one that does. The
+        other country's scope still claims it, and its run leaves it alone.
+        """
+        from ..management.commands.locations_recalculate_denormalized_fields import (
+            Command as Denorm,
+        )
+        at_sea = [model for model in models if model in Denorm.AT_SEA]
+        if not at_sea or Denorm.find_points_at_sea(scoped=False) is None:
+            return
+        try:
+            with connection.cursor() as cursor:
+                for model in at_sea:
+                    name = model.__name__.lower()
+                    cursor.execute("""
+                        INSERT INTO "{scope}" (model, id)
+                        SELECT '{model}', t.id
+                        FROM "{anchors}" a JOIN "{table}" t ON t.id = a.id
+                        WHERE a.model = '{model}' AND {unplaced}
+                          AND EXISTS (
+                              SELECT 1 FROM "locations_country" k
+                              WHERE k.id = {country_id}
+                                AND k.border && a.point AND ST_Intersects(k.border, a.point))
+                        ON CONFLICT DO NOTHING;
+                    """.format(scope=TABLE, model=name, anchors=Denorm.SEA_ANCHORS,
+                               table=model._meta.db_table, unplaced=UNPLACED,
+                               country_id=int(country.id)))
+                    if report:
+                        report('  {}: {} more rows at sea in {}'.format(
+                            model.__name__, cursor.rowcount, country.name))
+        finally:
+            Denorm.forget_points_at_sea()
 
     @classmethod
     def clear(cls):
