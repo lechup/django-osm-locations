@@ -357,6 +357,10 @@ takes. A longer limit, or none, is kept.
 `locations_check_geonames` looks for every town of GeoNames over 1,000 people
 (`cities500.txt`, from download.geonames.org/export/dump/) in each pack's dump;
 the dumps have to be named `<pack>.jsonl.gz`.
+- A town is found under one of its names, folded: without accents, apostrophes or the dot of St., and with Sankt and Saint as St. It must be within 5 km, or 10 km from 10,000 people, or inside the border's box.
+- Failing that, a town is found in a place or a district whose name begins or ends with the town's, or is the town's name with its words together: Caravaca de la Cruz, O Porto do Son, Stutzheim-Offenheim, Torredelcampo. This counts only within 1 km or inside the box.
+- These do not count: a municipality named after the town and others (Argyll and Bute), and a name with a word that makes another place (East Hanover, Little Kohler).
+- `quality.json` gives how many towns were found this way (`found_by_name_part`); a namesake is always one of the same name.
 
 `locations_compare_packs` holds a pack that lost documents, towns or answers
 the old one had, or whose regions or municipalities cover less than 99.5% of

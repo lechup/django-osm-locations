@@ -4,6 +4,8 @@ Every town of GeoNames looked for in a pack, as geonames_check.py did.
 import gzip
 import json
 
+import pytest
+
 from django_osm_locations.quality import geonames
 
 
@@ -73,6 +75,67 @@ class TestATownFoundOrNot:
         found = geonames.check(self.rows(), [doc('Sarajevo', 43.85, 18.36)])
         assert geonames.summary_line('ba-2026-12-07', found).startswith(
             'ba-2026-12-07    towns      3  found  33.3%  missing     2  (namesake within 40 km:    0)  top: Tuzla 110979')
+
+
+class TestNamesWrittenAnotherWay:
+    @pytest.mark.parametrize('one, other', [
+        ("Shepherd's Bush", 'Shepherds Bush'), ('Cassino d\u2019Alberi', "Cassino d'Alberi"),
+        ('St. Georgen an der Gusen', 'Sankt Georgen an der Gusen'), ('Saint-Paul', 'St Paul'),
+        ('Sainte-Marie', 'Ste. Marie'), ('Le Rœulx', 'Le Roeulx'), ('Iğdır', 'Igdir')])
+    def test_folded_alike(self, one, other):
+        assert geonames.fold(one) == geonames.fold(other)
+
+    def test_saint_is_a_word_not_a_beginning(self):
+        assert geonames.fold('Saintes') == 'saintes'
+
+
+def town(name, pop=5000, lat=40.0, lon=-3.0, alternates=''):
+    return geonames.load_geonames([geonames_line(1, name, lat, lon, 'ES', '01', pop, alternates=alternates)])[('ES', None)]
+
+
+class TestUnderALongerName:
+    @pytest.mark.parametrize('name, in_pack', [
+        ('Caravaca', 'Caravaca de la Cruz'), ('Porto do Son', 'O Porto do Son'),
+        ('Offenheim', 'Stutzheim-Offenheim'), ('Izabelin', 'Izabelin C'),
+        ('Büyükçavuşlu', 'Büyük Çavuşlu'), ('Röchling-Höhe', 'Röchlinghöhe')])
+    def test_found_and_counted_apart(self, name, in_pack):
+        found = geonames.check(town(name), [doc(in_pack, 40.002, -3.0)])
+        assert (found.get('missing', 0), found['point'], found['by_name_part']) == (0, 1, 1)
+
+    def test_inside_its_border_s_box(self):
+        found = geonames.check(town('Caravaca'), [doc('Caravaca de la Cruz', 40.1, -3.1, area=850.0,
+                                                      bbox=(-3.3, 39.9, -2.9, 40.2))])
+        assert (found.get('missing', 0), found['border']) == (0, 1)
+
+    @pytest.mark.parametrize('in_pack', ['East Caravaca', 'Little Caravaca', 'Stary Caravaca', 'Neu-Caravaca'])
+    def test_not_under_a_word_that_makes_another_place(self, in_pack):
+        assert geonames.check(town('Caravaca'), [doc(in_pack, 40.0, -3.0)])['missing'] == 1
+
+    def test_not_a_municipality_named_after_it_and_others(self):
+        found = geonames.check(town('Bute'), [doc('Argyll and Bute', 40.0, -3.0, index='country-subareas',
+                                                  area=6900.0, bbox=(-4.0, 39.0, -2.0, 41.0))])
+        assert found['missing'] == 1
+
+    def test_not_a_longer_name_further_than_a_namesake_may_be(self):
+        """Waipio Acres, 6 km from Waipio: another place; the same name there would be the town."""
+        found = geonames.check(town('Waipio'), [doc('Waipio Acres', 40.03, -3.0)])
+        assert found['missing'] == 1
+        assert geonames.check(town('Waipio'), [doc('Waipio', 40.03, -3.0)]).get('missing', 0) == 0
+
+    def test_the_same_name_first(self):
+        found = geonames.check(town('Caravaca'), [doc('Caravaca de la Cruz', 40.0, -3.0), doc('Caravaca', 40.02, -3.0)])
+        assert (found.get('missing', 0), found.get('by_name_part', 0)) == (0, 0)
+
+    def test_a_namesake_is_one_of_the_same_name(self):
+        """What swallowed() counts is not changed by a place with a longer name."""
+        found = geonames.check(town('Caravaca'), [doc('Caravaca de la Cruz', 40.05, -3.0), doc('Caravaca', 40.2, -3.0)])
+        [missing] = found['missing_list']
+        assert (missing['namesake'], missing['namesake_km']) == ('caravaca', 22.2)
+
+    def test_by_another_of_its_names(self):
+        found = geonames.check(town('Marseille 13', alternates='13e Arrondissement'),
+                               [doc('Marseille 13e Arrondissement', 40.0, -3.0, index='place-subareas')])
+        assert (found.get('missing', 0), found['subarea']) == (0, 1)
 
 
 class TestADirectoryOfPacks:
