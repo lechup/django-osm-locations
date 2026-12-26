@@ -738,6 +738,12 @@ class BaseImporter(object):
                 for member in relation.members
             ]
             tags = self._tags_to_dict(relation)
+            kind = relation.tags.get('type')
+            if kind in self.AREA_RELATION_TYPES:
+                # an outline's type, for _is_relation_district_area; not every
+                # type -- an associatedStreet's would reach _is_relation_street,
+                # which has never seen one, as type was never kept
+                tags['type'] = kind
             if self._is_country_boundary(tags):
                 self.country_boundary_members = members
                 self.country_boundary_tags = tags
@@ -1149,36 +1155,46 @@ class BaseImporter(object):
         """
         return tags.get('place') in cls.DISTRICT_PLACES and bool(tags.get('name'))
 
-    @classmethod
-    def _is_district_area(cls, tags):
-        """
-        The tags of a district drawn as an area, on a way or a relation.
+    #: The relations that are an outline: a site or a collection lists what
+    #: is in it, and its members' rings are no border. The only types the
+    #: parse keeps (see _parse_relations).
+    AREA_RELATION_TYPES = frozenset({'multipolygon', 'boundary'})
 
-        A district with an administrative border is each country's to take,
-        by its admin_level. Many are drawn otherwise, as ``place=suburb`` or
-        ``quarter`` on an outline of their own: Lisbon's Alfama and Bairro
-        Alto, Monte Estoril, Bari's Palese, Zürich's quarters. Taginfo counts
-        some hundreds a country (Germany 362 ways and 554 relations,
-        administrative ones among them; Portugal 43 ways). They were not
-        imported at all: half of Portugal's and Switzerland's were in no pack
-        under their name (the GeoNames review, 2026-12-26).
-        """
-        return (tags.get('place') in cls.DISTRICT_PLACES and bool(tags.get('name'))
-                and tags.get('boundary') != 'administrative')
+    @classmethod
+    def _is_district(cls, tags):
+        return tags.get('place') in cls.DISTRICT_PLACES and bool(tags.get('name'))
 
     @classmethod
     def _is_way_placesubarea(cls, osm_id, tags, refs):
-        """A district drawn as a closed way, which is not a place by the country's rules."""
-        return (len(refs) > 2 and cls._is_way_closed(refs) and cls._is_district_area(tags)
+        """
+        A district drawn as an area of its own, a closed way.
+
+        A district with an administrative border is each country's to take,
+        by its admin_level, as a relation. Many are drawn otherwise, as
+        ``place=suburb`` or ``quarter`` on an outline: Lisbon's Alfama and
+        Bairro Alto, Monte Estoril, Bari's Palese, Zürich's quarters.
+        Taginfo counts some hundreds a country (Germany 362 ways and 554
+        relations, administrative ones among them; Portugal 43 ways). None
+        were imported: half of Portugal's and Switzerland's were in no pack
+        under their name (the GeoNames review, 2026-12-26). No country's
+        rules read a way's admin_level, so a way is taken whatever its
+        ``boundary``, unless the country takes it as a place.
+        """
+        return (len(refs) > 2 and cls._is_way_closed(refs) and cls._is_district(tags)
                 and not cls._is_way_place(osm_id, tags, refs))
 
     @classmethod
     def _is_relation_district_area(cls, osm_id, tags, members):
-        """A district drawn as a relation, which the country's rules do not already take."""
-        return cls._is_district_area(tags) and not (
-            cls._is_relation_placesubarea(osm_id, tags, members)
-            or cls._is_relation_place(osm_id, tags, members)
-            or cls._is_relation_countrysubarea(osm_id, tags, members))
+        """
+        A district drawn as an area of its own, a multipolygon or boundary
+        relation, not administrative -- the country's rules take or leave
+        those by admin_level -- and not taken by them otherwise.
+        """
+        return (cls._is_district(tags) and tags.get('boundary') != 'administrative'
+                and tags.get('type') in cls.AREA_RELATION_TYPES
+                and not (cls._is_relation_placesubarea(osm_id, tags, members)
+                         or cls._is_relation_place(osm_id, tags, members)
+                         or cls._is_relation_countrysubarea(osm_id, tags, members)))
 
     @classmethod
     def _is_relation_street(cls, osm_id, tags, members):
@@ -1389,8 +1405,10 @@ class BaseImporter(object):
     @classmethod
     def _get_duplicated_placesubarea_names(cls, place):
         # borders only: a district drawn as a point has none to join, and is
-        # folded into the border it repeats by _merge_district_points
-        return place.subareas.exclude(border=None).values('name').annotate(Count('name')).filter(name__count__gt=1).values_list(
+        # folded into the border it repeats by _merge_district_points; and in
+        # the place's border, not its box, which holds the next town's too
+        return place.subareas_within_border.exclude(border=None).values('name').annotate(
+            Count('name')).filter(name__count__gt=1).values_list(
             'name',
             flat=True
         ).order_by()
@@ -1404,19 +1422,41 @@ class BaseImporter(object):
         )
         for duplicated_subarea_name in duplicated_subarea_names:
             with transaction.atomic():
-                duplicated_subareas = place.subareas.exclude(border=None).filter(
-                    name=duplicated_subarea_name).order_by('id').iterator()
-                # next(it), not it.next(): the Python 2 spelling survived here
-                # because no extract in the test set had duplicate place
-                # subareas to merge
-                merge_base = next(duplicated_subareas, None)
-                if merge_base is None:
-                    continue
-                for duplicated_subarea in duplicated_subareas:
-                    merge_base.border += duplicated_subarea.border
-                    duplicated_subarea.mark_as_merged(into=merge_base)
-                merge_base.border = cls._merge_multipolygon(merge_base.border)
-                merge_base.save()
+                duplicated_subareas = place.subareas_within_border.exclude(border=None).filter(
+                    name=duplicated_subarea_name).order_by('id')
+                for merge_base, *rest in cls._joined_districts(duplicated_subareas):
+                    if not rest:
+                        continue
+                    for duplicated_subarea in rest:
+                        merge_base.border += duplicated_subarea.border
+                        duplicated_subarea.mark_as_merged(into=merge_base)
+                    merge_base.border = cls._merge_multipolygon(merge_base.border)
+                    merge_base.save()
+
+    #: How near two outlines of one name have to be to be one district drawn
+    #: in pieces: about 100 m, a gap left between two ways.
+    JOIN_DEGREES = 0.001
+
+    @classmethod
+    def _joined_districts(cls, districts):
+        """
+        The districts of one name in a place, in the groups that are one.
+
+        Administrative borders of a name are one district, split over
+        relations, as they always were. A district drawn as an area of its
+        own is one with another only where they touch: a municipality of two
+        villages may have an Ortskern in each.
+        """
+        groups = []
+        for district in districts:
+            for group in groups:
+                if ((district.admin_level is not None and all(d.admin_level is not None for d in group))
+                        or any(district.border.distance(d.border) <= cls.JOIN_DEGREES for d in group)):
+                    group.append(district)
+                    break
+            else:
+                groups.append([district])
+        return groups
 
     @classmethod
     def _get_duplicated_street_tuples(cls, place):
@@ -1486,6 +1526,17 @@ class BaseImporter(object):
     """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'),
                metres=BESIDE_ITS_BORDER_M, degrees=BESIDE_ITS_BORDER_M / 111000 * 2)
 
+    #: A district drawn as an area of its own, named as the place around it,
+    #: adds nothing to the place -- and a point of that name in it is then
+    #: the place's, not the area's.
+    SQL_FOR_DISTRICT_AREAS_OF_THEIR_PLACE = """
+        UPDATE "locations_placesubarea" AS p SET is_merged = true
+        FROM "locations_place" c
+        WHERE p.border IS NOT NULL AND p.admin_level IS NULL AND p.center IS NOT NULL AND NOT p.is_merged
+          AND c.border IS NOT NULL AND NOT c.is_merged AND {c_name} = {p_name}
+          AND c.border && p.center AND ST_Intersects(c.border, p.center)
+    """.format(c_name=SAME_NAME.format('c.name'), p_name=SAME_NAME.format('p.name'))
+
     #: A district point named as the place around it adds nothing to the place.
     SQL_FOR_DISTRICT_POINTS_OF_THEIR_PLACE = """
         UPDATE "locations_placesubarea" AS p SET is_merged = true
@@ -1506,12 +1557,14 @@ class BaseImporter(object):
         border has -- Dorstfeld -- stays, a district without a border.
         """
         with connection.cursor() as cursor:
+            cursor.execute(cls.SQL_FOR_DISTRICT_AREAS_OF_THEIR_PLACE)
+            into_places = cursor.rowcount
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_A_BORDER)
             into_borders = cursor.rowcount
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_BESIDE_A_BORDER)
             into_borders += cursor.rowcount
             cursor.execute(cls.SQL_FOR_DISTRICT_POINTS_OF_THEIR_PLACE)
-            into_places = cursor.rowcount
+            into_places += cursor.rowcount
         return into_borders, into_places
 
     @classmethod

@@ -192,11 +192,20 @@ is no administrative border. Examples are Lisbon's Alfama and Bairro Alto,
 Monte Estoril, Bari's Palese and Zürich's quarters. Taginfo counts some
 hundreds a country.
 
-These are place subareas with that border, in every country. A way the
-country's rules take as a place, or a relation they take as a region, a place
-or a district, stays what they make it. A district point of the same name
-inside one is merged into it, as into any district border. Streets and
-addresses inside it have it as their district.
+These are place subareas with that border, in every country. The rules
+are:
+- A way the country's rules take as a place stays a place.
+- A relation is taken only when it is a multipolygon or a boundary that is not
+  administrative, and the country's rules take it as no region, place or
+  district.
+- A district point of the same name inside one is merged into it, as into any
+  district border.
+- An area named as the place around it adds nothing, as such a point adds
+  nothing.
+- Two areas of one name in a place are one district only where they touch.
+  Administrative borders of one name are joined as before; a place's districts
+  are those whose centre is in its border, not just in its box.
+- Streets and addresses inside an area have it as their district.
 
 ## Districts without a border
 
