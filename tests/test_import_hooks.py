@@ -94,7 +94,7 @@ class TestMergeHooks:
         importer.before_merge = lambda: order.append('before')
         importer.after_merge = lambda: order.append('after')
         importer._merge_places = lambda: order.append('merge')
-        importer._unmerge_district_borders = lambda: order.append('again')
+        importer._unmerge_district_borders = lambda box: order.append('again')
         importer._merge_district_points = lambda: order.append('districts')
 
         importer.do_merge()

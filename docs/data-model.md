@@ -205,11 +205,11 @@ are:
 - An area named as the place around it, and no larger, adds nothing, as such
   a point adds nothing. A suburb ten times the size of the village of its
   name in it stays a district.
-- An area whose centre lies in a border of its name is that district drawn
-  twice: a way and the relation made of it, or an outline in an
-  administrative district of the name. It is merged into the administrative
-  one, or else into the larger (the one imported first, of two alike). A
-  district point inside it goes on with it.
+- An area and a border of its name, one holding the other's centre, are that
+  district drawn twice: a way and the relation made of it, or an outline in
+  or around an administrative district of the name. The area is merged into
+  the administrative one, or else into the larger (the one imported first,
+  of two alike). A district point inside it goes on with it.
 - Areas of one name that do not overlap stay two: a municipality may have an
   Ortskern in each village. A district point is merged into an area it lies
   in, but not into one it is only beside (that rule is for administrative
@@ -217,7 +217,9 @@ are:
 - Administrative borders of one name in a place are joined as before; areas
   take no part in that.
 - The merges of districts with a border are made again on every merge, so an
-  update over a database finds them as the extract has them now.
+  update over a database finds them as the extract has them now. That covers
+  the areas, and the borders the country's merge goes over; another country's
+  in the same database are left alone.
 - Streets and addresses inside an area have it as their district.
 
 ## Districts without a border

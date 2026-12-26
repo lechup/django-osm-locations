@@ -186,9 +186,12 @@ def area(name, x, y, size=0.01, admin_level=None):
     return PlaceSubarea.objects.create(name=name, border=MultiPolygon(square(x, y, size)), admin_level=admin_level)
 
 
-def merge(place=None):
-    """The merge's district steps, as do_merge runs them."""
-    BaseImporter._unmerge_district_borders()
+WORLD = Polygon(((-180, -90), (180, -90), (180, 90), (-180, 90), (-180, -90)))
+
+
+def merge(place=None, box=WORLD):
+    """The merge's district steps, as do_merge runs them, for a country of that box."""
+    BaseImporter._unmerge_district_borders(box)
     if place is not None:
         BaseImporter._merge_place_subareas(place)
     return BaseImporter._merge_district_points()
@@ -270,6 +273,25 @@ class TestMerge:
         merge(stadt)
         alive = PlaceSubarea.objects.filter(name='Nord', is_merged=False)
         assert alive.count() == 1 and alive.get().border.num_geom == 2
+
+    def test_not_another_country_s(self):
+        """Norway merged after Poland, in one database: Poland's namesakes stay merged."""
+        Place.objects.create(name='Łódź', border=MultiPolygon(square(19.3, 51.6, 0.4)))
+        one = area('Polesie', 19.35, 51.7, admin_level=10)
+        other = area('Polesie', 19.4, 51.75, admin_level=10)
+        PlaceSubarea.objects.filter(id=other.id).update(is_merged=True, merged_into=one.id)
+        norway = Polygon(((4.0, 57.0), (31.5, 57.0), (31.5, 71.5), (4.0, 71.5), (4.0, 57.0)))
+        merge(box=norway)
+        assert merged(one, other) == [(False, None), (True, one.id)]
+
+    def test_an_area_around_an_administrative_district_of_its_name_goes_to_it(self):
+        """Altstadt the suburb outline around Altstadt the district, its centre outside it: not Altstadt > Altstadt."""
+        district = area('Altstadt', 7.0, 51.0, size=0.01, admin_level=10)
+        suburb = PlaceSubarea.objects.create(name='Altstadt', border=MultiPolygon(Polygon((
+            (6.99, 50.99), (7.06, 50.99), (7.06, 51.02), (6.99, 51.02), (6.99, 50.99)))))
+        assert not suburb.border.point_on_surface.intersects(district.border)
+        merge()
+        assert merged(district, suburb) == [(False, None), (True, district.id)]
 
     def test_an_area_in_an_administrative_district_of_its_name_goes_to_it(self):
         """Whichever was imported first: the border stays, with its admin_level."""

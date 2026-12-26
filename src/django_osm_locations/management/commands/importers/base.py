@@ -552,7 +552,7 @@ class BaseImporter(object):
 
         # remove duplicates from locations below places eg:
         # streets (one street can be saved as more than one line in OSM)
-        self._unmerge_district_borders()
+        self._unmerge_district_borders(self.country.bbox_polygon)
         places = self.country.places.not_merged().exclude(border=None).iterator()
         places_count = self.country.places.not_merged().exclude(border=None).count()
         for place in progress(places, total=places_count,
@@ -1512,17 +1512,28 @@ class BaseImporter(object):
     #: every merge, so an update over a database finds them as the extract
     #: has them now: a relation drawn as an area then, administrative since,
     #: or an outline moved off the one it was merged into. A fresh import has
-    #: nothing merged yet. District points keep what they were merged into,
-    #: and go on with it (SQL_FOR_MERGED_INTO_MERGED).
+    #: nothing merged yet. Only what this merge goes over again: every area,
+    #: as _merge_district_points goes over them all, and the borders in the
+    #: box of a place _merge_place_subareas goes over (one whose centre is in
+    #: the country's box) -- not another country's, in a database of more
+    #: than one. District points keep what they were merged into, and go on
+    #: with it (SQL_FOR_MERGED_INTO_MERGED).
     SQL_FOR_DISTRICT_BORDERS_AGAIN = """
-        UPDATE "locations_placesubarea" SET is_merged = false, merged_into_id = NULL
-        WHERE border IS NOT NULL AND is_merged
+        UPDATE "locations_placesubarea" AS s SET is_merged = false, merged_into_id = NULL
+        WHERE s.border IS NOT NULL AND s.is_merged AND (
+            s.admin_level IS NULL OR EXISTS (
+                SELECT 1 FROM "locations_place" c
+                WHERE c.border IS NOT NULL AND NOT c.is_merged
+                  AND c.center && ST_GeomFromText(%(box)s, 4326)
+                  AND ST_Intersects(c.center, ST_GeomFromText(%(box)s, 4326))
+                  AND s.center && c.border))
     """
 
     @classmethod
-    def _unmerge_district_borders(cls):
+    def _unmerge_district_borders(cls, box):
+        """``box``: the country's, a Polygon; empty, no border is gone over again but the areas."""
         with connection.cursor() as cursor:
-            cursor.execute(cls.SQL_FOR_DISTRICT_BORDERS_AGAIN)
+            cursor.execute(cls.SQL_FOR_DISTRICT_BORDERS_AGAIN, {'box': box.wkt})
 
     #: A district drawn as an area of its own, named as the place around it
     #: and no larger, adds nothing to the place -- and a point of that name
@@ -1537,13 +1548,14 @@ class BaseImporter(object):
           AND ST_Area(c.border) >= ST_Area(p.border)
     """.format(c_name=SAME_NAME.format('c.name'), p_name=SAME_NAME.format('p.name'))
 
-    #: A district drawn as an area, its centre in a border of its name, is
-    #: that district drawn twice: a way and the relation made of it, or an
-    #: outline in an administrative district of the name. It goes to the
-    #: administrative one, or else to the larger -- the first imported of two
-    #: alike -- never the other way, so two are not merged into each other.
-    #: Areas of one name that do not overlap stay two: a municipality may
-    #: have an Ortskern in each village.
+    #: A district drawn as an area and a border of its name, one holding the
+    #: other's centre, are that district drawn twice: a way and the relation
+    #: made of it, or an outline over an administrative district of the name,
+    #: in it or around it. The area goes to the administrative one, or else
+    #: to the larger -- the first imported of two alike -- never the other
+    #: way, so two are not merged into each other. Areas of one name that do
+    #: not overlap stay two: a municipality may have an Ortskern in each
+    #: village.
     SQL_FOR_DISTRICT_AREAS_OF_A_BORDER = """
         UPDATE "locations_placesubarea" AS p SET is_merged = true, merged_into_id = m.district
         FROM (
@@ -1551,7 +1563,9 @@ class BaseImporter(object):
             FROM "locations_placesubarea" p
             JOIN "locations_placesubarea" d
               ON d.id <> p.id AND d.border IS NOT NULL AND NOT d.is_merged AND {d_name} = {p_name}
-             AND d.border && p.center AND ST_Intersects(d.border, p.center)
+             AND d.border && p.border
+             AND (ST_Intersects(d.border, p.center)
+                  OR (d.center IS NOT NULL AND ST_Intersects(p.border, d.center)))
              AND (d.admin_level IS NOT NULL OR ST_Area(d.border) > ST_Area(p.border)
                   OR (ST_Area(d.border) = ST_Area(p.border) AND d.id < p.id))
             WHERE p.border IS NOT NULL AND p.admin_level IS NULL AND p.center IS NOT NULL AND NOT p.is_merged
