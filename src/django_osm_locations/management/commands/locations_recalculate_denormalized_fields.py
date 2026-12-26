@@ -8,9 +8,10 @@ from django.utils.text import slugify
 from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
-from ...utils.recalc_scope import RecalcScope, assigned
+from ...utils.recalc_scope import ORPHAN_DEGREES, RecalcScope, assigned
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
+from .locations_clip_borders_to_land import Command as Clip, land_polygons_table
 
 
 class Command(BaseCommand):
@@ -225,10 +226,13 @@ class Command(BaseCommand):
                 GROUP BY d2.id
             ) AS a
             WHERE d.id = a.id;
-        """.format(**{
-            'model_name': model_name,
-            'field_name': field_name,
-            'ancestor_table': ancestor_table,
+        """.format(model_name=model_name, field_name=field_name, ancestor_table=ancestor_table,
+                   **cls.one_pass_clauses(model_name, ancestor_table))
+
+    @classmethod
+    def one_pass_clauses(cls, model_name, ancestor_table):
+        """What a level pushed down in one statement filters and orders by."""
+        return {
             # as in the per-ancestor version: a merged duplicate is not an
             # ancestor, and a level is not its own
             'not_merged': ('' if ancestor_table == 'locations_country'
@@ -241,7 +245,7 @@ class Command(BaseCommand):
             # a country has no level
             'level': ('' if ancestor_table == 'locations_country'
                       else ', anc.admin_level ASC NULLS LAST'),
-        })
+        }
 
     @classmethod
     def get_sql_for_clean_denorm_fields(cls, model_name, field_names):
@@ -418,6 +422,191 @@ class Command(BaseCommand):
                 report('  {} -> {}: {} rows in {}'.format(
                     model_class_to_update.__name__, descendant.__name__,
                     rows, datetime.now() - started))
+
+    #: The points at sea of one run, and the point on land that places each.
+    SEA_ANCHORS = 'locations_sea_anchors'
+
+    #: The levels whose rows can stand in the sea: those that are only a
+    #: point. A row with a border has its centre inside it, and a clipped
+    #: border is land. A country subarea the clip left with no border is the
+    #: sea's own unit -- Mecklenburg-Vorpommern's coastal waters -- and is
+    #: meant to claim nothing.
+    AT_SEA = (Place, PlaceSubarea)
+
+    #: How far inland of the shore the point that places one at sea is, in
+    #: degrees: about 11cm north-south. On the shore itself it would be on
+    #: the edge of the land and of every border the clip cut along it, and
+    #: whether a point on an edge is inside is a coin a rounding error tosses.
+    INLAND_DEGREES = 0.000001
+
+    #: Rows at sea in this run, per model, or None when there are no land
+    #: tiles to say what is sea: borders that were never clipped reach over
+    #: the water and contain such rows already.
+    at_sea = None
+
+    @classmethod
+    def get_sql_for_points_at_sea(cls, model_name, tiles):
+        """
+        Each point at sea, and the point on the nearest land that places it.
+
+        Borders are clipped to the coastline, and the push-down asks which
+        borders contain a row's centre, so a place whose point stands in the
+        water -- a harbour village drawn at the quay's edge, a hamlet named
+        for its cove and put in it -- was inside no border at all. It had no
+        country, and the country's index, which takes the rows of its
+        country, left it out: Port Bannatyne, a village on Bute mapped since
+        2008, is 27m off the land and was in no pack of the United Kingdom.
+        Across 43 countries 79 of 82 such points were in no pack; 69 of them
+        are within 100m of the shore, and all within 5km.
+
+        Such a point is placed by the nearest land instead, within the reach
+        a scoped run already lets the nearest country claim it from
+        (ORPHAN_DEGREES), and there by the borders the push-down uses for
+        everything else. The nearest land, not the nearest border: a Swedish
+        hamlet off Helsingborg is nearer to Denmark's border than to any other
+        a Danish database holds, but its nearest land is Sweden's. And the
+        land has to be in a country of the database, or in the run's own when
+        it is scoped, so a neighbour's shore across the water places nothing.
+
+        A row on land is ruled out by the tile under it before the nearest
+        tile is looked for: that search is the expensive part, and only the
+        few rows at sea need it. France's 275,023 place points are looked
+        through in 28s, 15 of them at sea -- once for each level the walk
+        pushes down, so four times in a recalculation of hours.
+        """
+        country = (' AND k.id = {}'.format(int(RecalcScope.country.id))
+                   if RecalcScope.active() else '')
+        return """
+            INSERT INTO "{anchors}" (model, id, point)
+            SELECT '{model_name}', t.id, a.point
+            FROM (
+                SELECT t.id, t.center FROM "locations_{model_name}" t
+                WHERE t.border IS NULL AND t.center IS NOT NULL{scope}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "{tiles}" l
+                      WHERE l.geom && t.center AND ST_Intersects(l.geom, t.center))
+                OFFSET 0
+            ) t
+            CROSS JOIN LATERAL (
+                SELECT l.geom FROM "{tiles}" l
+                ORDER BY l.geom <-> t.center
+                LIMIT 1
+            ) n
+            CROSS JOIN LATERAL (
+                SELECT ST_ClosestPoint(n.geom, t.center) AS shore,
+                       nullif(ST_Distance(n.geom, t.center), 0) AS far
+            ) s
+            CROSS JOIN LATERAL (
+                -- on from the shore, away from the sea
+                SELECT ST_Translate(s.shore,
+                                    (ST_X(s.shore) - ST_X(t.center)) / s.far * {inland},
+                                    (ST_Y(s.shore) - ST_Y(t.center)) / s.far * {inland}) AS inland
+            ) i
+            CROSS JOIN LATERAL (
+                -- a sharp point of land the step overshoots: its tip, then
+                SELECT CASE WHEN ST_Intersects(n.geom, i.inland) THEN i.inland
+                            ELSE s.shore END AS point
+            ) a
+            WHERE s.far <= {reach}
+              AND EXISTS (
+                  SELECT 1 FROM "locations_country" k
+                  WHERE k.border IS NOT NULL{country}
+                    AND k.border && a.point AND ST_Intersects(k.border, a.point));
+        """.format(anchors=cls.SEA_ANCHORS, model_name=model_name, tiles=tiles,
+                   scope=RecalcScope.sql(model_name, 't'), inland=cls.INLAND_DEGREES,
+                   reach=ORPHAN_DEGREES, country=country)
+
+    @classmethod
+    def find_points_at_sea(cls, report=None):
+        """List this run's points at sea; see get_sql_for_points_at_sea."""
+        cls.at_sea = None
+        table = land_polygons_table()
+        if not table:
+            return None
+        tiles = Clip.subdivided_name(table)
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT to_regclass(%s)', [tiles])
+            if cursor.fetchone()[0] is None:
+                return None
+            cursor.execute('DROP TABLE IF EXISTS "{}"'.format(cls.SEA_ANCHORS))
+            cursor.execute(
+                'CREATE TEMPORARY TABLE "{}" (model varchar(32) NOT NULL, id integer NOT NULL, '
+                'point geometry(Point, 4326) NOT NULL, PRIMARY KEY (model, id))'.format(cls.SEA_ANCHORS))
+            cls.at_sea = {}
+            for model in cls.AT_SEA:
+                cursor.execute(cls.get_sql_for_points_at_sea(model.__name__.lower(), tiles))
+                cls.at_sea[model.__name__] = cursor.rowcount
+        if report:
+            report('at sea, placed by the nearest land: {}'.format(', '.join(
+                '{} {}'.format(rows, name) for name, rows in cls.at_sea.items())))
+        return cls.at_sea
+
+    @classmethod
+    def forget_points_at_sea(cls):
+        if cls.at_sea is None:
+            return
+        cls.at_sea = None
+        with connection.cursor() as cursor:
+            cursor.execute('DROP TABLE IF EXISTS "{}"'.format(cls.SEA_ANCHORS))
+
+    @classmethod
+    def get_sql_for_update_denorm_fields_at_sea(cls, model_name, field_name, ancestor_model):
+        """
+        One ancestor level for the points at sea, by the land that places them.
+
+        The whole array is written rather than appended to. The push-down has
+        already given such a row whatever contains its centre -- a border the
+        clip left as it was can still reach over the water -- and those are
+        counted again here, in their place in the order, beside whatever
+        contains the point on land.
+        """
+        ancestor_table = ancestor_model._meta.db_table
+        if not RecalcScope.active():
+            scope = ''
+        elif ancestor_model is Country:
+            scope = '\n                 AND anc.id = {}'.format(int(RecalcScope.country.id))
+        else:
+            scope = RecalcScope.sql(ancestor_model.__name__.lower(), 'anc')
+        return """
+            UPDATE "locations_{model_name}" AS d
+            SET {field_name} = a.pairs
+            FROM (
+                SELECT d2.id,
+                       array_agg(ARRAY[anc.name, anc.slug]::varchar[]
+                                 ORDER BY anc.area DESC NULLS LAST{level}, anc.id) AS pairs
+                FROM "{anchors}" s
+                JOIN "locations_{model_name}" d2 ON d2.id = s.id
+                JOIN "{ancestor_table}" anc
+                  ON anc.border IS NOT NULL
+                 AND (ST_Intersects(s.point, anc.border)
+                      OR ST_Intersects(d2.center, anc.border)){not_merged}{same_level}{region}{scope}
+                WHERE s.model = '{model_name}'
+                GROUP BY d2.id
+            ) AS a
+            WHERE d.id = a.id;
+        """.format(model_name=model_name, field_name=field_name, ancestor_table=ancestor_table,
+                   anchors=cls.SEA_ANCHORS, scope=scope,
+                   **cls.one_pass_clauses(model_name, ancestor_table))
+
+    @classmethod
+    def place_points_at_sea(cls, model_class_to_update, report=None):
+        """Push one ancestor level onto this run's points at sea."""
+        if not cls.at_sea:
+            return
+        for descendant in cls.DENORMALIZED_MODEL_CLASSES_TO_UPDATE_DICT[
+                model_class_to_update.__name__]:
+            if descendant not in cls.AT_SEA or not cls.at_sea.get(descendant.__name__):
+                continue
+            sql = cls.get_sql_for_update_denorm_fields_at_sea(
+                descendant.__name__.lower(), model_class_to_update.__name__.lower(),
+                model_class_to_update)
+            with connection.cursor() as cursor:
+                cursor.execute(sql)
+                rows = cursor.rowcount
+            cls._tally(model_class_to_update, descendant, rows)
+            if report:
+                report('  {} -> {} at sea: {} rows'.format(
+                    model_class_to_update.__name__, descendant.__name__, rows))
 
     #: Fields left as they are when the arrays are emptied, per model.
     #:
@@ -1824,15 +2013,20 @@ class Command(BaseCommand):
         if not options.get('no_clean_before'):
             self.clean_denorm_fields_before_update()
         self.written = {}
-        for model_class in model_classes:
-            started = datetime.now()
-            print("{} - updating denorm fields...".format(model_class.__name__))
-            self.update_denorm_fields_for_model_class(
-                model_class, one_pass=options.get('one_pass'),
-                report=self.stdout.write,
-            )
-            self.stdout.write('  {} pushed down in {}'.format(
-                model_class.__name__, datetime.now() - started))
+        self.find_points_at_sea(report=self.stdout.write)
+        try:
+            for model_class in model_classes:
+                started = datetime.now()
+                print("{} - updating denorm fields...".format(model_class.__name__))
+                self.update_denorm_fields_for_model_class(
+                    model_class, one_pass=options.get('one_pass'),
+                    report=self.stdout.write,
+                )
+                self.place_points_at_sea(model_class, report=self.stdout.write)
+                self.stdout.write('  {} pushed down in {}'.format(
+                    model_class.__name__, datetime.now() - started))
+        finally:
+            self.forget_points_at_sea()
         self.report_writes()
         if not options.get('no_clean_after'):
             self.clean_denorm_fields_after_update()

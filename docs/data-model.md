@@ -94,6 +94,27 @@ than being tested against every ancestor's border; the recalculation walks
 the hierarchy from the top down, settling each level's slugs before pushing
 them below. `locations_recalculate_all` prints each phase, and what it cost.
 
+### A point in the sea
+
+Borders are clipped to the coastline (see [The coastline,
+once](building.md#the-coastline-once)), and a row's ancestors are the borders
+that contain its centre. A place drawn as a point just off the shore — a
+harbour village at the quay's edge, a hamlet named for its cove — was inside
+no border at all. It got no country, and its country's pack left it out:
+79 of 82 such points across 43 countries, Port Bannatyne on Bute among them,
+69 of them within 100 m of the shore.
+
+So a place or a district with no border of its own, whose centre is on no
+land, is placed by the nearest land within about 5 km (`ORPHAN_DEGREES`, the
+reach a scoped run already lets the nearest country claim it from). A point
+about 11 cm inland of the shore stands in for its centre, and the borders that
+contain that point are its ancestors. The nearest land, not the nearest
+border, and only land inside a country of the database, or of the run's own
+country when it is scoped: a point off a neighbour's shore stays the
+neighbour's. The centre itself is not moved, so the index and the API give it
+where OSM has it. A database without land tiles (`<table>_subdivided`, which
+the clip makes) has no borders clipped, and nothing is done.
+
 ### Why the big tables have fillfactor 70
 
 Pushing ancestry down rewrites rows, and a rewrite in PostgreSQL is a new row
