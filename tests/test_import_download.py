@@ -13,7 +13,8 @@ requests = pytest.importorskip('requests')
 
 from django_osm_locations.management.commands.locations_import import Command  # noqa: E402
 
-URL = 'https://download.geofabrik.de/europe/isle-of-man-latest.osm.pbf'
+URL = 'https://download.geofabrik.de/europe/isle-of-man/isle-of-man-latest.osm.pbf'
+FLAT = 'https://download.geofabrik.de/europe/isle-of-man-latest.osm.pbf'
 EXTRACT = b'\x00\x00\x00\x0dOSMHeader' + b'x' * 5000
 
 
@@ -46,8 +47,11 @@ class Answer:
 
 @pytest.fixture
 def served(monkeypatch):
-    """What the server answers, in turn, for the extract and for its .md5."""
-    answers = {'extract': [], 'md5': [], 'asked': []}
+    """
+    What the server answers, in turn, for the extract and for its .md5, and
+    the status a HEAD of an address gets (200 unless said in 'missing').
+    """
+    answers = {'extract': [], 'md5': [], 'asked': [], 'missing': set(), 'heads': []}
 
     def get(url, stream=False, timeout=None, headers=None):
         assert timeout, 'a download that stalls has to end'
@@ -55,7 +59,13 @@ def served(monkeypatch):
         queue = answers['md5' if url.endswith('.md5') else 'extract']
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
+    def head(url, allow_redirects=False, timeout=None):
+        assert timeout and allow_redirects, 'to the extract the address leads to, in time'
+        answers['heads'].append(url)
+        return Answer(status=404 if url in answers['missing'] else 200)
+
     monkeypatch.setattr(requests, 'get', get)
+    monkeypatch.setattr(requests, 'head', head)
     return answers
 
 
@@ -540,7 +550,7 @@ def test_https_and_the_repository_given():
     assert command._get_osm_url('isle-of-man') == URL
     command.osm_repository = 'https://mirror.example/'
     assert command._get_osm_url('isle-of-man') == \
-        'https://mirror.example/europe/isle-of-man-latest.osm.pbf'
+        'https://mirror.example/europe/isle-of-man/isle-of-man-latest.osm.pbf'
 
 
 @pytest.mark.parametrize('repository', ['https://mirror.example/osm%20files', 'https://mirror.example/osm%20files/'])
@@ -548,7 +558,53 @@ def test_a_repository_as_typed(repository):
     command = Command()
     command.osm_repository = repository
     assert command._get_osm_url('isle-of-man') == \
-        'https://mirror.example/osm%20files/europe/isle-of-man-latest.osm.pbf'
+        'https://mirror.example/osm%20files/europe/isle-of-man/isle-of-man-latest.osm.pbf'
+
+
+class TestTheExtractsAddress:
+    """
+    Geofabrik keeps each extract in a directory of its name. The flat address
+    it had is redirected there for most, but answers 404 for the US Virgin
+    Islands; a mirror may keep only the flat one.
+    """
+
+    def test_its_own_directory_first(self, served, tmp_path):
+        served['extract'] = [Answer(EXTRACT)]
+        served['md5'] = [checksum(EXTRACT)]
+        Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+        assert served['heads'] == [URL]
+        assert served['asked'] == [URL + '.md5', URL]
+
+    def test_the_flat_address_where_the_server_has_it_only_there(self, served, tmp_path):
+        served['missing'] = {URL}
+        served['extract'] = [Answer(EXTRACT)]
+        served['md5'] = [checksum(EXTRACT)]
+        path = tmp_path / 'isle-of-man-latest.osm.pbf'
+        Command()._download(URL, str(path))
+        assert served['asked'] == [FLAT + '.md5', FLAT]
+        assert path.read_bytes() == EXTRACT
+
+    def test_missing_at_both_is_said_of_the_flat_one(self, served, tmp_path):
+        served['missing'] = {URL, FLAT}
+        served['extract'] = [Answer(status=404)]
+        served['md5'] = [Answer(status=404)]
+        with pytest.raises(CommandError, match='Could not download'):
+            Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+        assert served['asked'][-1] == FLAT
+
+    def test_an_address_of_another_shape_has_no_flat_one(self):
+        command = Command()
+        assert command._flat_url(URL) == FLAT
+        assert command._flat_url(FLAT) is None
+        assert command._flat_url('https://mirror.example/isle-of-man-latest.osm.pbf') is None
+
+    def test_a_server_not_answering_is_said(self, monkeypatch, tmp_path):
+        def unreachable(url, **kwargs):
+            raise requests.ConnectionError('no route')
+
+        monkeypatch.setattr(requests, 'head', unreachable)
+        with pytest.raises(CommandError, match='Could not reach'):
+            Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
 
 
 def test_a_directory_that_cannot_be_synced_is_no_failure(served, tmp_path, monkeypatch):

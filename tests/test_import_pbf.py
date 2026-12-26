@@ -12,7 +12,7 @@ Opt-in, because it needs a ~6MB download and takes about 20 seconds:
     pip install 'django-osm-locations[importers]'
 
     curl -L -o /tmp/isle-of-man.osm.pbf \
-        https://download.geofabrik.de/europe/isle-of-man-latest.osm.pbf
+        https://download.geofabrik.de/europe/isle-of-man/isle-of-man-latest.osm.pbf
     LOCATIONS_TEST_PBF=/tmp/isle-of-man.osm.pbf pytest -m pbf
 
 The Isle of Man extract is used because it is the smallest Geofabrik country

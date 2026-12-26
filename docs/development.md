@@ -133,7 +133,7 @@ It is opt-in, because it needs a ~6MB download and about 20 seconds:
 
 ```bash
 curl -L -o isle-of-man.osm.pbf \
-    https://download.geofabrik.de/europe/isle-of-man-latest.osm.pbf
+    https://download.geofabrik.de/europe/isle-of-man/isle-of-man-latest.osm.pbf
 LOCATIONS_TEST_PBF=$PWD/isle-of-man.osm.pbf pytest -m pbf   # or: make test-pbf PBF=isle-of-man.osm.pbf
 ```
 

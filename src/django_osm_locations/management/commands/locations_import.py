@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
 from ...conf import get_data_dir
-from ...utils.download import download_extract
+from ...utils.download import download_extract, first_found
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
@@ -56,13 +56,29 @@ class Command(BaseCommand):
             nargs='+'
         )
 
-    @property
-    def osm_repository_url(self):
-        # of the repository given (--repo), not the default: a class
-        # attribute made from the default ignored --repo. Given with or
-        # without its last slash, and a % in it is the URL's, not a template's
-        repository = self.osm_repository.rstrip('/') + '/'
-        return repository.replace('%', '%%') + '%(country_path)s%(file_name)s'
+    def _extract_url(self, path, name):
+        """
+        Where Geofabrik keeps an extract: in a directory of its name, as
+        europe/poland/poland-latest.osm.pbf. The flat address it had,
+        europe/poland-latest.osm.pbf, is redirected there for most extracts
+        but not all -- us-virgin-islands' answers 404 -- and a mirror given
+        with --repo may still keep it, so _download falls back to it.
+
+        Of the repository given (--repo), not the default: a class attribute
+        made from the default ignored --repo. Given with or without its last
+        slash.
+        """
+        path = path.strip('/')
+        return '{}{}{}/{}'.format(self.osm_repository.rstrip('/') + '/', path + '/' if path else '',
+                                  name, self._get_osm_file_name(name))
+
+    def _flat_url(self, url):
+        """The flat address of an extract at ``<path><name>/<file>``, or None for another."""
+        directory, _, file_name = url.rpartition('/')
+        parent, _, name = directory.rpartition('/')
+        if not parent or file_name != self._get_osm_file_name(name):
+            return None
+        return parent + '/' + file_name
 
     def _get_osm_file_name(self, country):
         return self.osm_repository_file_name % {
@@ -90,10 +106,7 @@ class Command(BaseCommand):
         return os.path.join(directory, self._get_osm_file_name(self._extract_name(country)))
 
     def _get_osm_url(self, country):
-        return self.osm_repository_url % {
-            'country_path': get_importer(country).geofabrik_path,
-            'file_name': self._get_osm_file_name(self._extract_name(country))
-        }
+        return self._extract_url(get_importer(country).geofabrik_path, self._extract_name(country))
 
     def _download_osm_file(self, country):
         return self._download(self._get_osm_url(country), self._get_osm_file_path(country))
@@ -103,10 +116,8 @@ class Command(BaseCommand):
         found = []
         for extra in get_importer(country).extra_extracts:
             path, _, name = extra.rpartition('/')
-            file_name = self._get_osm_file_name(name)
-            url = self.osm_repository_url % {
-                'country_path': path + '/' if path else '', 'file_name': file_name}
-            found.append((url, os.path.join(self.data_dir, file_name)))
+            found.append((self._extract_url(path, name),
+                          os.path.join(self.data_dir, self._get_osm_file_name(name))))
         return found
 
     def _merged_osm_file_path(self, country):
@@ -161,9 +172,7 @@ class Command(BaseCommand):
             local = os.path.join(self.data_dir, fill_path, self._get_osm_file_name(fill_name))
             if not os.path.exists(local) or update:
                 os.makedirs(os.path.dirname(local), exist_ok=True)
-                self._download(self.osm_repository_url % {
-                    'country_path': fill_path + '/', 'file_name': self._get_osm_file_name(fill_name)},
-                    local)
+                self._download(self._extract_url(fill_path, fill_name), local)
             fills.append(local)
         # a neighbour added since the borders were read means reading them again;
         # they say they are sorted where the country's extract does -- without
@@ -172,8 +181,7 @@ class Command(BaseCommand):
         rebuild = rebuild or is_stale(borders, fills, sorted_from=told_by)
         if rebuild:
             if not os.path.exists(whole) or update:
-                self._download(self.osm_repository_url % {
-                    'country_path': path + '/', 'file_name': self._get_osm_file_name(name)}, whole)
+                self._download(self._extract_url(path, name), whole)
             print("Reading the borders out of %s ..." % os.path.basename(whole))
             written, missing = relations_extract(whole, borders, importer.is_border_relation,
                                                  fill_from=fills)
@@ -192,8 +200,13 @@ class Command(BaseCommand):
         return merged
 
     def _download(self, osm_url, osm_file):
-        """Download an extract, whole and matching its .md5 (see utils.download)."""
-        return download_extract(osm_url, osm_file, data_dir=self.data_dir)
+        """
+        Download an extract, whole and matching its .md5 (see utils.download),
+        from its address, or from its flat one where the server has it only
+        there.
+        """
+        urls = [osm_url] + [url for url in [self._flat_url(osm_url)] if url]
+        return download_extract(first_found(urls), osm_file, data_dir=self.data_dir)
 
     @classmethod
     def is_country_defined(cls, country):

@@ -61,6 +61,30 @@ MOUNTED = ('%s is mounted in place, as a file (a container\'s bind mount of it):
            'it is in instead.')
 
 
+#: Answers for an extract that mean it is not at that address: S3 and
+#: CloudFront answer a missing object with 403.
+NOT_THERE = (403, 404, 410)
+
+
+def first_found(urls, say=print):
+    """
+    The first of the addresses an extract may be at that the server does not
+    say it is missing from, asked with HEAD and its redirects followed; the
+    last one whatever it says, for its download to report.
+    """
+    import requests
+
+    for url, then in zip(urls, urls[1:]):
+        try:
+            answer = requests.head(url, allow_redirects=True, timeout=DOWNLOAD_TIMEOUT)
+        except requests.RequestException as error:
+            raise CommandError('Could not reach %s: %s' % (url, error))
+        if answer.status_code not in NOT_THERE:
+            return url
+        say('No extract at %s (%d); trying %s.' % (url, answer.status_code, then))
+    return urls[-1]
+
+
 def download_extract(osm_url, osm_file, say=print, data_dir=None):
     """
     Download ``osm_url`` to ``osm_file``; raise CommandError, leaving nothing
