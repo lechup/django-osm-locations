@@ -369,14 +369,14 @@ class TestRegistry:
         from django_osm_locations.management.commands.locations_import import Command
 
         url = Command()._get_osm_url('denmark')
-        assert url.endswith('europe/denmark-latest.osm.pbf')
+        assert url.endswith('europe/denmark/denmark-latest.osm.pbf')
 
     def test_an_extra_extract_is_downloaded_from_its_own_continent(self, tmp_path, settings):
         from django_osm_locations.management.commands.locations_import import Command
 
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         (url, path), = Command()._extra_extracts('spain')
-        assert url.endswith('/africa/canary-islands-latest.osm.pbf')
+        assert url.endswith('/africa/canary-islands/canary-islands-latest.osm.pbf')
         assert path == str(tmp_path / 'canary-islands-latest.osm.pbf')
 
     def test_most_countries_need_one_extract(self):
@@ -390,9 +390,9 @@ class TestRegistry:
 
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         for name in ('san-marino', 'vatican'):
-            assert Command()._get_osm_url(name).endswith('europe/italy-latest.osm.pbf')
+            assert Command()._get_osm_url(name).endswith('europe/italy/italy-latest.osm.pbf')
             assert Command()._get_osm_file_path(name) == str(tmp_path / 'italy-latest.osm.pbf')
-        assert Command()._get_osm_url('italy').endswith('europe/italy-latest.osm.pbf')
+        assert Command()._get_osm_url('italy').endswith('europe/italy/italy-latest.osm.pbf')
 
     def test_only_the_countries_inside_another_cut_their_corner(self):
         from django_osm_locations.management.commands.importers import registry
@@ -403,7 +403,7 @@ class TestRegistry:
     def test_asia_is_downloaded_from_asia(self):
         from django_osm_locations.management.commands.locations_import import Command
 
-        assert Command()._get_osm_url('armenia').endswith('asia/armenia-latest.osm.pbf')
+        assert Command()._get_osm_url('armenia').endswith('asia/armenia/armenia-latest.osm.pbf')
 
     def test_an_unknown_name_is_simply_absent(self):
         from django_osm_locations.management.commands.importers import get_importer
@@ -557,8 +557,8 @@ class TestUnitedStates:
         from django_osm_locations.management.commands.locations_import import Command
 
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
-        assert Command()._get_osm_url('us-georgia').endswith('north-america/us/georgia-latest.osm.pbf')
-        assert Command()._get_osm_url('georgia').endswith('europe/georgia-latest.osm.pbf')
+        assert Command()._get_osm_url('us-georgia').endswith('north-america/us/georgia/georgia-latest.osm.pbf')
+        assert Command()._get_osm_url('georgia').endswith('europe/georgia/georgia-latest.osm.pbf')
         assert Command()._get_osm_file_path('us-georgia') != Command()._get_osm_file_path('georgia')
 
     def test_the_border_filter_is_the_state(self):

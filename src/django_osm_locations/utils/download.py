@@ -61,6 +61,39 @@ MOUNTED = ('%s is mounted in place, as a file (a container\'s bind mount of it):
            'it is in instead.')
 
 
+#: Answers for an extract that mean it is not at that address: S3 and
+#: CloudFront answer a missing object with 403.
+NOT_THERE = (403, 404, 410)
+
+
+def is_geofabrik(url):
+    """Whether the address is on Geofabrik's own server."""
+    from urllib.parse import urlparse
+
+    host = urlparse(url or '').hostname or ''
+    return host == 'geofabrik.de' or host.endswith('.geofabrik.de')
+
+
+def missing_at(url):
+    """
+    Whether the server says it has no extract at the address: a GET of it,
+    its body left unread, answers NOT_THERE, or succeeds with a web page --
+    a server that sends its index for any path it has not, a "soft 404".
+    A GET, not a HEAD, which a server may refuse or answer otherwise; and
+    before the .md5, which such a server answers with its page too.
+    """
+    import requests
+
+    try:
+        with requests.get(url, stream=True, timeout=DOWNLOAD_TIMEOUT,
+                          headers={'Accept-Encoding': 'identity'}) as answer:
+            page = answer.headers.get('content-type', '').lower().startswith('text/html')
+            # a page sent as a success; an error's page (a 502, a 429) is no layout
+            return answer.status_code in NOT_THERE or (answer.ok and page)
+    except requests.RequestException as error:
+        raise CommandError('Could not reach %s: %s' % (url, error))
+
+
 def download_extract(osm_url, osm_file, say=print, data_dir=None):
     """
     Download ``osm_url`` to ``osm_file``; raise CommandError, leaving nothing

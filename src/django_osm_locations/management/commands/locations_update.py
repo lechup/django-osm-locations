@@ -1,9 +1,9 @@
 import os
-from urllib.parse import urlparse
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
+from ...utils.download import is_geofabrik
 from ...utils.extracts import SORTED, is_sorted
 from .importers import get_importer
 from .locations_import import Command as ImportCommand
@@ -33,8 +33,7 @@ def _stays_sorted(path, url):
     """
     if is_sorted(path):
         return True
-    host = urlparse(url or '').hostname or ''
-    return host == 'geofabrik.de' or host.endswith('.geofabrik.de')
+    return is_geofabrik(url)
 
 class Command(BaseCommand):
     """

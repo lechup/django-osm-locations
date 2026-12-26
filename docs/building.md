@@ -498,7 +498,10 @@ class SwedenImporter(AdminLevelImporter):
 
 `make import sweden` then works: the importer is discovered by walking the
 package, the download URL comes from `geofabrik_name` and `geofabrik_path`
-(`europe/` unless the class says otherwise), and the `Country` row is created
+(`europe/` unless the class says otherwise), as
+`<geofabrik_path><geofabrik_name>/<geofabrik_name>-latest.osm.pbf`, Geofabrik's
+layout, or the flat `<geofabrik_path><geofabrik_name>-latest.osm.pbf` where a
+mirror given with `--repo` has the extract only there. The `Country` row is created
 from the rest on first import. `name` gives a command-line name other than the
 extract's, `extract_bbox` the corner of a larger extract to read, and
 `extra_extracts` further extracts merged in before the import.
