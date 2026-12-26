@@ -30,14 +30,23 @@ def box(x0, x1, y0=50.0, y1=51.0):
     return MultiPolygon(Polygon(((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))))
 
 
+def square(x0, x1, y0, y1):
+    return 'POLYGON(({0} {2}, {1} {2}, {1} {3}, {0} {3}, {0} {2}))'.format(x0, x1, y0, y1)
+
+
 @pytest.fixture
-def coast(settings):
+def coast(settings, request):
+    """
+    Westland and Eastland side by side on a coast running east past them, to
+    land no country owns. Parametrized, it takes more land (WKT polygons) and
+    a function adding borders, both before the clip.
+    """
+    extra = getattr(request, 'param', {})
     with connection.cursor() as cursor:
         cursor.execute('DROP TABLE IF EXISTS "{0}"; DROP TABLE IF EXISTS "{0}_subdivided"'.format(LAND))
-        # land runs east past the last country, to a shore no country owns
-        cursor.execute(
-            'CREATE TABLE "{}" AS SELECT ST_GeomFromText('
-            "'POLYGON((18 49, 23 49, 23 {s}, 18 {s}, 18 49))', 4326) AS geom".format(LAND, s=SHORE))
+        cursor.execute('CREATE TABLE "{}" (geom geometry(Polygon, 4326))'.format(LAND))
+        for polygon in [square(18, 23, 49, SHORE)] + list(extra.get('land', ())):
+            cursor.execute('INSERT INTO "{}" VALUES (ST_GeomFromText(%s, 4326))'.format(LAND), [polygon])
     settings.LOCATIONS_LAND_POLYGONS_TABLE = LAND
     west = Country.objects.create(name='Westland', slug='westland', iso2='W1', iso3='WS1',
                                   un=931, border=box(19.0, 20.0))
@@ -47,6 +56,7 @@ def coast(settings):
                                   border=box(19.0, 20.0), countrysubarea=[])
     Place.objects.create(name='Harbourtown', slug='harbourtown', border=box(19.2, 19.8, 50.5),
                          country=[], countrysubarea=[], place=[])
+    extra.get('borders', lambda: None)()
     Clip().handle(types=[], table=None, resubdivide=False, dry_run=False, country=None)
     yield west, east
     RecalcScope.clear()
@@ -59,6 +69,11 @@ def place(name, lon, lat):
                                 country=[], countrysubarea=[], place=[])
 
 
+def bordered(model, name, polygon, **kwargs):
+    return model.objects.create(name=name, slug=name.lower().replace(' ', '-'),
+                                border=MultiPolygon(Polygon.from_ewkt('SRID=4326;' + polygon)), **kwargs)
+
+
 def recalculate(*types):
     call_command('locations_recalculate_denormalized_fields', *types, no_search_vector=True)
 
@@ -68,34 +83,38 @@ def ancestry(row):
     return row.country, row.countrysubarea, row.place
 
 
+WESTLAND = [['Westland', 'westland']]
+COUNTY = [['Coast County', 'coast-county']]
+HARBOURTOWN = [['Harbourtown', 'harbourtown']]
+
+
 @pytest.mark.django_db(transaction=True)
 class TestAPointJustOffTheShore:
     def test_it_takes_the_country_and_everything_else_of_the_land_it_is_off(self, coast):
         quay = place('Quayside', 19.5, SHORE + 0.0003)  # 33m out
         recalculate()
-        assert ancestry(quay) == ([['Westland', 'westland']], [['Coast County', 'coast-county']],
-                                  [['Harbourtown', 'harbourtown']])
+        assert ancestry(quay) == (WESTLAND, COUNTY, HARBOURTOWN)
 
     def test_a_district_too(self, coast):
         cove = PlaceSubarea.objects.create(name='The Cove', slug='the-cove', center=Point(19.3, SHORE + 0.0005),
                                            country=[], countrysubarea=[], place=[])
         recalculate()
         cove.refresh_from_db()
-        assert cove.country == [['Westland', 'westland']]
-        assert cove.place == [['Harbourtown', 'harbourtown']]
+        assert cove.country == WESTLAND
+        assert cove.place == HARBOURTOWN
 
     def test_off_the_border_between_two_countries_by_the_land_it_is_off(self, coast):
         """Every level from the one point: no county of the country next door."""
         west_rock = place('West Rock', 19.9998, SHORE + 0.0003)
         east_rock = place('East Rock', 20.0002, SHORE + 0.0003)
         recalculate()
-        assert ancestry(west_rock)[:2] == ([['Westland', 'westland']], [['Coast County', 'coast-county']])
+        assert ancestry(west_rock)[:2] == (WESTLAND, COUNTY)
         assert ancestry(east_rock)[:2] == ([['Eastland', 'eastland']], [])
 
     def test_a_point_on_land_is_left_to_the_push_down(self, coast):
         village = place('Inland', 19.5, 50.6)
         recalculate()
-        assert ancestry(village)[0] == [['Westland', 'westland']]
+        assert ancestry(village)[0] == WESTLAND
         assert Denorm.at_sea is None  # the run forgets its points at sea
 
 
@@ -113,8 +132,7 @@ class TestBordersTheClipLeftAsTheyWere:
             border=box(19.0, 20.0, y1=SHORE - 0.00005), countrysubarea=[])
         quay = place('Kai', 19.1, SHORE + 0.0003)
         recalculate()
-        assert ancestry(quay)[1] == [['Coast County', 'coast-county'],
-                                     [gemeinde.name, gemeinde.slug]]
+        assert ancestry(quay)[1] == COUNTY + [[gemeinde.name, gemeinde.slug]]
 
     def test_a_towns_too(self, coast):
         shoreton = Place.objects.create(name='Shoreton', slug='shoreton', border=box(19.0, 19.1, 50.5, SHORE - 0.00005),
@@ -125,19 +143,80 @@ class TestBordersTheClipLeftAsTheyWere:
         jetty.refresh_from_db()
         assert jetty.place == [[shoreton.name, shoreton.slug]]
 
-    def test_a_centre_in_a_border_over_the_water_takes_that_borders_country(self, coast):
+    def test_a_centre_in_a_border_over_the_water_keeps_it_and_gains_the_rest(self, coast):
         """
-        The whole of an ancestry comes from one point: the levels the
-        channel's border does not answer are not taken from the bank, which
-        could be the other bank of an estuary. The country, which no border
-        around the row gives, is the channel's own.
+        The channel's border reaches over the water, so the buoy is in it;
+        the point on land is in it too, and adds the country, the county and
+        the town, which the clip cut back to the shore.
         """
         channel = CountrySubarea.objects.create(
             name='Channel', slug='channel', admin_level=8,
             border=box(19.4, 19.6, y1=SHORE + 0.0005), countrysubarea=[])
         buoy = place('Buoy', 19.5, SHORE + 0.0003)
         recalculate()
-        assert ancestry(buoy) == ([['Westland', 'westland']], [[channel.name, channel.slug]], [])
+        assert ancestry(buoy) == (WESTLAND, COUNTY + [[channel.name, channel.slug]], HARBOURTOWN)
+
+    def test_a_point_on_land_outside_that_border_does_not_place(self, coast):
+        """The bank the buoy is not in is not taken for it: it keeps what the push-down gave."""
+        CountrySubarea.objects.create(
+            name='Fairway', slug='fairway', admin_level=8,
+            border=box(19.4, 19.6, SHORE + 0.0001, SHORE + 0.0005), countrysubarea=[])
+        buoy = place('Buoy', 19.5, SHORE + 0.0003)
+        recalculate()
+        assert ancestry(buoy) == ([], [['Fairway', 'fairway']], [])
+
+    def test_a_place_in_a_district_only_is_placed_by_the_land(self, coast):
+        """A district is not pushed onto a place, so for a place it is no border at all."""
+        PlaceSubarea.objects.create(name='Harbour District', slug='harbour-district',
+                                    border=box(19.45, 19.55, y1=SHORE + 0.0005),
+                                    country=[], countrysubarea=[], place=[])
+        hamlet = place('Moorings', 19.5, SHORE + 0.0003)
+        recalculate()
+        assert ancestry(hamlet) == (WESTLAND, COUNTY, HARBOURTOWN)
+
+
+BREAKWATER = square(19.45, 19.55, SHORE + 0.00005, SHORE + 0.00015)  # 11m wide, 5m off the shore
+
+
+@pytest.mark.django_db(transaction=True)
+class TestTheStepInland:
+    @pytest.mark.parametrize('coast', [{
+        'land': [BREAKWATER],
+        'borders': lambda: bordered(Place, 'Quay', square(19.45, 19.55, 50.7, SHORE),
+                                    country=[], countrysubarea=[], place=[]),
+    }], indirect=True)
+    def test_does_not_cross_the_water_to_the_next_land(self, coast):
+        """22m in from the breakwater is across its 5m gap, on the quay beyond."""
+        harbour = place('Boat Harbour', 19.5, SHORE + 0.0004)  # 28m off the breakwater
+        recalculate()
+        assert ancestry(harbour) == (WESTLAND, COUNTY, HARBOURTOWN)
+
+    @pytest.mark.parametrize('coast', [{
+        'land': [BREAKWATER],
+        'borders': lambda: bordered(Place, 'Mole', BREAKWATER, country=[], countrysubarea=[], place=[]),
+    }], indirect=True)
+    def test_stays_inside_what_the_shore_is_in(self, coast):
+        harbour = place('Boat Harbour', 19.5, SHORE + 0.0004)
+        recalculate()
+        assert ancestry(harbour)[2] == HARBOURTOWN + [['Mole', 'mole']]
+
+
+# Nine pieces of land nearer to the reef than the isle is, in degrees, and
+# all further in metres: at 51 degrees north a degree east is 0.63 of one north.
+ISLETS = [square(19.4990 + i * 0.0003, 19.4992 + i * 0.0003, SHORE + 0.0001, SHORE + 0.0003) for i in range(8)]
+ISLE = square(19.505, 19.515, SHORE + 0.003, SHORE + 0.005)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestTheNearestShoreInMetres:
+    @pytest.mark.parametrize('coast', [{
+        'land': ISLETS + [ISLE],
+        'borders': lambda: bordered(Place, 'Isle', ISLE, country=[], countrysubarea=[], place=[]),
+    }], indirect=True)
+    def test_not_in_degrees(self, coast):
+        reef = place('Reef', 19.5, SHORE + 0.004)  # isle 352m east; islets 412m south
+        recalculate()
+        assert ancestry(reef)[2] == HARBOURTOWN + [['Isle', 'isle']]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -146,7 +225,7 @@ class TestAPlaceIsWhatContainsThePointOnLand:
         # 7m east of Harbourtown's edge: the county covers the land, the town does not
         hamlet = place('Next Cove', 19.8001, SHORE + 0.0003)
         recalculate()
-        assert ancestry(hamlet) == ([['Westland', 'westland']], [['Coast County', 'coast-county']], [])
+        assert ancestry(hamlet) == (WESTLAND, COUNTY, [])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -169,9 +248,11 @@ class TestWhatIsLeftAtSea:
 
     def test_a_scoped_run_places_by_its_own_country_alone(self, coast):
         west, _ = coast
-        RecalcScope.country = west  # the clause alone; the scope's table is not needed for it
+        RecalcScope.country = west  # the clauses alone; the scope's table is not needed for them
         try:
-            assert 'k.id = {}'.format(west.id) in ''.join(Denorm.get_sql_for_points_at_sea('place', 'tiles'))
+            listing = Denorm.get_sql_for_points_at_sea(Place, 'tiles')
+            assert 'k.id = {}'.format(west.id) in listing
+            assert 'locations_recalc_scope' in Denorm._within_all(Place, 'p', 'q')
             assert 'anc.id = {}'.format(west.id) in Denorm.get_sql_for_update_denorm_fields_at_sea(
                 'place', 'country', Country)
         finally:
@@ -190,28 +271,21 @@ class TestWithoutLand:
 
 
 class TestTheSql:
-    def statements(self):
-        return Denorm.get_sql_for_points_at_sea('place', 'tiles')
+    def listing(self, model=Place):
+        return Denorm.get_sql_for_points_at_sea(model, 'tiles')
 
     def test_only_point_rows_off_the_land_are_listed(self):
-        listing = self.statements()[0]
+        listing = self.listing()
         assert 't.border IS NULL' in listing
-        assert 'NOT EXISTS (SELECT 1 FROM "tiles" l' in listing
+        assert 'AND NOT EXISTS (SELECT 1 FROM "tiles" l' in listing
 
     def test_the_rows_at_sea_are_fenced_off_before_the_costly_tests(self):
-        for statement in self.statements()[1:3]:
-            assert 'OFFSET 0' in statement
+        assert 'OFFSET 0' in self.listing()
 
-    def test_a_row_inside_any_border_is_marked(self):
-        marking = self.statements()[1]
-        for table in ('locations_country', 'locations_countrysubarea', 'locations_place',
-                      'locations_placesubarea'):
-            assert 'FROM "{}" b'.format(table) in marking
-
-    def test_the_reach_and_the_step_are_metres(self):
-        placing = self.statements()[2]
-        assert 'ST_DWithin(c.shore::geography, t.center::geography, 5000)' in placing
-        assert 'ST_Project(c.shore::geography, {}'.format(Denorm.INLAND_METRES) in placing
+    def test_the_nearest_shore_is_in_metres_not_by_the_index(self):
+        listing = self.listing()
+        assert '<->' not in listing
+        assert 'n.far <= 5000' in listing
         assert Denorm.SEA_REACH_METRES == 5000
 
     def test_the_step_inland_passes_the_coastlines_simplification(self):
@@ -220,6 +294,12 @@ class TestTheSql:
         )
         assert Denorm.INLAND_METRES == round(2 * SIMPLIFY_DEGREES * 111320) == 22
         assert Denorm.EDGE_METRES < 1
+
+    def test_the_levels_around_a_row_are_those_pushed_onto_it(self):
+        assert Denorm.ancestors_of(Place) == [Country, CountrySubarea, Place]
+        assert Denorm.ancestors_of(PlaceSubarea) == [Country, CountrySubarea, Place, PlaceSubarea]
+        assert 'locations_placesubarea' not in self.listing(Place)
+        assert 'locations_placesubarea' in self.listing(PlaceSubarea)
 
     def test_every_level_is_by_containment(self):
         for field, ancestor in (('country', Country), ('countrysubarea', CountrySubarea),
@@ -232,11 +312,6 @@ class TestTheSql:
         sql = Denorm.get_sql_for_update_denorm_fields_at_sea('place', 'place', Place)
         assert 'NOT anc.is_merged' in sql
         assert 'anc.id <> d2.id' in sql
-
-    def test_the_country_in_a_border_is_the_smallest_borders(self):
-        sql = Denorm.get_sql_for_country_at_sea('place')
-        assert 'ORDER BY x.area ASC NULLS LAST' in sql
-        assert sql.count('UNION ALL') == len(Denorm.HOLDERS) - 1
 
     def test_the_levels_that_can_be_at_sea(self):
         assert Denorm.AT_SEA == (Place, PlaceSubarea)

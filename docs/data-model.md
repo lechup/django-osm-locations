@@ -105,28 +105,36 @@ no border at all. It got no country, and its country's pack left it out:
 69 of them within 100 m of the shore.
 
 So a place or a district with no border of its own, whose centre is on no
-land, is placed again:
-- **In no border at all:** it is placed by the nearest land within 5 km
-  (`SEA_REACH_METRES`, in metres, as degrees of longitude shrink towards the
-  pole). A point 22 m inland of the nearest shore stands in for its centre,
-  and every level is what contains that point, as for any centre.
-  - 22 m (`INLAND_METRES`) is twice the coastline's simplification. The clip
-    rewrites a coastal border only when cutting it changed it enough, so a
-    border drawn along the coastline can keep a coast a few metres inland of
-    the simplified land.
-  - Land too narrow for that step, such as a breakwater, takes 10 cm.
-  - It is placed by the nearest land, not the nearest border, and the point
-    must be inside a country of the database, or inside the run's own country
-    when the run is scoped. So a point off a neighbour's shore stays the
-    neighbour's.
-- **Inside some border, but in no country's:** for example inside a town's
-  border the clip left reaching over its harbour. It keeps what that border
-  gives it, and takes its country from the smallest border it is in. The
-  whole of a row's ancestry comes from one point, so it cannot mix the two
-  banks of an estuary.
+land, is placed by the nearest shore within 5 km instead. The distance is
+measured in metres, as degrees of longitude shrink towards the pole, and the
+same reach in metres is what lets a scoped run (`--country`) claim a row
+outside every border.
 
-The centre itself is not moved, so the index and the API give it where OSM
-has it. A database without land tiles (`<table>_subdivided`, which the clip
+A point on the land, along the line from the row, stands in for its centre,
+and every level is what contains that point, as for any centre. The point is
+the first of three that qualifies:
+1. 22 m inland (`INLAND_METRES`), twice the coastline's simplification. The
+   clip rewrites a coastal border only when cutting it changed it enough, so
+   a border drawn along the coastline can keep a coast a few metres inland of
+   the simplified land. Taken only if it is reached over the shore's own
+   land, and lies inside every border the 10 cm point is in: deeper, not
+   across a harbour's gap to the quay beyond, nor sideways over a border.
+2. 10 cm inland.
+3. The shore itself.
+
+The point that qualifies must:
+- lie inside a country of the database, or inside the run's own country when
+  the run is scoped. So a point off a neighbour's shore stays the
+  neighbour's: it is the nearest land that places a row, not the nearest
+  border;
+- lie inside every border that contains the row itself. A border the clip
+  left as it was can reach over the water, and the row in it keeps it; the
+  point on land only adds what that border does not answer, and never takes
+  the other bank of an estuary.
+
+A row none of the three qualifies for keeps what the push-down gives it. The
+centre itself is not moved, so the index and the API give it where OSM has
+it. A database without land tiles (`<table>_subdivided`, which the clip
 makes) has no clipped borders, and nothing is done.
 
 ### Why the big tables have fillfactor 70

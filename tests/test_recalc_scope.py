@@ -98,6 +98,24 @@ class TestWhatBelongsToACountry:
         pier = street('G', 'g', 20.01, y=49.99)
         assert pier.id not in self.members(west)
 
+    def test_the_nearest_country_is_the_nearest_in_metres(self, db, scope_off):
+        """
+        At 65 degrees north a degree east is 0.42 of one north: Southland,
+        1.9km east of the pier, is further in degrees than Northland, 3.3km
+        north of it, and a pier 3.5km east of a coast is beyond 0.05 degrees.
+        """
+        north = Country.objects.create(name='Northland', slug='northland', iso2='N1', iso3='NO1',
+                                       un=933, border=box(19.0, 20.1, 65.03, 66.0))
+        south = Country.objects.create(name='Southland', slug='southland', iso2='S1', iso3='SO1',
+                                       un=934, border=box(20.04, 21.0, 64.0, 65.0))
+        pier = street('H', 'h', 20.0, y=65.0)
+        far_pier = street('I', 'i', 21.074, y=64.5)
+        assert pier.id in self.members(south)
+        RecalcScope.clear()
+        assert pier.id not in self.members(north)
+        RecalcScope.clear()
+        assert far_pier.id in self.members(south)
+
     def test_the_border_tiles_are_gone_afterwards(self, two_countries, scope_off):
         west, _ = two_countries
         self.members(west)
