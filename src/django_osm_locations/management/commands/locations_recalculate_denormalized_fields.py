@@ -469,30 +469,30 @@ class Command(BaseCommand):
                 if model in cls.DENORMALIZED_MODEL_CLASSES_TO_UPDATE_DICT[ancestor.__name__]]
 
     @classmethod
-    def _borders_of(cls, ancestor, alias):
+    def _borders_of(cls, ancestor, alias, scoped=True):
         """The borders of a level the push-down matches, as raw SQL filters."""
         if ancestor is Country:
             scope = (' AND {}.id = {}'.format(alias, int(RecalcScope.country.id))
-                     if RecalcScope.active() else '')
+                     if scoped and RecalcScope.active() else '')
             return '{0}.border IS NOT NULL{1}'.format(alias, scope)
         return '{0}.border IS NOT NULL AND NOT {0}.is_merged{1}'.format(
-            alias, RecalcScope.sql(ancestor.__name__.lower(), alias))
+            alias, RecalcScope.sql(ancestor.__name__.lower(), alias) if scoped else '')
 
     @classmethod
     def _within_all(cls, model, point, of):
         """
         SQL: the point is inside every border, of a level pushed onto the
-        model, that contains the point `of`.
+        model, that contains the point `of` -- in any country, scoped or not.
         """
         return ' AND '.join(
             'NOT EXISTS (SELECT 1 FROM "{table}" b WHERE {borders} AND b.border && {of}'
             ' AND ST_Intersects(b.border, {of}) AND NOT ST_Intersects(b.border, {point}))'.format(
-                table=ancestor._meta.db_table, borders=cls._borders_of(ancestor, 'b'),
+                table=ancestor._meta.db_table, borders=cls._borders_of(ancestor, 'b', scoped=False),
                 of=of, point=point)
             for ancestor in cls.ancestors_of(model))
 
     @classmethod
-    def get_sql_for_points_at_sea(cls, model, tiles):
+    def get_sql_for_points_at_sea(cls, model, tiles, scoped=True):
         """
         Each point at sea, and the point on land that places it.
 
@@ -512,18 +512,14 @@ class Command(BaseCommand):
         once for each level the walk pushes down, so four times in a
         recalculation of hours.
 
-        Each is placed by the nearest shore, in metres, within
-        SEA_REACH_METRES: by a point on the land along the line from the row,
+        Each is placed by a shore within SEA_REACH_METRES, nearest first in
+        metres: by a point on the land along the line from the row,
         INLAND_METRES inland of the shore, else EDGE_METRES; else, where that
         line runs on into the water past the tip of a spit, a point of the
         land within EDGE_METRES of the tip; else the shore itself -- the
         first of them that
 
-        * is inside a country of the database, or the run's own when it is
-          scoped, so that a shore no country owns, or a neighbour's, places
-          nothing: the nearest land, not the nearest border, since a Swedish
-          hamlet off Helsingborg is nearer to Denmark's border than to any
-          other a Danish database holds;
+        * is inside a country of the database;
         * is inside every border that contains the row itself: a border the
           clip left as it was can reach over the water, and the row in it is
           in it -- the point on land only adds the levels that border does
@@ -532,16 +528,27 @@ class Command(BaseCommand):
           border the point at the edge is in: deeper, not across the water to
           a quay beyond, nor sideways over a border.
 
-        A row none of them does for is left as the push-down has it.
+        A shore none of them does for is passed over for the next one if it
+        is in a country of the database: the near bank of an estuary is the
+        other county's, and the row is in the county of its own bank. A shore
+        that is in none ends the search: the nearest land, not the nearest
+        border, places a row, and a Swedish hamlet off Helsingborg in a
+        Danish database is nearer to Denmark's border than to any other the
+        database holds, but its nearest land is Sweden's.
+
+        All of this is asked as of the whole database, scoped or not, so a
+        scoped run places a row where a global one does; it then keeps only
+        the rows its own country places (RecalcScope.build claims those).
+        A row nothing places is left as the push-down has it.
         """
         name = model.__name__.lower()
-        country = (' AND k.id = {}'.format(int(RecalcScope.country.id))
-                   if RecalcScope.active() else '')
+
+        def in_a_country(point):
+            return ('EXISTS (SELECT 1 FROM "locations_country" k WHERE k.border IS NOT NULL'
+                    ' AND k.border && {point} AND ST_Intersects(k.border, {point}))').format(point=point)
 
         def placed(point):
-            return ('EXISTS (SELECT 1 FROM "locations_country" k WHERE k.border IS NOT NULL{country}'
-                    ' AND k.border && {point} AND ST_Intersects(k.border, {point})) AND {around}').format(
-                        country=country, point=point, around=cls._within_all(model, point, 't.center'))
+            return '{} AND {}'.format(in_a_country(point), cls._within_all(model, point, 't.center'))
 
         def over_land(line):
             # every metre or so of it on some tile, across the seams of the
@@ -555,9 +562,15 @@ class Command(BaseCommand):
             return 'EXISTS (SELECT 1 FROM "{tiles}" l WHERE l.geom && {point} AND ST_Intersects(l.geom, {point}))'.format(
                 tiles=tiles, point=point)
 
+        if scoped and RecalcScope.active():
+            own = ('\n              AND EXISTS (SELECT 1 FROM "locations_country" k WHERE k.id = {}'
+                   ' AND k.border && w.point AND ST_Intersects(k.border, w.point))').format(
+                       int(RecalcScope.country.id))
+        else:
+            own = ''
         return """
             INSERT INTO "{anchors}" (model, id, point)
-            SELECT '{name}', t.id, p.point
+            SELECT '{name}', t.id, w.point
             FROM (
                 SELECT t.id, t.center, {k} AS k
                 FROM "locations_{name}" t
@@ -566,45 +579,56 @@ class Command(BaseCommand):
                 OFFSET 0
             ) t
             CROSS JOIN LATERAL (
-                -- the nearest shore in metres, of the land within reach
-                SELECT l.geom, {flat_shore} AS shore, {metres} AS far
-                FROM "{tiles}" l
-                WHERE l.geom && {reach}
-                ORDER BY far
+                SELECT p.point
+                FROM (
+                    -- the shores within reach, nearest first in metres
+                    SELECT n.* FROM (
+                        SELECT l.geom, {flat_shore} AS shore, {metres} AS far
+                        FROM "{tiles}" l
+                        WHERE l.geom && {reach}
+                    ) n
+                    WHERE n.far <= {reach_metres}
+                    ORDER BY n.far
+                ) n
+                CROSS JOIN LATERAL (
+                    -- on from the shore, away from the row, in flattened degrees
+                    SELECT (ST_X(n.shore) - ST_X(t.center) * t.k) / nullif(n.far / {per_degree}, 0) AS dx,
+                           (ST_Y(n.shore) - ST_Y(t.center)) / nullif(n.far / {per_degree}, 0) AS dy
+                ) u
+                CROSS JOIN LATERAL (
+                    SELECT ST_Scale(n.shore, 1 / t.k, 1) AS shore,
+                           ST_Scale(ST_Translate(n.shore, u.dx * {deep}, u.dy * {deep}), 1 / t.k, 1) AS deep,
+                           ST_Scale(ST_Translate(n.shore, u.dx * {edge}, u.dy * {edge}), 1 / t.k, 1) AS edge
+                ) i
+                LEFT JOIN LATERAL (
+                    -- off the tip of a spit the line from the row runs on into
+                    -- the water: the point of the land around the tip nearest
+                    -- the row, then, of 128 at EDGE_METRES from it
+                    SELECT d.geom AS tip
+                    FROM ST_DumpPoints(ST_ExteriorRing(ST_Buffer(i.shore, {edge}, 'quad_segs=32'))) d
+                    WHERE ST_Intersects(n.geom, d.geom)
+                    ORDER BY ST_Distance(d.geom, t.center)
+                    LIMIT 1
+                ) e ON true
+                CROSS JOIN LATERAL (
+                    SELECT CASE
+                        WHEN {over_land} AND {deeper} AND {placed_deep} THEN i.deep
+                        WHEN {on_edge} AND {placed_edge} THEN i.edge
+                        WHEN {on_tip} AND {placed_tip} THEN e.tip
+                        WHEN {placed_shore} THEN i.shore
+                    END AS point
+                ) p
+                -- the first shore that places it, or the first in no country
+                WHERE p.point IS NOT NULL
+                   OR NOT ({owned_edge} OR {owned_tip} OR {owned_shore})
+                ORDER BY n.far
                 LIMIT 1
-            ) n
-            CROSS JOIN LATERAL (
-                -- on from the shore, away from the row, in flattened degrees
-                SELECT (ST_X(n.shore) - ST_X(t.center) * t.k) / nullif(n.far / {per_degree}, 0) AS dx,
-                       (ST_Y(n.shore) - ST_Y(t.center)) / nullif(n.far / {per_degree}, 0) AS dy
-            ) u
-            CROSS JOIN LATERAL (
-                SELECT ST_Scale(n.shore, 1 / t.k, 1) AS shore,
-                       ST_Scale(ST_Translate(n.shore, u.dx * {deep}, u.dy * {deep}), 1 / t.k, 1) AS deep,
-                       ST_Scale(ST_Translate(n.shore, u.dx * {edge}, u.dy * {edge}), 1 / t.k, 1) AS edge
-            ) i
-            LEFT JOIN LATERAL (
-                -- off the tip of a spit the line from the row runs on into
-                -- the water: the point of the land around the tip nearest
-                -- the row, then, of 128 at EDGE_METRES from it
-                SELECT d.geom AS tip
-                FROM ST_DumpPoints(ST_ExteriorRing(ST_Buffer(i.shore, {edge}, 'quad_segs=32'))) d
-                WHERE ST_Intersects(n.geom, d.geom)
-                ORDER BY ST_Distance(d.geom, t.center)
-                LIMIT 1
-            ) e ON true
-            CROSS JOIN LATERAL (
-                SELECT CASE
-                    WHEN {over_land} AND {deeper} AND {placed_deep} THEN i.deep
-                    WHEN {on_edge} AND {placed_edge} THEN i.edge
-                    WHEN {on_tip} AND {placed_tip} THEN e.tip
-                    WHEN {placed_shore} THEN i.shore
-                END AS point
-            ) p
-            WHERE n.far <= {reach_metres} AND p.point IS NOT NULL;
+            ) w
+            WHERE w.point IS NOT NULL{own};
         """.format(
             anchors=cls.SEA_ANCHORS, name=name, tiles=tiles,
-            scope=RecalcScope.sql(name, 't'), on_centre=on_land('t.center'), k=cos_lat('t.center'),
+            scope=RecalcScope.sql(name, 't') if scoped else '',
+            on_centre=on_land('t.center'), k=cos_lat('t.center'),
             flat_shore='ST_ClosestPoint({}, {})'.format(flattened('l.geom', 't.center'),
                                                        flattened('t.center', 't.center')),
             metres=metres_between('l.geom', 't.center'), reach=within_reach('t.center'),
@@ -614,11 +638,17 @@ class Command(BaseCommand):
             placed_deep=placed('i.deep'), on_edge=on_land('i.edge'), placed_edge=placed('i.edge'),
             over_land=over_land('ST_MakeLine(i.edge, i.deep)'),
             on_tip='e.tip IS NOT NULL', placed_tip=placed('e.tip'),
-            placed_shore=placed('i.shore'), reach_metres=cls.SEA_REACH_METRES)
+            placed_shore=placed('i.shore'), reach_metres=cls.SEA_REACH_METRES,
+            owned_edge='({} AND {})'.format(on_land('i.edge'), in_a_country('i.edge')),
+            owned_tip=in_a_country('e.tip'), owned_shore=in_a_country('i.shore'), own=own)
 
     @classmethod
-    def find_points_at_sea(cls, report=None):
-        """List this run's points at sea; see get_sql_for_points_at_sea."""
+    def find_points_at_sea(cls, report=None, scoped=True):
+        """
+        List this run's points at sea; see get_sql_for_points_at_sea.
+        Unscoped, every point at sea of the database is listed, for the
+        scope to claim those its country places.
+        """
         cls.at_sea = None
         table = land_polygons_table()
         if not table:
@@ -634,7 +664,7 @@ class Command(BaseCommand):
                 'point geometry(Point, 4326) NOT NULL, PRIMARY KEY (model, id))'.format(cls.SEA_ANCHORS))
             cls.at_sea = {}
             for model in cls.AT_SEA:
-                cursor.execute(cls.get_sql_for_points_at_sea(model, tiles))
+                cursor.execute(cls.get_sql_for_points_at_sea(model, tiles, scoped=scoped))
                 cls.at_sea[model.__name__] = cursor.rowcount
         if report:
             report('at sea, placed by the nearest land: {}'.format(', '.join(

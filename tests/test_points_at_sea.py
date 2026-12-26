@@ -165,6 +165,22 @@ class TestBordersTheClipLeftAsTheyWere:
         recalculate()
         assert ancestry(buoy) == ([], [['Fairway', 'fairway']], [])
 
+    @pytest.mark.parametrize('coast', [{
+        'land': [square(19.4, 19.6, SHORE + 0.0007, SHORE + 0.002)],  # the far bank
+    }], indirect=True)
+    def test_the_near_bank_outside_that_border_is_passed_over_for_its_own(self, coast):
+        """
+        The hamlet is in Southbank's border, which reaches over the estuary;
+        the far bank is 22m off and not in it, its own bank 55m off.
+        """
+        CountrySubarea.objects.create(
+            name='Southbank', slug='southbank', admin_level=8,
+            border=box(19.0, 20.0, y1=SHORE + 0.0006), countrysubarea=[])
+        hamlet = place('Estuary Hamlet', 19.5, SHORE + 0.0005)
+        recalculate()
+        # Southbank first: reaching over the water, it is the larger
+        assert ancestry(hamlet) == (WESTLAND, [['Southbank', 'southbank']] + COUNTY, HARBOURTOWN)
+
     def test_a_place_in_a_district_only_is_placed_by_the_land(self, coast):
         """A district is not pushed onto a place, so for a place it is no border at all."""
         PlaceSubarea.objects.create(name='Harbour District', slug='harbour-district',
@@ -269,17 +285,55 @@ class TestWhatIsLeftAtSea:
         recalculate()
         assert ancestry(foreign) == ([], [], [])
 
-    def test_a_scoped_run_places_by_its_own_country_alone(self, coast):
+    @pytest.mark.parametrize('coast', [{
+        # the neighbour's land across a strait, on a tile of its own
+        'base': [square(18, 21, 49, SHORE)],
+        'land': [square(21.0001, 21.1, SHORE + 0.0005, SHORE + 0.01)],
+    }], indirect=True)
+    def test_off_a_shore_no_country_owns_the_next_shore_is_not_tried(self, coast):
+        """Helsingborg again: the Danish shore further off does not place it."""
+        hamlet = place('Strait Hamlet', 21.0003, SHORE + 0.0003)  # 22m off the strange shore, 39m off Eastland
+        recalculate()
+        assert ancestry(hamlet) == ([], [], [])
+
+    def test_a_scoped_run_decides_as_a_global_one_and_keeps_its_own(self, coast):
         west, _ = coast
         RecalcScope.country = west  # the clauses alone; the scope's table is not needed for them
         try:
             listing = Denorm.get_sql_for_points_at_sea(Place, 'tiles')
             assert 'k.id = {}'.format(west.id) in listing
-            assert 'locations_recalc_scope' in Denorm._within_all(Place, 'p', 'q')
+            assert 'locations_recalc_scope' in listing
+            assert 'locations_recalc_scope' not in Denorm._within_all(Place, 'p', 'q')
+            unscoped = Denorm.get_sql_for_points_at_sea(Place, 'tiles', scoped=False)
+            assert 'locations_recalc_scope' not in unscoped
+            assert 'k.id = {}'.format(west.id) not in unscoped
             assert 'anc.id = {}'.format(west.id) in Denorm.get_sql_for_update_denorm_fields_at_sea(
                 'place', 'country', Country)
         finally:
             RecalcScope.country = None
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAScopedRun:
+    def test_claims_the_points_its_land_places(self, coast):
+        """
+        Neumland's border, which the clip left as it was, reaches over the
+        bay to 7m from the hamlet, and was the nearest border: Bosnia's at
+        Neum, for a Croatian hamlet. Westland's land is what places it.
+        """
+        from django_osm_locations.management.commands.locations_recalculate_all import (
+            Command as RecalculateAll,
+        )
+        west, _ = coast
+        Country.objects.create(name='Neumland', slug='neumland', iso2='N9', iso3='NM9', un=939,
+                               border=box(19.5001, 19.6, SHORE + 0.0002, SHORE + 0.01))
+        hamlet = place('Bay Hamlet', 19.5, SHORE + 0.0003)
+        RecalcScope.build(west, RecalculateAll.SCOPED_MODELS)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id FROM locations_recalc_scope WHERE model = 'place'")
+            assert hamlet.id in {row[0] for row in cursor.fetchall()}
+        recalculate()
+        assert ancestry(hamlet) == (WESTLAND, COUNTY, HARBOURTOWN)
 
 
 @pytest.mark.django_db

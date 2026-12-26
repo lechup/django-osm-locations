@@ -17,7 +17,9 @@ been through one, such as those of a fresh import. So a row is in scope when
   border, or
 * its country array is empty, it lies inside no border at all -- a pier's
   centre after the border was clipped to the coastline -- and this is the
-  nearest country in metres, within ORPHAN_METRES.
+  nearest country in metres, within ORPHAN_METRES, or
+* it is a place or a place subarea in the sea, and the country's land is
+  what places it (claim_points_at_sea).
 
 The last rule cannot pull in a neighbour's rows across a land border: those
 lie inside the neighbour's border, so the nearest border to them is at distance
@@ -233,8 +235,52 @@ class RecalcScope:
                 if report:
                     report('  {}: {} rows in {}'.format(model.__name__, cursor.rowcount, country.name))
             cursor.execute('DROP TABLE "{}"'.format(TILES))
+        cls.claim_points_at_sea(country, models, report=report)
+        with connection.cursor() as cursor:
             cursor.execute('ANALYZE "{}"'.format(TABLE))
         cls.country = country
+
+    @classmethod
+    def claim_points_at_sea(cls, country, models, report=None):
+        """
+        The fresh points at sea the country's land places, as a global run
+        places them (get_sql_for_points_at_sea), so that its scoped run is
+        the one that does.
+
+        The third rule's nearest border can be another country's, one the
+        clip left reaching over the water -- Bosnia's at Neum, for a Croatian
+        hamlet drawn in the bay -- and the row was then in the scope of the
+        country that cannot place it, and not in the one that does. The
+        other country's scope still claims it, and its run leaves it alone.
+        """
+        from ..management.commands.locations_recalculate_denormalized_fields import (
+            Command as Denorm,
+        )
+        at_sea = [model for model in models if model in Denorm.AT_SEA]
+        if not at_sea or Denorm.find_points_at_sea(scoped=False) is None:
+            return
+        try:
+            with connection.cursor() as cursor:
+                for model in at_sea:
+                    name = model.__name__.lower()
+                    cursor.execute("""
+                        INSERT INTO "{scope}" (model, id)
+                        SELECT '{model}', t.id
+                        FROM "{anchors}" a JOIN "{table}" t ON t.id = a.id
+                        WHERE a.model = '{model}' AND {unplaced}
+                          AND EXISTS (
+                              SELECT 1 FROM "locations_country" k
+                              WHERE k.id = {country_id}
+                                AND k.border && a.point AND ST_Intersects(k.border, a.point))
+                        ON CONFLICT DO NOTHING;
+                    """.format(scope=TABLE, model=name, anchors=Denorm.SEA_ANCHORS,
+                               table=model._meta.db_table, unplaced=UNPLACED,
+                               country_id=int(country.id)))
+                    if report:
+                        report('  {}: {} more rows at sea in {}'.format(
+                            model.__name__, cursor.rowcount, country.name))
+        finally:
+            Denorm.forget_points_at_sea()
 
     @classmethod
     def clear(cls):

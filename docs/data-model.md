@@ -126,16 +126,25 @@ the first of these that qualifies:
 4. The shore itself.
 
 The point that qualifies must:
-- lie inside a country of the database, or inside the run's own country when
-  the run is scoped. So a point off a neighbour's shore stays the
-  neighbour's: it is the nearest land that places a row, not the nearest
-  border;
+- lie inside a country of the database. So a point off a neighbour's shore
+  stays the neighbour's: it is the nearest land that places a row, not the
+  nearest border;
 - lie inside every border that contains the row itself. A border the clip
   left as it was can reach over the water, and the row in it keeps it; the
   point on land only adds what that border does not answer, and never takes
   the other bank of an estuary.
 
-A row none of them qualifies for keeps what the push-down gives it. The
+Shores are tried nearest first. A shore in a country of the database that
+gives no such point is passed over for the next: the near bank of an
+estuary can be the other county's, outside the border the row is in. A
+shore in no country of the database ends the search.
+
+All of this is decided as of the whole database, also in a scoped run,
+which then keeps only the rows its own country places. A scoped run's
+scope claims the fresh points at sea that its country's land places, since
+the nearest border can be a neighbour's that still reaches over the water.
+
+A row nothing places keeps what the push-down gives it. The
 centre itself is not moved, so the index and the API give it where OSM has
 it. A database without land tiles (`<table>_subdivided`, which the clip
 makes) has no clipped borders, and nothing is done.
