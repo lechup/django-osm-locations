@@ -33,19 +33,26 @@ APOSTROPHES = re.compile(r"['\u2019\u02bc\u2018`]")
 #: A word written two ways: St. Georgen is Sankt Georgen, St-Paul Saint-Paul.
 SAINTS = {'sankt': 'st', 'saint': 'st', 'sainte': 'ste'}
 
-#: Below how many people a town may be found under a longer name: a city has
-#: to be under its own, as more of its parts are named after it than
-#: DIVISIONS can tell.
+#: A town that is missing under its name may be in the pack under a longer
+#: one -- Caravaca de la Cruz, Stutzheim-Offenheim, Brick Township -- or it
+#: may be lost while a place named after it stays: Ljungby kommun, Komorów-
+#: Wieś, Jastrząb Rozparcelowany. No list of words tells the two apart, so
+#: such a place does not make the town found: it is noted beside the town
+#: missing (``longer_name``), for whoever reads the list. The rules below
+#: keep that note from naming what is plainly another place.
+
+#: Below how many people a longer name is noted: a city missing is said as it
+#: is, as more of its parts are named after it than DIVISIONS can tell.
 PART_MAX_POP = 50000
 
-#: How near a town has to be to a place under a longer name to be taken for
-#: it: a namesake 5 km off may be the town drawn elsewhere, a longer name
-#: there is another place -- Waipio Acres beside Waipio. Inside the box of
-#: its border, the place's centre has to be as near as a namesake's.
+#: How near a place under a longer name has to be to be noted: a namesake
+#: 5 km off may be the town drawn elsewhere, a longer name there is another
+#: place -- Waipio Acres beside Waipio. Inside the box of its border, the
+#: place's centre has to be as near as a namesake's.
 PART_KM = 1.0
 
-#: The indices a town may be under a longer name in: a municipality named
-#: after it and others (Argyll and Bute, Rhondda Cynon Taf) is not the town.
+#: The indices a longer name is noted from: a municipality named after the
+#: town and others (Argyll and Bute, Rhondda Cynon Taf) is not the town.
 PART_INDICES = {'places', 'place-subareas'}
 
 QUALIFIER = re.compile(r'\s*\(.*$|\s*/.*$|\s+(?:an|am|bei|im|in|ob|vor|auf|unter)\s.*$|\s+[abiov]\.\s?(?:d\.)?\s?\S.*$',
@@ -65,6 +72,25 @@ def folds(s):
 
 def _folded(words):
     return {fold(w) for w in words.split()}
+
+
+#: The same name with an article or without: O Porto do Son is Porto do Son,
+#: El Altet l'Altet.
+LEADING_ARTICLES = _folded('o a os as el la los las l le les il lo the es sa els de het t')
+
+
+def same_names(keys):
+    """
+    Folded names, and the same names written otherwise: their words
+    together (Torredelcampo is Torre del Campo, Röchlinghöhe Röchling-Höhe)
+    and without a leading article.
+    """
+    names = set(keys)
+    for k in keys:
+        words = k.split()
+        if len(words) > 1 and words[0] in LEADING_ARTICLES:
+            names.add(' '.join(words[1:]))
+    return names | {''.join(n.split()) for n in names}
 
 
 #: Words that make another place of a name, before it or after: East Hanover
@@ -135,15 +161,14 @@ def _says_something(part):
 
 def name_parts(key):
     """
-    The forms of a folded name a town of GeoNames may be under in it: its
-    first or last words -- Caravaca of Caravaca de la Cruz, Porto do Son of
-    O Porto do Son, Offenheim of Stutzheim-Offenheim -- unless the words cut
-    off make another place of it (East Hanover, Wola Wielka, Praha 1,
-    Brno-střed) or the last come after a word of NEAR; and its words written together,
-    Röchlinghöhe of Röchling-Höhe.
+    The names of a folded name a missing town may be under in it, its first
+    or last words -- Caravaca of Caravaca de la Cruz, Offenheim of
+    Stutzheim-Offenheim -- unless the words cut off make another place of it
+    (East Hanover, Wola Wielka, Praha 1, Brno-střed) or the last come after
+    a word of NEAR.
     """
     words = key.split()
-    parts = {''.join(words)}
+    parts = set()
     for i in range(1, len(words)):
         head, tail = words[:i], words[i:]
         if not _another_place(tail, after=True):
@@ -164,8 +189,8 @@ def load_geonames(lines, min_pop=MIN_POP):
         f = line.rstrip('\n').split('\t')
         if f[7] not in CODES or int(f[14] or 0) < min_pop:
             continue
-        row = {'id': f[0], 'name': f[1], 'names': folds(f[1]) | folds(f[2]) | {n for a in f[3].split(',') if a
-                                                                             for n in folds(a)},
+        names = folds(f[1]) | folds(f[2]) | {n for a in f[3].split(',') if a for n in folds(a)}
+        row = {'id': f[0], 'name': f[1], 'names': same_names(names),
                'lat': float(f[4]), 'lon': float(f[5]), 'code': f[7], 'pop': int(f[14])}
         geo[(f[8], None)].append(row)
         geo[(f[8], f[10])].append(row)
@@ -187,37 +212,39 @@ def check(rows, docs):
         keys = folds(d['name']) | {n for v in (d.get('names') or {}).values() for n in folds(v)}
         # the official name says more than the one GeoNames has: Singen (Hohentwiel),
         # Weiden in der Oberpfalz, Auerbach/Vogtland, Schwarzenbach a.d.Saale, Bad Kötzting
-        keys |= {fold(QUALIFIER.sub('', d['name']))} - {''}
-        if fold(d['name']).startswith('bad '):
-            keys.add(fold(d['name'])[4:])
+        keys |= folds(QUALIFIER.sub('', d['name'])) - {''}
+        keys |= {k[4:] for k in folds(d['name']) if k.startswith('bad ')}
         for k in list(keys):
             keys |= {p.strip() for p in re.split(r' - | / |/', k) if p.strip()}
+        keys = same_names(keys)
         for k in keys:
             by_name[k].append(d)
         if d.get('index') in PART_INDICES:
-            # its own name too: Röchling-Höhe written together is it
             for k in {p for k in keys for p in name_parts(k)}:
                 by_part[k].append(d)
     counts, missing = collections.Counter(), []
     for r in rows:
         lim = 10.0 if r['pop'] >= 10000 else 5.0
-        best = found = _nearest(r, r['names'], by_name)
-        if not (best and best[0] <= lim) and r['pop'] < PART_MAX_POP:
-            # under a longer name, or its words together; a namesake, if missing, is one of the same name
-            names = {n for n in r['names'] | {''.join(n.split()) for n in r['names']} if _says_something(n)}
-            found = _nearest(r, names, by_part, box_km=lim)
-        if found and found[0] <= (lim if found is best else PART_KM):
-            d = found[1]
+        best = _nearest(r, r['names'], by_name)
+        if best and best[0] <= lim:
+            d = best[1]
             kind = 'subarea' if d['index'] == 'place-subareas' else ('border' if (d.get('area') or 0) > 0 else 'point')
             counts[kind] += 1
-            if found is not best:
-                counts['by_name_part'] += 1
-        else:
-            counts['missing'] += 1
-            missing.append({'name': r['name'], 'pop': r['pop'], 'code': r['code'], 'lat': r['lat'], 'lon': r['lon'],
-                            'namesake_km': round(best[0], 1) if best else None,
-                            'namesake': best and best[1]['slug'],
-                            'namesake_border': bool(best and (best[1].get('area') or 0) > 0)})
+            continue
+        counts['missing'] += 1
+        longer = None
+        if r['pop'] < PART_MAX_POP:
+            longer = _nearest(r, {n for n in r['names'] if _says_something(n)}, by_part, box_km=lim)
+            if longer and longer[0] <= PART_KM:
+                counts['under_longer_name'] += 1
+            else:
+                longer = None
+        missing.append({'name': r['name'], 'pop': r['pop'], 'code': r['code'], 'lat': r['lat'], 'lon': r['lon'],
+                        'namesake_km': round(best[0], 1) if best else None,
+                        'namesake': best and best[1]['slug'],
+                        'namesake_border': bool(best and (best[1].get('area') or 0) > 0),
+                        'longer_name': longer and longer[1]['slug'],
+                        'longer_name_km': round(longer[0], 1) if longer else None})
     missing.sort(key=lambda m: -m['pop'])
     return {'towns': len(rows), **counts, 'missing_list': missing}
 

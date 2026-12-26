@@ -58,8 +58,8 @@ class TestTheNumbers:
         geo = quality(tmp_path)['geonames']
         assert (geo['towns'], geo['found_pct'], geo['missing'], geo['swallowed']) == (100, 97.0, 3, 1)
         assert geo['found_as'] == {'border': 92, 'point': 5, 'subarea': 0}
-        assert geo['found_by_name_part'] == 0
-        assert geo['missing_largest'][0] == {'name': 'Town 0', 'pop': 9000, 'namesake_km': 12.0}
+        assert geo['missing_under_longer_name'] == 0
+        assert geo['missing_largest'][0] == {'name': 'Town 0', 'pop': 9000, 'namesake_km': 12.0, 'longer_name': None}
 
     def test_the_api_by_area(self, tmp_path):
         new = api_rows() + [api_row('cities', 'english name', 'Las Palmas', ok=False, rank=2)]

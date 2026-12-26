@@ -60,9 +60,10 @@ def geonames_part(result):
         'missing': result.get('missing', 0),
         'swallowed': geo_check.swallowed(result),
         'found_as': {kind: result.get(kind, 0) for kind in ('border', 'point', 'subarea')},
-        # of them, under a longer name or with the words together (geonames.name_parts)
-        'found_by_name_part': result.get('by_name_part', 0),
-        'missing_largest': [{'name': m['name'], 'pop': m['pop'], 'namesake_km': m['namesake_km']}
+        # of the missing, those a place of a longer name is beside (geonames.name_parts)
+        'missing_under_longer_name': result.get('under_longer_name', 0),
+        'missing_largest': [{'name': m['name'], 'pop': m['pop'], 'namesake_km': m['namesake_km'],
+                             'longer_name': m.get('longer_name')}
                             for m in result['missing_list'][:LISTED]],
     }
 
