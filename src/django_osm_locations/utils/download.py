@@ -66,15 +66,35 @@ MOUNTED = ('%s is mounted in place, as a file (a container\'s bind mount of it):
 NOT_THERE = (403, 404, 410)
 
 
-class ExtractMissing(CommandError):
-    """The server has no extract at the address: its GET answered NOT_THERE."""
+def is_geofabrik(url):
+    """Whether the address is on Geofabrik's own server."""
+    from urllib.parse import urlparse
+
+    host = urlparse(url or '').hostname or ''
+    return host == 'geofabrik.de' or host.endswith('.geofabrik.de')
+
+
+def missing_at(url):
+    """
+    Whether the server says it has no extract at the address: a GET of it,
+    its body left unread, answers NOT_THERE. A GET, not a HEAD, which a
+    server may refuse or answer otherwise; and before the .md5, which a
+    server can answer with a page of its own where it has none.
+    """
+    import requests
+
+    try:
+        with requests.get(url, stream=True, timeout=DOWNLOAD_TIMEOUT,
+                          headers={'Accept-Encoding': 'identity'}) as answer:
+            return answer.status_code in NOT_THERE
+    except requests.RequestException as error:
+        raise CommandError('Could not reach %s: %s' % (url, error))
 
 
 def download_extract(osm_url, osm_file, say=print, data_dir=None):
     """
     Download ``osm_url`` to ``osm_file``; raise CommandError, leaving nothing
-    behind, where it does not arrive whole and matching -- ExtractMissing
-    where the server has none there. The dead runs'
+    behind, where it does not arrive whole and matching. The dead runs'
     downloads in ``data_dir`` on its filesystem are cleaned too, as they take
     its room.
     """
@@ -93,9 +113,6 @@ def download_extract(osm_url, osm_file, say=print, data_dir=None):
             # a .pbf is compressed already: asked as it is, so its length is the file's
             with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
                               headers={'Accept-Encoding': 'identity'}) as r:
-                if r.status_code in NOT_THERE:
-                    # before a byte is written: another address may have it
-                    raise ExtractMissing('No extract at %s (%d)' % (osm_url, r.status_code))
                 r.raise_for_status()
                 size = r.headers.get('content-length')
                 if r.headers.get('content-encoding', 'identity') != 'identity':

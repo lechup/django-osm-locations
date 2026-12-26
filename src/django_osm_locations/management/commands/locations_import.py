@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
 from ...conf import get_data_dir
-from ...utils.download import ExtractMissing, download_extract
+from ...utils.download import download_extract, is_geofabrik, missing_at
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
@@ -62,7 +62,7 @@ class Command(BaseCommand):
         europe/poland/poland-latest.osm.pbf. The flat address it had,
         europe/poland-latest.osm.pbf, is redirected there for most extracts
         but not all -- us-virgin-islands' answers 404 -- and a mirror given
-        with --repo may still keep it, so _download falls back to it.
+        with --repo may still keep it, so _download falls back to it there.
 
         Of the repository given (--repo), not the default: a class attribute
         made from the default ignored --repo. Given with or without its last
@@ -201,18 +201,19 @@ class Command(BaseCommand):
 
     def _download(self, osm_url, osm_file):
         """
-        Download an extract, whole and matching its .md5 (see utils.download),
-        from its address, or from its flat one where the server's GET of the
-        first says it has none there.
+        Download an extract, whole and matching its .md5 (see utils.download).
+
+        From a mirror, at its flat address where a GET of the directory one
+        says there is none there: asked before anything else, so neither a
+        failed download nor a .md5 the mirror does not have is taken for the
+        layout. Not from Geofabrik, which has every extract in its directory:
+        a flat copy there could only be an old one.
         """
-        flat = self._flat_url(osm_url)
-        if flat:
-            try:
-                return download_extract(osm_url, osm_file, data_dir=self.data_dir)
-            except ExtractMissing as missing:
-                # what the GET says, not a HEAD: a server may refuse HEAD
-                print('%s; trying %s.' % (missing, flat))
-                osm_url = flat
+        flat = None if is_geofabrik(osm_url) else self._flat_url(osm_url)
+        if flat and missing_at(osm_url):
+            print('No extract at %s; taking the flat %s, the layout Geofabrik had before. '
+                  'It may be older than Geofabrik\'s: see that the mirror is in sync.' % (osm_url, flat))
+            osm_url = flat
         return download_extract(osm_url, osm_file, data_dir=self.data_dir)
 
     @classmethod
