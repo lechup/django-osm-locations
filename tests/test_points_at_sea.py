@@ -99,6 +99,35 @@ class TestAPointJustOffTheShore:
 
 
 @pytest.mark.django_db(transaction=True)
+class TestBordersTheClipLeftAsTheyWere:
+    """
+    The clip rewrites a border only when cutting it changed it enough, so a
+    coastal border can keep its own coast, or still reach over the water.
+    """
+
+    def test_a_coast_a_few_metres_inland_of_the_land_still_places(self, coast):
+        # drawn along the coastline, 5m inland of the simplified land
+        gemeinde = CountrySubarea.objects.create(
+            name='Strandgemeinde', slug='strandgemeinde', admin_level=8,
+            border=box(19.0, 20.0, y1=SHORE - 0.00005), countrysubarea=[])
+        quay = place('Kai', 19.1, SHORE + 0.0003)
+        recalculate()
+        assert ancestry(quay)[1] == [['Coast County', 'coast-county'],
+                                     [gemeinde.name, gemeinde.slug]]
+
+    def test_what_contains_the_centre_stays_at_its_level(self, coast):
+        # an estuary's municipality reaching over the channel, and the one on the bank
+        channel = CountrySubarea.objects.create(
+            name='Channel', slug='channel', admin_level=8,
+            border=box(19.0, 20.0, SHORE + 0.0001, SHORE + 0.001), countrysubarea=[])
+        CountrySubarea.objects.create(name='Bankside', slug='bankside', admin_level=8,
+                                      border=box(19.0, 20.0, y1=SHORE), countrysubarea=[])
+        buoy = place('Buoy', 19.5, SHORE + 0.0003)
+        recalculate()
+        assert ancestry(buoy)[1] == [['Coast County', 'coast-county'], [channel.name, channel.slug]]
+
+
+@pytest.mark.django_db(transaction=True)
 class TestWhatIsLeftAtSea:
     def test_beyond_reach(self, coast):
         far = place('Far Out', 19.5, SHORE + ORPHAN_DEGREES * 1.2)
@@ -108,11 +137,11 @@ class TestWhatIsLeftAtSea:
     def test_off_a_shore_no_country_owns(self, coast):
         """
         The nearest land, not the nearest border: off the neighbour's shore,
-        2m past Eastland's last border, the nearest border is Eastland's but
+        35m past Eastland's last border, the nearest border is Eastland's but
         the land is the neighbour's -- the Swedish hamlet off Helsingborg,
         nearer to Denmark's border than to any other a Danish database holds.
         """
-        foreign = place('Foreign Bay', 21.00002, SHORE + 0.0003)
+        foreign = place('Foreign Bay', 21.0005, SHORE + 0.0003)
         recalculate()
         assert ancestry(foreign)[0] == []
 
@@ -160,6 +189,18 @@ class TestTheSql:
 
     def test_the_levels_that_can_be_at_sea(self):
         assert Denorm.AT_SEA == (Place, PlaceSubarea)
+
+    def test_a_border_left_as_it_was_is_reached_by_the_coastlines_simplification(self):
+        from django_osm_locations.management.commands.locations_clip_borders_to_land import (
+            SIMPLIFY_DEGREES,
+        )
+        assert Denorm.NEAR_SHORE_DEGREES == 2 * SIMPLIFY_DEGREES
+
+    def test_one_border_a_level(self):
+        sql = Denorm.get_sql_for_update_denorm_fields_at_sea('place', 'countrysubarea', CountrySubarea)
+        assert 'PARTITION BY d2.id, anc.admin_level' in sql
+        assert 'PARTITION BY d2.id)' in Denorm.get_sql_for_update_denorm_fields_at_sea(
+            'place', 'country', Country)
 
     def test_the_step_inland_is_centimetres(self):
         assert Denorm.INLAND_DEGREES * 111_000 < 0.2
