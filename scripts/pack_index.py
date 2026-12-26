@@ -322,7 +322,8 @@ def parse_notes(notes):
         if m:
             for side, found, swallowed in ((old, m.group(1), m.group(3)), (new, m.group(2), m.group(4))):
                 side['geonames'] = {'towns': None, 'found_pct': float(found), 'missing': None,
-                                    'swallowed': int(swallowed), 'found_as': None, 'missing_largest': None}
+                                    'swallowed': int(swallowed), 'found_as': None, 'found_by_name_part': None,
+                                    'missing_largest': None}
             continue
         m = NOTE_API.match(note)
         if m:
