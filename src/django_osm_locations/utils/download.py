@@ -66,29 +66,15 @@ MOUNTED = ('%s is mounted in place, as a file (a container\'s bind mount of it):
 NOT_THERE = (403, 404, 410)
 
 
-def first_found(urls, say=print):
-    """
-    The first of the addresses an extract may be at that the server does not
-    say it is missing from, asked with HEAD and its redirects followed; the
-    last one whatever it says, for its download to report.
-    """
-    import requests
-
-    for url, then in zip(urls, urls[1:]):
-        try:
-            answer = requests.head(url, allow_redirects=True, timeout=DOWNLOAD_TIMEOUT)
-        except requests.RequestException as error:
-            raise CommandError('Could not reach %s: %s' % (url, error))
-        if answer.status_code not in NOT_THERE:
-            return url
-        say('No extract at %s (%d); trying %s.' % (url, answer.status_code, then))
-    return urls[-1]
+class ExtractMissing(CommandError):
+    """The server has no extract at the address: its GET answered NOT_THERE."""
 
 
 def download_extract(osm_url, osm_file, say=print, data_dir=None):
     """
     Download ``osm_url`` to ``osm_file``; raise CommandError, leaving nothing
-    behind, where it does not arrive whole and matching. The dead runs'
+    behind, where it does not arrive whole and matching -- ExtractMissing
+    where the server has none there. The dead runs'
     downloads in ``data_dir`` on its filesystem are cleaned too, as they take
     its room.
     """
@@ -107,6 +93,9 @@ def download_extract(osm_url, osm_file, say=print, data_dir=None):
             # a .pbf is compressed already: asked as it is, so its length is the file's
             with requests.get(osm_url, stream=True, timeout=DOWNLOAD_TIMEOUT,
                               headers={'Accept-Encoding': 'identity'}) as r:
+                if r.status_code in NOT_THERE:
+                    # before a byte is written: another address may have it
+                    raise ExtractMissing('No extract at %s (%d)' % (osm_url, r.status_code))
                 r.raise_for_status()
                 size = r.headers.get('content-length')
                 if r.headers.get('content-encoding', 'identity') != 'identity':

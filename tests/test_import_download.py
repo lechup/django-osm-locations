@@ -48,21 +48,21 @@ class Answer:
 @pytest.fixture
 def served(monkeypatch):
     """
-    What the server answers, in turn, for the extract and for its .md5, and
-    the status a HEAD of an address gets (200 unless said in 'missing').
+    What the server answers, in turn, for the extract and for its .md5; an
+    address in 'missing' answers 404 for both.
     """
-    answers = {'extract': [], 'md5': [], 'asked': [], 'missing': set(), 'heads': []}
+    answers = {'extract': [], 'md5': [], 'asked': [], 'missing': set()}
 
     def get(url, stream=False, timeout=None, headers=None):
         assert timeout, 'a download that stalls has to end'
         answers['asked'].append(url)
+        if url in answers['missing'] or url[:-len('.md5')] in answers['missing']:
+            return Answer(status=404)
         queue = answers['md5' if url.endswith('.md5') else 'extract']
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
-    def head(url, allow_redirects=False, timeout=None):
-        assert timeout and allow_redirects, 'to the extract the address leads to, in time'
-        answers['heads'].append(url)
-        return Answer(status=404 if url in answers['missing'] else 200)
+    def head(url, **kwargs):
+        raise AssertionError('a HEAD is not what the download is decided by')
 
     monkeypatch.setattr(requests, 'get', get)
     monkeypatch.setattr(requests, 'head', head)
@@ -524,7 +524,7 @@ def test_an_error_page_is_not_kept(served, tmp_path):
     served['extract'] = [Answer(b'<html>Not Found</html>', status=404)]
     served['md5'] = [Answer(b'', status=404)]
     path = tmp_path / 'isle-of-man-latest.osm.pbf'
-    with pytest.raises(CommandError, match='Could not download'):
+    with pytest.raises(CommandError, match='No extract at'):
         Command()._download(URL, str(path))
     assert list(tmp_path.iterdir()) == []
 
@@ -572,25 +572,31 @@ class TestTheExtractsAddress:
         served['extract'] = [Answer(EXTRACT)]
         served['md5'] = [checksum(EXTRACT)]
         Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
-        assert served['heads'] == [URL]
         assert served['asked'] == [URL + '.md5', URL]
 
-    def test_the_flat_address_where_the_server_has_it_only_there(self, served, tmp_path):
-        served['missing'] = {URL}
-        served['extract'] = [Answer(EXTRACT)]
-        served['md5'] = [checksum(EXTRACT)]
+    @pytest.mark.parametrize('status', [403, 404, 410])
+    def test_the_flat_address_where_the_server_has_it_only_there(self, served, tmp_path, status):
+        """By what the GET answers: a server may refuse HEAD."""
+        served['extract'] = [Answer(status=status), Answer(EXTRACT)]
+        served['md5'] = [Answer(status=404), checksum(EXTRACT)]
         path = tmp_path / 'isle-of-man-latest.osm.pbf'
         Command()._download(URL, str(path))
-        assert served['asked'] == [FLAT + '.md5', FLAT]
+        assert served['asked'] == [URL + '.md5', URL, FLAT + '.md5', FLAT]
         assert path.read_bytes() == EXTRACT
+        assert sorted(p.name for p in tmp_path.iterdir()) == ['isle-of-man-latest.osm.pbf']
 
     def test_missing_at_both_is_said_of_the_flat_one(self, served, tmp_path):
         served['missing'] = {URL, FLAT}
-        served['extract'] = [Answer(status=404)]
-        served['md5'] = [Answer(status=404)]
-        with pytest.raises(CommandError, match='Could not download'):
+        with pytest.raises(CommandError, match='No extract at {}'.format(FLAT)):
             Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
-        assert served['asked'][-1] == FLAT
+        assert list(tmp_path.iterdir()) == []
+
+    def test_another_failure_is_not_taken_for_a_missing_extract(self, served, tmp_path):
+        served['extract'] = [Answer(status=500)]
+        served['md5'] = [checksum(EXTRACT)]
+        with pytest.raises(CommandError, match='Could not download {}'.format(URL)):
+            Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
+        assert FLAT not in served['asked']
 
     def test_an_address_of_another_shape_has_no_flat_one(self):
         command = Command()
@@ -598,13 +604,6 @@ class TestTheExtractsAddress:
         assert command._flat_url(FLAT) is None
         assert command._flat_url('https://mirror.example/isle-of-man-latest.osm.pbf') is None
 
-    def test_a_server_not_answering_is_said(self, monkeypatch, tmp_path):
-        def unreachable(url, **kwargs):
-            raise requests.ConnectionError('no route')
-
-        monkeypatch.setattr(requests, 'head', unreachable)
-        with pytest.raises(CommandError, match='Could not reach'):
-            Command()._download(URL, str(tmp_path / 'isle-of-man-latest.osm.pbf'))
 
 
 def test_a_directory_that_cannot_be_synced_is_no_failure(served, tmp_path, monkeypatch):

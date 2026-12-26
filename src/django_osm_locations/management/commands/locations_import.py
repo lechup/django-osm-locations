@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
 from ...conf import get_data_dir
-from ...utils.download import download_extract, first_found
+from ...utils.download import ExtractMissing, download_extract
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
@@ -202,11 +202,18 @@ class Command(BaseCommand):
     def _download(self, osm_url, osm_file):
         """
         Download an extract, whole and matching its .md5 (see utils.download),
-        from its address, or from its flat one where the server has it only
-        there.
+        from its address, or from its flat one where the server's GET of the
+        first says it has none there.
         """
-        urls = [osm_url] + [url for url in [self._flat_url(osm_url)] if url]
-        return download_extract(first_found(urls), osm_file, data_dir=self.data_dir)
+        flat = self._flat_url(osm_url)
+        if flat:
+            try:
+                return download_extract(osm_url, osm_file, data_dir=self.data_dir)
+            except ExtractMissing as missing:
+                # what the GET says, not a HEAD: a server may refuse HEAD
+                print('%s; trying %s.' % (missing, flat))
+                osm_url = flat
+        return download_extract(osm_url, osm_file, data_dir=self.data_dir)
 
     @classmethod
     def is_country_defined(cls, country):
