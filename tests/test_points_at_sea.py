@@ -38,14 +38,14 @@ def square(x0, x1, y0, y1):
 def coast(settings, request):
     """
     Westland and Eastland side by side on a coast running east past them, to
-    land no country owns. Parametrized, it takes more land (WKT polygons) and
-    a function adding borders, both before the clip.
+    land no country owns. Parametrized, it takes other land (base), more land
+    (land), both WKT polygons, and a function adding borders before the clip.
     """
     extra = getattr(request, 'param', {})
     with connection.cursor() as cursor:
         cursor.execute('DROP TABLE IF EXISTS "{0}"; DROP TABLE IF EXISTS "{0}_subdivided"'.format(LAND))
         cursor.execute('CREATE TABLE "{}" (geom geometry(Polygon, 4326))'.format(LAND))
-        for polygon in [square(18, 23, 49, SHORE)] + list(extra.get('land', ())):
+        for polygon in list(extra.get('base', [square(18, 23, 49, SHORE)])) + list(extra.get('land', ())):
             cursor.execute('INSERT INTO "{}" VALUES (ST_GeomFromText(%s, 4326))'.format(LAND), [polygon])
     settings.LOCATIONS_LAND_POLYGONS_TABLE = LAND
     west = Country.objects.create(name='Westland', slug='westland', iso2='W1', iso3='WS1',
@@ -199,6 +199,29 @@ class TestTheStepInland:
         harbour = place('Boat Harbour', 19.5, SHORE + 0.0004)
         recalculate()
         assert ancestry(harbour)[2] == HARBOURTOWN + [['Mole', 'mole']]
+
+
+    @pytest.mark.parametrize('coast', [{
+        # the land in two tiles, the seam 13m inland of the shore
+        'base': [square(18, 23, SHORE - 0.00012, SHORE), square(18, 23, 49, SHORE - 0.00012)],
+    }], indirect=True)
+    def test_crosses_the_seam_between_two_tiles_of_one_land(self, coast):
+        gemeinde = CountrySubarea.objects.create(
+            name='Strandgemeinde', slug='strandgemeinde', admin_level=8,
+            border=box(19.0, 20.0, y1=SHORE - 0.00005), countrysubarea=[])
+        quay = place('Kai', 19.1, SHORE + 0.0003)
+        recalculate()
+        assert ancestry(quay)[1] == COUNTY + [[gemeinde.name, gemeinde.slug]]
+
+    @pytest.mark.parametrize('coast', [{
+        # a spit 35m wide at the shore and 222m long, to a tip of 9 degrees
+        'land': ['POLYGON((19.5 {s}, 19.5005 {s}, 19.50025 {t}, 19.5 {s}))'.format(s=SHORE, t=SHORE + 0.002)],
+    }], indirect=True)
+    def test_off_the_tip_of_a_spit_by_the_tip(self, coast):
+        """50m off the tip, 60 degrees off its line: on from the tip is water."""
+        buoy = place('Spit Buoy', 19.50086, SHORE + 0.002225)
+        recalculate()
+        assert ancestry(buoy) == (WESTLAND, COUNTY, HARBOURTOWN)
 
 
 # Nine pieces of land nearer to the reef than the isle is, in degrees, and

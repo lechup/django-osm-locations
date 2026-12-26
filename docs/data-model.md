@@ -112,15 +112,18 @@ outside every border.
 
 A point on the land, along the line from the row, stands in for its centre,
 and every level is what contains that point, as for any centre. The point is
-the first of three that qualifies:
+the first of these that qualifies:
 1. 22 m inland (`INLAND_METRES`), twice the coastline's simplification. The
    clip rewrites a coastal border only when cutting it changed it enough, so
    a border drawn along the coastline can keep a coast a few metres inland of
-   the simplified land. Taken only if it is reached over the shore's own
-   land, and lies inside every border the 10 cm point is in: deeper, not
+   the simplified land. Taken only if it is reached over land (across the
+   seams of the tiles land is cut into), and lies inside every border the
+   10 cm point is in: deeper, not
    across a harbour's gap to the quay beyond, nor sideways over a border.
 2. 10 cm inland.
-3. The shore itself.
+3. Off the tip of a spit, where the line from the row runs on into the
+   water: a point of the land 10 cm from the tip.
+4. The shore itself.
 
 The point that qualifies must:
 - lie inside a country of the database, or inside the run's own country when
@@ -132,7 +135,7 @@ The point that qualifies must:
   point on land only adds what that border does not answer, and never takes
   the other bank of an estuary.
 
-A row none of the three qualifies for keeps what the push-down gives it. The
+A row none of them qualifies for keeps what the push-down gives it. The
 centre itself is not moved, so the index and the API give it where OSM has
 it. A database without land tiles (`<table>_subdivided`, which the clip
 makes) has no clipped borders, and nothing is done.

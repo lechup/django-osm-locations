@@ -451,9 +451,10 @@ class Command(BaseCommand):
     #: shore, by containment alone, as the push-down asks.
     INLAND_METRES = round(2 * SIMPLIFY_DEGREES * METRES_PER_DEGREE)
 
-    #: The step that stands in where INLAND_METRES does not do: 10cm, off the
-    #: shore itself, on which whether a point is inside is a coin a rounding
-    #: error tosses.
+    #: The step that stands in where INLAND_METRES does not do, and the
+    #: distance from the tip of a spit to the point of land that stands in
+    #: there: 10cm, off the shore itself, on which whether a point is inside
+    #: is a coin a rounding error tosses.
     EDGE_METRES = 0.1
 
     #: Rows at sea in this run, per model, or None when there are no land
@@ -513,8 +514,10 @@ class Command(BaseCommand):
 
         Each is placed by the nearest shore, in metres, within
         SEA_REACH_METRES: by a point on the land along the line from the row,
-        INLAND_METRES inland of the shore, else EDGE_METRES, else the shore
-        itself -- the first of them that
+        INLAND_METRES inland of the shore, else EDGE_METRES; else, where that
+        line runs on into the water past the tip of a spit, a point of the
+        land within EDGE_METRES of the tip; else the shore itself -- the
+        first of them that
 
         * is inside a country of the database, or the run's own when it is
           scoped, so that a shore no country owns, or a neighbour's, places
@@ -525,9 +528,9 @@ class Command(BaseCommand):
           clip left as it was can reach over the water, and the row in it is
           in it -- the point on land only adds the levels that border does
           not answer, and never another bank's;
-        * for the step inland, is reached over the shore's own land and is
-          inside every border the point at the edge is in: deeper, not
-          across the water to a quay beyond, nor sideways over a border.
+        * for the step inland, is reached over land and is inside every
+          border the point at the edge is in: deeper, not across the water to
+          a quay beyond, nor sideways over a border.
 
         A row none of them does for is left as the push-down has it.
         """
@@ -539,6 +542,14 @@ class Command(BaseCommand):
             return ('EXISTS (SELECT 1 FROM "locations_country" k WHERE k.border IS NOT NULL{country}'
                     ' AND k.border && {point} AND ST_Intersects(k.border, {point})) AND {around}').format(
                         country=country, point=point, around=cls._within_all(model, point, 't.center'))
+
+        def over_land(line):
+            # every metre or so of it on some tile, across the seams of the
+            # tiles land is cut into; by predicates alone, as GEOS 3.9's
+            # ST_Intersection of a polygon and a north-south line inside it
+            # is empty
+            return ('NOT EXISTS (SELECT 1 FROM ST_DumpPoints(ST_LineInterpolatePoints({line}, 0.05)) d'
+                    ' WHERE NOT {on_land})').format(line=line, on_land=on_land('d.geom'))
 
         def on_land(point):
             return 'EXISTS (SELECT 1 FROM "{tiles}" l WHERE l.geom && {point} AND ST_Intersects(l.geom, {point}))'.format(
@@ -572,11 +583,21 @@ class Command(BaseCommand):
                        ST_Scale(ST_Translate(n.shore, u.dx * {deep}, u.dy * {deep}), 1 / t.k, 1) AS deep,
                        ST_Scale(ST_Translate(n.shore, u.dx * {edge}, u.dy * {edge}), 1 / t.k, 1) AS edge
             ) i
+            LEFT JOIN LATERAL (
+                -- off the tip of a spit the line from the row runs on into
+                -- the water: the point of the land around the tip nearest
+                -- the row, then, of 128 at EDGE_METRES from it
+                SELECT d.geom AS tip
+                FROM ST_DumpPoints(ST_ExteriorRing(ST_Buffer(i.shore, {edge}, 'quad_segs=32'))) d
+                WHERE ST_Intersects(n.geom, d.geom)
+                ORDER BY ST_Distance(d.geom, t.center)
+                LIMIT 1
+            ) e ON true
             CROSS JOIN LATERAL (
                 SELECT CASE
-                    WHEN ST_Covers(n.geom, ST_MakeLine(i.edge, i.deep)) AND {deeper}
-                     AND {placed_deep} THEN i.deep
+                    WHEN {over_land} AND {deeper} AND {placed_deep} THEN i.deep
                     WHEN {on_edge} AND {placed_edge} THEN i.edge
+                    WHEN {on_tip} AND {placed_tip} THEN e.tip
                     WHEN {placed_shore} THEN i.shore
                 END AS point
             ) p
@@ -591,6 +612,8 @@ class Command(BaseCommand):
             deep=cls.INLAND_METRES / METRES_PER_DEGREE, edge=cls.EDGE_METRES / METRES_PER_DEGREE,
             deeper=cls._within_all(model, 'i.deep', 'i.edge'),
             placed_deep=placed('i.deep'), on_edge=on_land('i.edge'), placed_edge=placed('i.edge'),
+            over_land=over_land('ST_MakeLine(i.edge, i.deep)'),
+            on_tip='e.tip IS NOT NULL', placed_tip=placed('e.tip'),
             placed_shore=placed('i.shore'), reach_metres=cls.SEA_REACH_METRES)
 
     @classmethod
