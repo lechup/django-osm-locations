@@ -439,11 +439,11 @@ class Command(BaseCommand):
     #: whether a point on an edge is inside is a coin a rounding error tosses.
     INLAND_DEGREES = 0.000001
 
-    #: How far from the point on land a border may be and still place it,
-    #: where none contains it: twice the clip's simplification of the
-    #: coastline. A border the clip did not rewrite keeps its own coast, and
-    #: one drawn along the coastline is then up to SIMPLIFY_DEGREES inland of
-    #: the simplified land, which the point is just inside.
+    #: How far from the point on land a border of a covering level may be and
+    #: still place it, where none contains it: twice the clip's simplification
+    #: of the coastline. A border the clip did not rewrite keeps its own
+    #: coast, and one drawn along the coastline is then up to SIMPLIFY_DEGREES
+    #: inland of the simplified land, which the point is just inside.
     NEAR_SHORE_DEGREES = 2 * SIMPLIFY_DEGREES
 
     #: Rows at sea in this run, per model, or None when there are no land
@@ -475,6 +475,14 @@ class Command(BaseCommand):
         land has to be in a country of the database, or in the run's own when
         it is scoped (within NEAR_SHORE_DEGREES, as the levels below are
         found), so a neighbour's shore across the water places nothing.
+
+        A row inside any border is left to the push-down, whatever its level:
+        a border the clip left as it was can reach over the water, and the
+        row in it is in it. Placing the levels that border does not answer
+        from the point on land instead could take them from the other bank of
+        an estuary -- the municipality of one country, the county and the
+        country of the other -- so the whole of a row's ancestry comes from
+        one point, its centre or the point on land, and never from both.
 
         A row on land is ruled out by the tile under it before the nearest
         tile is looked for: that search is the expensive part, and only the
@@ -519,10 +527,16 @@ class Command(BaseCommand):
               AND EXISTS (
                   SELECT 1 FROM "locations_country" k
                   WHERE k.border IS NOT NULL{country}
-                    AND ST_DWithin(k.border, a.point, {near}));
+                    AND ST_DWithin(k.border, a.point, {near})){in_no_border};
         """.format(anchors=cls.SEA_ANCHORS, model_name=model_name, tiles=tiles,
                    scope=RecalcScope.sql(model_name, 't'), inland=cls.INLAND_DEGREES,
-                   reach=ORPHAN_DEGREES, country=country, near=cls.NEAR_SHORE_DEGREES)
+                   reach=ORPHAN_DEGREES, country=country, near=cls.NEAR_SHORE_DEGREES,
+                   in_no_border=''.join(
+                       '\n              AND NOT EXISTS (SELECT 1 FROM "{table}" b WHERE b.border && t.center'
+                       ' AND ST_Intersects(b.border, t.center){merged})'.format(
+                           table=model._meta.db_table,
+                           merged='' if model is Country else ' AND NOT b.is_merged')
+                       for model in cls.MODEL_CLASSES_TO_UPDATE))
 
     @classmethod
     def find_points_at_sea(cls, report=None):
@@ -557,33 +571,38 @@ class Command(BaseCommand):
         with connection.cursor() as cursor:
             cursor.execute('DROP TABLE IF EXISTS "{}"'.format(cls.SEA_ANCHORS))
 
+    #: The levels that cover their country, so that a point on land is in
+    #: one of each: a border near it is that one, its coast a few metres off.
+    #: Places and their districts cover only themselves, and a hamlet near a
+    #: town's border is no part of the town.
+    COVERING = (Country, CountrySubarea)
+
     @classmethod
     def get_sql_for_update_denorm_fields_at_sea(cls, model_name, field_name, ancestor_model):
         """
-        One ancestor level for the points at sea, by the land that places them.
+        One ancestor level for the points at sea, from the point on land.
 
-        Level by level -- each admin_level of the table, and a country as one
-        -- what contains the row's centre stays as the push-down had it: a
-        border the clip left as it was can reach over the water, and the row
-        in it is in it. Only a level where nothing contains the centre is
-        taken from the point on land, and there the one border nearest it,
-        within NEAR_SHORE_DEGREES: the clip leaves a coastal border as it
-        was when cutting it changed little, and that border's coast can then
-        lie a few metres inland of the simplified land the point is on.
-
-        The whole array is written rather than appended to, in the order the
-        push-down writes it, so what the push-down gave is in it again in its
-        place.
+        A place and a place subarea are what contains that point, as the
+        push-down has them for a centre. A country and a country subarea,
+        which cover their country, are at each admin_level -- a country as
+        one -- the border nearest it, within NEAR_SHORE_DEGREES: the clip
+        leaves a coastal border as it was when cutting it changed little, and
+        that border's coast can lie a few metres inland of the simplified
+        land the point is just inside.
         """
         ancestor_table = ancestor_model._meta.db_table
         clauses = cls.one_pass_clauses(model_name, ancestor_table)
         if not RecalcScope.active():
             scope = ''
         elif ancestor_model is Country:
-            scope = '\n                 AND anc.id = {}'.format(int(RecalcScope.country.id))
+            scope = '\n                     AND anc.id = {}'.format(int(RecalcScope.country.id))
         else:
             scope = RecalcScope.sql(ancestor_model.__name__.lower(), 'anc')
         leveled = ancestor_model is not Country
+        if ancestor_model in cls.COVERING:
+            match = 'ST_DWithin(s.point, anc.border, {})'.format(cls.NEAR_SHORE_DEGREES)
+        else:
+            match = 'ST_Intersects(s.point, anc.border)'
         return """
             UPDATE "locations_{model_name}" AS d
             SET {field_name} = a.pairs
@@ -593,27 +612,22 @@ class Command(BaseCommand):
                                  ORDER BY m.area DESC NULLS LAST{level}, m.anc_id) AS pairs
                 FROM (
                     SELECT d2.id, anc.id AS anc_id, anc.name, anc.slug, anc.area{admin_level},
-                           c.inside, bool_or(c.inside) OVER w AS level_inside,
                            c.far, min(c.far) OVER w AS level_nearest
                     FROM "{anchors}" s
                     JOIN "locations_{model_name}" d2 ON d2.id = s.id
                     JOIN "{ancestor_table}" anc
                       ON anc.border IS NOT NULL
-                     AND (ST_Intersects(d2.center, anc.border)
-                          OR ST_DWithin(s.point, anc.border, {near})){not_merged}{same_level}{region}{scope}
-                    CROSS JOIN LATERAL (
-                        SELECT ST_Intersects(d2.center, anc.border) AS inside,
-                               ST_Distance(s.point, anc.border) AS far
-                    ) c
+                     AND {match}{not_merged}{same_level}{region}{scope}
+                    CROSS JOIN LATERAL (SELECT ST_Distance(s.point, anc.border) AS far) c
                     WHERE s.model = '{model_name}'
                     WINDOW w AS (PARTITION BY d2.id{partition})
                 ) m
-                WHERE CASE WHEN m.level_inside THEN m.inside ELSE m.far = m.level_nearest END
+                WHERE m.far = m.level_nearest
                 GROUP BY m.id
             ) AS a
             WHERE d.id = a.id;
         """.format(model_name=model_name, field_name=field_name, ancestor_table=ancestor_table,
-                   anchors=cls.SEA_ANCHORS, scope=scope, near=cls.NEAR_SHORE_DEGREES,
+                   anchors=cls.SEA_ANCHORS, scope=scope, match=match,
                    not_merged=clauses['not_merged'], same_level=clauses['same_level'],
                    region=clauses['region'], level=clauses['level'].replace('anc.', 'm.'),
                    admin_level=', anc.admin_level' if leveled else '',

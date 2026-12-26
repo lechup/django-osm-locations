@@ -115,8 +115,13 @@ class TestBordersTheClipLeftAsTheyWere:
         assert ancestry(quay)[1] == [['Coast County', 'coast-county'],
                                      [gemeinde.name, gemeinde.slug]]
 
-    def test_what_contains_the_centre_stays_at_its_level(self, coast):
-        # an estuary's municipality reaching over the channel, and the one on the bank
+    def test_a_centre_in_a_border_over_the_water_is_left_to_the_push_down(self, coast):
+        """
+        The whole of an ancestry comes from one point. Taking the levels the
+        channel's border does not answer from the bank instead could mix the
+        two banks of an estuary, the municipality of one country and the
+        county of the other.
+        """
         channel = CountrySubarea.objects.create(
             name='Channel', slug='channel', admin_level=8,
             border=box(19.0, 20.0, SHORE + 0.0001, SHORE + 0.001), countrysubarea=[])
@@ -124,7 +129,16 @@ class TestBordersTheClipLeftAsTheyWere:
                                       border=box(19.0, 20.0, y1=SHORE), countrysubarea=[])
         buoy = place('Buoy', 19.5, SHORE + 0.0003)
         recalculate()
-        assert ancestry(buoy)[1] == [['Coast County', 'coast-county'], [channel.name, channel.slug]]
+        assert ancestry(buoy) == ([], [[channel.name, channel.slug]], [])
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAPlaceIsWhatContainsThePointOnLand:
+    def test_a_town_a_few_metres_along_the_coast_is_not_it(self, coast):
+        # 7m east of Harbourtown's edge: the county covers the land, the town does not
+        hamlet = place('Next Cove', 19.8001, SHORE + 0.0003)
+        recalculate()
+        assert ancestry(hamlet) == ([['Westland', 'westland']], [['Coast County', 'coast-county']], [])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -195,6 +209,20 @@ class TestTheSql:
             SIMPLIFY_DEGREES,
         )
         assert Denorm.NEAR_SHORE_DEGREES == 2 * SIMPLIFY_DEGREES
+
+    def test_only_the_levels_that_cover_their_country_reach_past_the_point(self):
+        assert Denorm.COVERING == (Country, CountrySubarea)
+        assert 'ST_DWithin(s.point, anc.border' in Denorm.get_sql_for_update_denorm_fields_at_sea(
+            'place', 'countrysubarea', CountrySubarea)
+        town = Denorm.get_sql_for_update_denorm_fields_at_sea('placesubarea', 'place', Place)
+        assert 'ST_Intersects(s.point, anc.border)' in town
+        assert 'ST_DWithin' not in town
+
+    def test_a_row_inside_any_border_gets_no_point_on_land(self):
+        sql = Denorm.get_sql_for_points_at_sea('place', 'tiles')
+        for table in ('locations_country', 'locations_countrysubarea', 'locations_place',
+                      'locations_placesubarea'):
+            assert 'NOT EXISTS (SELECT 1 FROM "{}" b'.format(table) in sql
 
     def test_one_border_a_level(self):
         sql = Denorm.get_sql_for_update_denorm_fields_at_sea('place', 'countrysubarea', CountrySubarea)
