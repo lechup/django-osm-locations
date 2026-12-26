@@ -9,7 +9,8 @@ from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
 from ...utils.recalc_scope import (
-    METRES_PER_DEGREE, ORPHAN_METRES, RecalcScope, assigned, cos_lat, flattened, within_reach,
+    METRES_PER_DEGREE, ORPHAN_METRES, RecalcScope, assigned, cos_lat, flattened, metres_between,
+    within_reach,
 )
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
@@ -456,6 +457,19 @@ class Command(BaseCommand):
     #: is a coin a rounding error tosses.
     EDGE_METRES = 0.1
 
+    #: How many shores are tried for one row, nearest first, before it is
+    #: left as it is: a row in a border over the water that no land near it
+    #: is in would otherwise try every stretch of coast within reach, tens
+    #: of thousands off a skerry coast, in every listing.
+    SEA_SHORES_TRIED = 1000
+
+    #: How near a place of its own name a place at sea is the same place
+    #: drawn again, in metres: the importer folds a point into another of
+    #: its name within SAME_SPOT, about 50m, and the one in the harbour is
+    #: further out. A kilometre, not the 25km the importer once used, which
+    #: swallowed 14 Polish towns into hamlets of their name.
+    NAMESAKE_METRES = 1000
+
     #: Rows at sea in this run, per model, or None when there are no land
     #: tiles to say what is sea: borders that were never clipped reach over
     #: the water and contain such rows already.
@@ -488,6 +502,21 @@ class Command(BaseCommand):
             ' AND ST_Intersects(b.border, {of}) AND NOT ST_Intersects(b.border, {point}))'.format(
                 table=ancestor._meta.db_table, borders=cls._borders_of(ancestor, 'b', scoped=False),
                 of=of, point=point)
+            for ancestor in cls.ancestors_of(model))
+
+    @classmethod
+    def _holders_on_land(cls, model, tiles):
+        """
+        SQL: every border that contains the row has land within reach, so
+        that a point on land can be inside it. A buoy in a fairway's border,
+        wholly over the water, is left as it is without trying every shore.
+        """
+        return ' AND '.join(
+            'NOT EXISTS (SELECT 1 FROM "{table}" b WHERE {borders} AND b.border && t.center'
+            ' AND ST_Intersects(b.border, t.center) AND NOT EXISTS (SELECT 1 FROM "{tiles}" l'
+            ' WHERE l.geom && {reach} AND l.geom && b.border AND ST_Intersects(l.geom, b.border)))'.format(
+                table=ancestor._meta.db_table, borders=cls._borders_of(ancestor, 'b', scoped=False),
+                tiles=tiles, reach=within_reach('t.center'))
             for ancestor in cls.ancestors_of(model))
 
     @classmethod
@@ -537,11 +566,17 @@ class Command(BaseCommand):
         Danish database is nearer to Denmark's border than to any other the
         database holds, but its nearest land is Sweden's.
 
-        A place whose point on land is in a town of its own name is that
-        town, drawn again in its harbour: the importer folds a point of a
-        town's name into the town when it is inside the border or within
-        SAME_SPOT of it (_merge_places), and one further out at sea is left
-        out, as it was, rather than put under itself -- "Port X, Port X".
+        A place whose point on land is in a town of its own name, or within
+        NAMESAKE_METRES of a place of its name, is that place drawn again in
+        its harbour: the importer folds a point of a place's name into it
+        when it is inside the border or within SAME_SPOT (_merge_places), and
+        one further out at sea is left out, as it was, rather than put under
+        itself -- "Port X, Port X" -- or next to itself.
+
+        Only points are at sea: an area the clip found next to no land in
+        (NO_LAND_BELOW) keeps its centre, out in the water, and is meant to
+        claim nothing. And a row in a border no land within reach is in, or
+        that SEA_SHORES_TRIED shores do not place, is left as it is.
 
         All of this is asked as of the whole database, scoped or not, so a
         scoped run places a row where a global one does; it then keeps only
@@ -582,6 +617,9 @@ class Command(BaseCommand):
                 SELECT t.id, t.name, t.center, {k} AS k
                 FROM "locations_{name}" t
                 WHERE t.border IS NULL AND t.center IS NOT NULL{scope}
+                  -- only a point: an area the clip found no land in keeps its
+                  -- centre and claims nothing (NO_LAND_BELOW)
+                  AND t.way_osm_id IS NULL AND t.relation_osm_id IS NULL
                   AND NOT {on_centre}
                 OFFSET 0
             ) t
@@ -600,6 +638,7 @@ class Command(BaseCommand):
                     ) n
                     WHERE n.far <= {reach_metres}
                     ORDER BY n.far
+                    LIMIT {shores}
                 ) n
                 CROSS JOIN LATERAL (
                     -- on from the shore, away from the row, in flattened degrees
@@ -635,7 +674,8 @@ class Command(BaseCommand):
                 ORDER BY n.far
                 LIMIT 1
             ) w
-            WHERE w.point IS NOT NULL{namesake}{own};
+            WHERE {holders_on_land}
+              AND w.point IS NOT NULL{namesake}{own};
         """.format(
             anchors=cls.SEA_ANCHORS, name=name, tiles=tiles,
             scope=RecalcScope.sql(name, 't') if scoped else '',
@@ -652,10 +692,14 @@ class Command(BaseCommand):
             owned_deep='({} AND {})'.format(over_land('ST_MakeLine(i.edge, i.deep)'), in_a_country('i.deep')),
             owned_edge='({} AND {})'.format(on_land('i.edge'), in_a_country('i.edge')),
             owned_tip=in_a_country('e.tip'), owned_shore=in_a_country('i.shore'), own=own,
+            shores=cls.SEA_SHORES_TRIED, holders_on_land=cls._holders_on_land(model, tiles),
             namesake='' if model is not Place else (
-                '\n              AND NOT EXISTS (SELECT 1 FROM "locations_place" b WHERE b.border IS NOT NULL'
-                ' AND NOT b.is_merged AND b.name = t.name'
-                ' AND b.border && w.point AND ST_Intersects(b.border, w.point))'))
+                '\n              AND NOT EXISTS (SELECT 1 FROM "locations_place" b'
+                ' WHERE NOT b.is_merged AND b.id <> t.id AND b.name = t.name'
+                ' AND (b.border && w.point AND ST_Intersects(b.border, w.point)'
+                ' OR b.center && {box} AND {metres} <= {near}))').format(
+                    box=within_reach('t.center', cls.NAMESAKE_METRES),
+                    metres=metres_between('b.center', 't.center'), near=cls.NAMESAKE_METRES))
 
     @classmethod
     def find_points_at_sea(cls, report=None, scoped=True):

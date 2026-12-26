@@ -145,12 +145,17 @@ which then keeps only the rows its own country places. A scoped run's
 scope claims the fresh points at sea that its country's land places, since
 the nearest border can be a neighbour's that still reaches over the water.
 
-A place whose point on land falls in a town of its own name is that town,
-drawn again in its harbour, and is left out as before. On land the importer
-folds such a point into the town when it lies inside the border or within
-about 50 m of it.
+A place whose point on land falls in a town of its own name, or that lies
+within 1 km of a place of its name, is that place drawn again in its
+harbour, and is left out as before. On land the importer folds such a point
+into the place when it lies inside the border or within about 50 m of it.
 
-A row nothing places keeps what the push-down gives it. The
+Only points are placed so. An area the clip found next to no land in (under
+1%) loses its border, keeps its centre out in the water, and claims nothing.
+
+A row nothing places keeps what the push-down gives it: one in a border no
+land within reach is in, such as a fairway's, or one the first 1,000 shores
+do not place. The
 centre itself is not moved, so the index and the API give it where OSM has
 it. A database without land tiles (`<table>_subdivided`, which the clip
 makes) has no clipped borders, and nothing is done.

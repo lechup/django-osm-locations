@@ -299,6 +299,32 @@ class TestWhatIsLeftAtSea:
         recalculate()
         assert ancestry(again) == ([], [], [])
 
+    def test_a_village_drawn_again_in_its_harbour(self, coast):
+        """Portby's node is 333m inland, the second Portby 78m out."""
+        portby = place('Portby', 19.5, SHORE - 0.003)
+        again = place('Portby', 19.5, SHORE + 0.0007)
+        recalculate()
+        assert ancestry(again) == ([], [], [])
+        assert ancestry(portby)[0] == WESTLAND
+
+    def test_a_namesake_further_off_is_another_place(self, coast):
+        place('Nowa Wieś', 19.5, SHORE - 0.027)  # 3km inland
+        hamlet = place('Nowa Wieś', 19.5, SHORE + 0.0007)
+        recalculate()
+        assert ancestry(hamlet)[0] == WESTLAND
+
+    @pytest.mark.parametrize('coast', [{
+        'borders': lambda: bordered(PlaceSubarea, 'Harbour Basin', square(19.45, 19.55, SHORE - 0.000005, SHORE + 0.01),
+                                    relation_osm_id=1, country=[], countrysubarea=[], place=[]),
+    }], indirect=True)
+    def test_an_area_the_clip_found_no_land_in(self, coast):
+        """Under 1% land: the clip took its border, kept its centre in the basin, and it claims nothing."""
+        basin = PlaceSubarea.objects.get(slug='harbour-basin')
+        assert basin.border is None and basin.center is not None
+        recalculate()
+        basin.refresh_from_db()
+        assert (basin.country, basin.place) == ([], [])
+
     def test_beyond_reach(self, coast):
         far = place('Far Out', 19.5, SHORE + 0.06)  # 6.7km
         recalculate()
@@ -388,6 +414,18 @@ class TestTheSql:
 
     def test_the_rows_at_sea_are_fenced_off_before_the_costly_tests(self):
         assert 'OFFSET 0' in self.listing()
+
+    def test_only_points_are_at_sea(self):
+        assert 't.way_osm_id IS NULL AND t.relation_osm_id IS NULL' in self.listing()
+
+    def test_the_shores_tried_are_bounded(self):
+        assert 'LIMIT {}'.format(Denorm.SEA_SHORES_TRIED) in self.listing()
+
+    def test_a_border_with_no_land_in_reach_is_not_searched(self):
+        holders = Denorm._holders_on_land(Place, 'tiles')
+        for table in ('locations_country', 'locations_countrysubarea', 'locations_place'):
+            assert 'FROM "{}" b'.format(table) in holders
+        assert holders in self.listing()
 
     def test_the_nearest_shore_is_in_metres_not_by_the_index(self):
         listing = self.listing()

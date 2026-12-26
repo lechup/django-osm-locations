@@ -81,9 +81,9 @@ def metres_between(geometry, point):
         flattened(geometry, point), flattened(point, point), METRES_PER_DEGREE)
 
 
-def within_reach(point):
-    """A box around the point that holds everything within ORPHAN_METRES of it."""
-    degrees = ORPHAN_METRES / METRES_PER_DEGREE
+def within_reach(point, metres=ORPHAN_METRES):
+    """A box around the point that holds everything within `metres` of it."""
+    degrees = metres / METRES_PER_DEGREE
     return 'ST_Expand({0}, {1} / {2}, {1})'.format(point, degrees, cos_lat(point))
 
 #: The point that places a row, per model. Centres are written by the areas
