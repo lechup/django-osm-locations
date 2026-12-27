@@ -1601,14 +1601,32 @@ class Command(BaseCommand):
         No sort and no DISTINCT here: every match is kept, and choosing among
         them happens once the table is indexed, where it sorts two integers
         rather than eleven million wide rows.
+
+        A merged place is named as the place it went into, for the houses
+        that one holds too: ``named_id``. It keeps its border, and as the
+        smaller of two -- a town drawn twice, the smaller folded into the
+        larger by _merge_places -- it was the addresses' place, under a slug
+        no indexed place carries. Only the name and slug: which place an
+        address takes, by its border and size, and the country and country
+        subarea it has from it are as they were -- the other's may span two
+        counties and be its centre's. Where it reaches past the other --
+        folded for its centre on the other's border -- the houses are as
+        they were, as their streets, which skip merged borders, do not take
+        the other either. One merged into nothing -- a British place
+        retired as a country subarea, a US designated place left out on an
+        update -- is named by nothing else, and is as it was.
         """
         return """
             DROP TABLE IF EXISTS "address_place";
             CREATE TEMPORARY TABLE "address_place" AS
-            SELECT a.id AS address_id, p.id AS place_id, p.area AS place_area
+            SELECT a.id AS address_id, p.id AS place_id, coalesce(live.id, p.id) AS named_id,
+                   p.area AS place_area
             FROM "locations_address" a
             JOIN "locations_place" p
               ON p.border IS NOT NULL AND ST_Intersects(a.center, p.border)
+            LEFT JOIN "locations_place" live
+              ON p.is_merged AND live.id = p.merged_into_id AND NOT live.is_merged
+             AND live.border IS NOT NULL AND ST_Intersects(a.center, live.border)
             WHERE true{scope};
             CREATE INDEX "address_place_idx" ON "address_place" (address_id, place_area);
             ANALYZE "address_place";
@@ -1632,13 +1650,15 @@ class Command(BaseCommand):
             UPDATE "locations_address" AS d SET
                 country = p.country,
                 countrysubarea = p.countrysubarea,
-                place = array_cat(d.place, ARRAY[ARRAY[p.name, p.slug]]::varchar[])
+                place = array_cat(d.place, ARRAY[ARRAY[n.name, n.slug]]::varchar[])
             FROM (
-                SELECT DISTINCT ON (address_id) address_id, place_id
+                SELECT DISTINCT ON (address_id) address_id, place_id, named_id
                 FROM "address_place"
                 ORDER BY address_id, place_area ASC NULLS LAST, place_id
             ) AS m
             JOIN "locations_place" p ON p.id = m.place_id
+            -- named as the place a merged one went into: get_sql_for_address_place_map
+            JOIN "locations_place" n ON n.id = m.named_id
             WHERE d.id = m.address_id;
         """
 
