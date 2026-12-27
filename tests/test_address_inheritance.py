@@ -92,6 +92,30 @@ class TestWhatAnAddressInherits:
         assert ['Big', 'big'] in named
         assert ['Small', 'small'] not in named
 
+    def test_not_a_merged_place(self, hierarchy):
+        """
+        Small folded into Big, a town drawn twice: it keeps its border, and as
+        the smaller it was the address's place, under a slug no indexed place
+        carries.
+        """
+        _, _, big, small = hierarchy
+        small.mark_as_merged(into=big)
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        named = [list(pair) for pair in address.place]
+        assert ['Big', 'big'] in named
+        assert ['Small', 'small'] not in named
+
+    def test_nor_one_merged_into_nothing(self, hierarchy):
+        """A British place retired as a country subarea: the address is in no place."""
+        _, _, big, small = hierarchy
+        Place.objects.filter(pk__in=[big.pk, small.pk]).mark_as_merged()
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert [list(pair) for pair in address.place] == [['', '']]
+
     def test_the_first_element_is_the_real_ancestor(self, hierarchy):
         """
         No placeholder any more: element [1] is the country itself, which is

@@ -1565,6 +1565,13 @@ class Command(BaseCommand):
         No sort and no DISTINCT here: every match is kept, and choosing among
         them happens once the table is indexed, where it sorts two integers
         rather than eleven million wide rows.
+
+        Not a merged place, as the push-down's borders are not
+        (_borders_of): it keeps its border, and as the smaller of two it
+        was the addresses' place, under a slug no indexed place carries. A
+        town drawn twice, the smaller folded into the larger by
+        _merge_places; a British place retired as a country subarea; a US
+        designated place left out on an update for the town of its name.
         """
         return """
             DROP TABLE IF EXISTS "address_place";
@@ -1572,7 +1579,7 @@ class Command(BaseCommand):
             SELECT a.id AS address_id, p.id AS place_id, p.area AS place_area
             FROM "locations_address" a
             JOIN "locations_place" p
-              ON p.border IS NOT NULL AND ST_Intersects(a.center, p.border)
+              ON p.border IS NOT NULL AND NOT p.is_merged AND ST_Intersects(a.center, p.border)
             WHERE true{scope};
             CREATE INDEX "address_place_idx" ON "address_place" (address_id, place_area);
             ANALYZE "address_place";
