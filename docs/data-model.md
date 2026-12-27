@@ -17,7 +17,7 @@ keep their tables and migration history.
 |---|---|---|
 | `Country` | `MultiPolygon` | ISO alpha-2/alpha-3 and UN codes |
 | `CountrySubarea` | `MultiPolygon` | regions, voivodeships, counties |
-| `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets; a village mapped as a node has a centre and no border |
+| `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets, and the United States' census-designated places; a village mapped as a node has a centre and no border |
 | `PlaceSubarea` | `MultiPolygon`, or a point | districts: an administrative border, a `place=suburb` / `quarter` outline, or such a node |
 | `Street` | `MultiLineString` | ordered by length |
 | `Address` | `Point` | house number, its street and its settlement |
@@ -222,6 +222,28 @@ are:
 - As with every merged row, an update over a database does not undo a merge
   that a newer extract would not make.
 - Streets and addresses inside an area have it as their district.
+
+## Census-designated places in the United States
+
+A US town with no government of its own has no administrative boundary.
+The Census Bureau draws one, a census-designated place (CDP), and many such
+towns are known by it: Florence-Graham, Security-Widefield, Kendall West.
+Those tagged `boundary=census` with `place` have always been places. The
+others are places too where OSM has no town of their name there:
+- `boundary=census` with a `border_type` of a designated place, or with none
+  and a GNIS id or the TIGER import's places as its `source`. A county
+  division or a tribal tract is not one; nor are Hawaii's districts, which
+  are boundary=census with neither;
+- `boundary=statistical` with a `border_type` of a designated place
+  (Maryland's, Connecticut's);
+- the TIGER import's closed ways of 2008, `boundary=administrative` with
+  `place=locality` and no `admin_level`.
+
+"No town of their name there" means that no point the import takes as a
+place, of the same name written any way (a dash or a hyphen, with or without
+" CDP" after it), lies inside the outline or within about 50 m of it. Where
+one does, the point stays the place and the CDP is left out: Claymont,
+Delaware is a town's point in the Claymont CDP.
 
 ## Districts without a border
 

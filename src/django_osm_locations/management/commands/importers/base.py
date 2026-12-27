@@ -1783,10 +1783,20 @@ class BaseImporter(object):
             names.setdefault(cls.OTHER_NAME, node_tags['name'])
         return names
 
+    def _keeps_place(self, kind, tags, border):
+        """
+        Whether a place the country's rules take, a ``'relation'`` or a
+        ``'way'`` with that border, is imported: every one, unless a country
+        says otherwise (the United States, for its census-designated places).
+        """
+        return True
+
     def _import_place_from_relation(self, osm_id, tags, members):
         if self._is_relation_place(osm_id, tags, members) and self._are_all_members_cached(members):
             border = self._get_border_from_members(members)
             if border and not self._within_country(border):
+                return
+            if border and not self._keeps_place('relation', tags, border):
                 return
             if border:
                 population = tags.get('population', None)
@@ -1847,6 +1857,8 @@ class BaseImporter(object):
             multiline = self._get_multiline_from_coords(coords)
             border = self._get_multipolygon_from_multiline(multiline)
             if border and not self._within_country(border):
+                return
+            if border and not self._keeps_place('way', tags, border):
                 return
             if border:
                 self._upsert(Place, 'way_osm_id', osm_id, {
