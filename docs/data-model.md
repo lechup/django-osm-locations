@@ -267,17 +267,20 @@ Delaware is a town's point in the Claymont CDP. A town of another name, as
 Oxon Hill in Oxon Hill-Glassmanor, does not count, and stays a place of its
 own though it is the CDP's label. Nor does a point a boundary of another
 name takes for its label: Marlboro, the label of Marlboro Township, is never
-a place, so the Marlboro CDP is.
+a place, so the Marlboro CDP is (when the township is imported). A town
+drawn as a relation counts by its label too, where it lies inside it: that
+is its centre.
 
 One CDP drawn twice (the TIGER way and a relation), under one spelling or
 two ("Kukuihaele" and "Kukuihaele CDP"), is taken once, the relation over
 the way.
 
 An update (`locations_update`) flags a CDP an earlier run imported, and this
-one leaves out, as merged, at the end of the import (so a merge run on its
-own sees it too): once OSM has the town's point, the point is the
-place. A later update that takes it again, the town's point deleted as a
-double, unflags it.
+one leaves out, as merged, with the nodes (so a merge run on its own, or
+after an import that died in the address pass, sees it too): once OSM has the town's point, the point is the
+place. A later update that takes it again unflags it, unless a place of its
+name is still at the spot: an update deletes nothing, so a town's row stays
+when OSM deletes its point.
 
 ## Districts without a border
 

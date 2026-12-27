@@ -241,7 +241,26 @@ class TestWhereOSMHasNoTown:
         township = {'boundary': 'administrative', 'admin_level': '8', 'name': 'Marlboro Township'}
         importer.relations[1] = (township, [(1, 'n', 'label')])
         importer._get_center_node_id_from_members = lambda members: 1 if members == [(1, 'n', 'label')] else None
+        importer._are_all_members_cached = lambda members: True
+        importer._get_border_from_members = lambda members: box(-75.7, 38.9, 0.4) if members else None
         assert self.keeps(importer, census('Marlboro', **GNIS))
+        # a township that is not imported, its ring open: its label is a town
+        importer._get_border_from_members = lambda members: None
+        assert not self.keeps(importer, census('Marlboro', **GNIS))
+
+    def test_a_town_s_label_in_it(self, importer):
+        """
+        Town X drawn as a relation, its centre outside the CDP X and not round
+        its inner point, its label in it: _merge_places would fold the town
+        into the CDP by the label, its centre.
+        """
+        self.town(importer, 'Hamlet', -75.505, 39.005)
+        town = {'boundary': 'administrative', 'admin_level': '8', 'name': 'Arlington'}
+        importer.relations[1] = (town, [(1, 'n', 'label'), (1, 'w', 'outer')])
+        importer._get_center_node_id_from_members = lambda members: 1 if (1, 'n', 'label') in members else None
+        importer._are_all_members_cached = lambda members: True
+        importer._get_border_from_members = lambda members: box(-75.51, 39.0, 0.3) if members else None
+        assert not self.keeps(importer, census('Arlington', **GNIS))
 
     def test_one_drawn_twice_under_two_spellings_is_taken_once(self, importer):
         """Kukuihaele and the Kukuihaele CDP; Rising Sun–Lebanon and Rising Sun-Lebanon: the relation, not the way."""
@@ -433,8 +452,8 @@ def run_import(path):
         importer._import_ways()
         importer._import_nodes()
         importer._flush_writes()
-        importer.after_import()
-        # --merge-only: another importer, which has parsed nothing
+        # the import dies in the address pass; --merge-only: another
+        # importer, which has parsed nothing
         Delaware('united-states', path).do_merge()
 
 
@@ -456,8 +475,14 @@ def test_an_update_leaves_out_what_a_run_before_it_took(extract, tmp_path):
     town = Place.objects.get(node_osm_id=100)
     assert not town.is_merged
     assert set(Place.objects.not_merged().filter(name='Claymont').values_list('node_osm_id', flat=True)) == {100}
-    # the town's point deleted as a double: the CDP is the place again
+    # OSM deletes the town's point; an update does not delete its row, which
+    # stays the place
+    later = write_extract(str(tmp_path / 'later.osm.pbf'), claymont=False)
+    run_import(later)
+    earlier.refresh_from_db()
+    assert earlier.is_merged
+    # with no place of its name there, the CDP is the place again
     Place.objects.filter(node_osm_id=100).delete()
-    run_import(write_extract(str(tmp_path / 'later.osm.pbf'), claymont=False))
+    run_import(later)
     earlier.refresh_from_db()
     assert not earlier.is_merged

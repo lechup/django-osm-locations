@@ -257,9 +257,9 @@ class UnitedStatesImporter(AdminLevelImporter):
         since taken in. Florence-Graham is on the list, Hamakua is not.
 
         What is left out here and is in the database from an earlier run --
-        an update, by locations_update -- is flagged merged in after_import:
+        an update, by locations_update -- is flagged merged with the nodes:
         nothing is deleted, and the town of its name is the place. What is
-        taken again is unflagged there.
+        taken again is unflagged there (_flag_designated_places).
 
         And only where OSM has no town of its name there: the
         user's choice of 2026-12-26. Claymont, Delaware is a town's point
@@ -307,28 +307,42 @@ class UnitedStatesImporter(AdminLevelImporter):
     def _census_places(self):
         return census_places()
 
-    def after_import(self):
+    def _import_nodes(self):
+        super()._import_nodes()
+        self._flag_designated_places()
+
+    def _flag_designated_places(self):
         """
         The designated places left out this run that an earlier one wrote
         are flagged merged, so the town of their name is the place and
-        _merge_places does not fold its point into them. Here, not at the
-        merge: ``--import-only`` and a later ``--merge-only`` are two
-        importers, and the second has parsed nothing.
+        _merge_places does not fold its point into them. In the import, not
+        at the merge: ``--import-only`` and a later ``--merge-only`` are two
+        importers, and the second has parsed nothing. And with the nodes,
+        not after the addresses: an import that dies in the address pass,
+        then merged, has the town's point already.
 
-        And those taken this run that this flagged before are unflagged: the
-        town's point deleted as a double, the outline redrawn to its size.
-        Only those flagged into nothing, as here; one _merge_places folded
-        into a town of its name has a row it went into, and stays.
+        And those taken this run that this flagged before are unflagged --
+        the outline redrawn to its size, the town's point gone -- unless a
+        place of their name is at the spot still: an update deletes nothing,
+        so the town's row stays when OSM deletes its point. Only those
+        flagged into nothing, as here; one _merge_places folded into a town
+        of its name has a row it went into, and stays.
         """
-        super().after_import()
         # by OSM id alone, as the import writes them: a CDP lies in one state
         for kind, osm_ids in getattr(self, '_kept', {}).items():
             if osm_ids:
-                Place.objects.filter(is_merged=True, merged_into=None,
-                                     **{kind + '_osm_id__in': osm_ids}).mark_as_not_merged()
+                for row in Place.objects.filter(is_merged=True, merged_into=None, **{kind + '_osm_id__in': osm_ids}):
+                    if not self._has_a_place_of_its_name(row):
+                        row.mark_as_not_merged()
         for kind, osm_ids in getattr(self, '_left_out', {}).items():
             if osm_ids:
                 Place.objects.filter(is_merged=False, **{kind + '_osm_id__in': osm_ids}).mark_as_merged()
+
+    def _has_a_place_of_its_name(self, row):
+        name = self._town_name(row.name)
+        near = Place.objects.not_merged().exclude(pk=row.pk).filter(
+            center__dwithin=(row.border or row.center, self.SAME_SPOT))
+        return any(self._town_name(other) == name for other in near.values_list('name', flat=True))
 
     def _on_the_census_list(self, name, border):
         km2 = border.area * KM_PER_DEGREE ** 2 * math.cos(math.radians(border.centroid.y))
@@ -362,27 +376,50 @@ class UnitedStatesImporter(AdminLevelImporter):
         """
         The state's towns, by name, as ``('point', Point)`` or ``('outline',
         MultiPolygon)``: what the import takes as places, but designated ones.
-        Outlines only of the names a designated place has, as they are built
+        Only of the names a designated place has, as outlines are built
         from their members.
+
+        A town drawn as a relation is its outline, and its label too if it
+        lies inside: the place's centre, which _merge_places looks at. And
+        its label, if of its name, is no town of its own: never imported.
+        Marlboro, the label of Marlboro Township, NJ, is the township's; the
+        Marlboro CDP in it is the only Marlboro there is. Not if the
+        township is not imported: its members missing, its ring open.
         """
         if getattr(self, '_towns_by_name', None) is not None:
             return self._towns_by_name
         towns = defaultdict(list)
-        absorbed = self._absorbed_node_ids()
-        for osm_id, (tags, coords) in self.nodes.items():
-            if tags and osm_id not in absorbed and self._is_node_place(osm_id, tags, coords):
-                point = Point(coords)
-                if self._within_country(point):
-                    towns[self._town_name(tags.get('name'))].append(('point', point))
         wanted = {self._town_name(tags.get('name')) for tags, _ in self.relations.values()
                   if self._is_relation_census_designated_place(tags)}
         wanted |= {self._town_name(tags.get('name')) for tags, _ in self.ways.values()
                    if self._is_way_census_designated_place(tags)}
+        absorbed = set()
         for osm_id, (tags, members) in self.relations.items():
+            if self._is_relation_census_designated_place(tags) or not self._is_relation_place(osm_id, tags, members):
+                continue
             name = self._town_name(tags.get('name'))
-            if (name in wanted and not self._is_relation_census_designated_place(tags)
-                    and self._is_relation_place(osm_id, tags, members) and self._are_all_members_cached(members)):
-                self._add_outline(towns, name, self._get_border_from_members(members))
+            center = self._get_center_node_id_from_members(members)
+            center = center if center in self.nodes else None
+            if name not in wanted and (
+                    center is None or self._town_name(self.nodes[center][0].get('name')) not in wanted):
+                continue
+            if not self._are_all_members_cached(members):
+                continue
+            border = self._get_border_from_members(members)
+            if not border or not self._within_country(border):
+                continue
+            if center is not None and self._center_is_this_place(tags, self.nodes[center][0]):
+                absorbed.add(center)
+            if name in wanted:
+                towns[name].append(('outline', border))
+                if center is not None and border.contains(Point(self.nodes[center][1])):
+                    towns[name].append(('point', Point(self.nodes[center][1])))
+        for osm_id, (tags, coords) in self.nodes.items():
+            name = self._town_name(tags.get('name')) if tags else None
+            if name in wanted and osm_id not in absorbed and self._is_node_place(osm_id, tags, coords):
+                point = Point(coords)
+                if self._within_country(point):
+                    towns[name].append(('point', point))
         for osm_id, (tags, coords) in self.ways.items():
             name = self._town_name(tags.get('name'))
             coords = CoordinateView(coords)
@@ -395,23 +432,6 @@ class UnitedStatesImporter(AdminLevelImporter):
     def _add_outline(self, towns, name, border):
         if border and self._within_country(border):
             towns[name].append(('outline', border))
-
-    def _absorbed_node_ids(self):
-        """
-        The town points a place relation takes for itself, as its label or
-        admin_centre: never imported, so no town of their own. Marlboro, the
-        label of Marlboro Township, NJ, is the township's; the Marlboro CDP
-        in it is the only Marlboro there is.
-        """
-        absorbed = set()
-        for osm_id, (tags, members) in self.relations.items():
-            if self._is_designated('relation', tags) or not self._is_relation_place(osm_id, tags, members):
-                continue
-            center = self._get_center_node_id_from_members(members)
-            if center is not None and center in self.nodes \
-                    and self._center_is_this_place(tags, self.nodes[center][0]):
-                absorbed.add(center)
-        return absorbed
 
     def _drawn_twice(self):
         """
