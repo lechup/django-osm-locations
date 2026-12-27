@@ -469,17 +469,22 @@ def postcode_forms(postcodes, other_readings=True):
     space and without, and without the country's letters -- Luxembourg's
     addresses have 2614 where L-2614 was typed.
 
-    ``other_readings``: five digits as Sweden and Poland write them too,
-    111 51 and 31-019, which a code typed bare may be. One typed with its
-    country's letters is that country's: S-11151 is read as 111 51, PL-31019
-    as 31-019, and D-10115 neither.
+    Five digits typed with the letters of a country that does not write
+    them bare are read as it writes them, PL-31019 as 31-019, CZ-11000 as
+    110 00; typed bare, as each of them may (``other_readings``). Without
+    ``other_readings``, only as typed and as its letters' country writes it:
+    PL-10115 is Olsztyn's 10-115, and Berlin's 10115 is another reading.
     """
     forms = set()
     for typed in postcodes:
         for code in {typed, typed.upper()}:
             letters = COUNTRY_PREFIX.match(code)
+            country = letters.group(1).upper() if letters else None
             bare = code[letters.end():] if letters else code
-            for form in (code, bare):
+            five = bool(re.fullmatch(r'\d{5}', bare.replace(' ', '')))
+            # its country's own way of writing it, where that is not bare
+            own = FIVE_DIGIT_READINGS.get(country) if five else None
+            for form in ((code, bare) if other_readings or not own else (code,)):
                 forms.update({form, form.replace(' ', '')})
                 squeezed = form.replace(' ', '')
                 if BRITISH.fullmatch(squeezed) or EIRCODE.fullmatch(squeezed):
@@ -488,14 +493,25 @@ def postcode_forms(postcodes, other_readings=True):
                     forms.add('{} {}'.format(squeezed[:-cut], squeezed[-cut:]))
                 if re.fullmatch(r'\d{4}[A-Z]{2}', squeezed):
                     forms.add('{} {}'.format(squeezed[:4], squeezed[4:]))
-                if other_readings and re.fullmatch(r'\d{5}', squeezed):
-                    country = letters.group(1).upper() if letters else None
-                    if country in (None, 'S', 'SE'):
-                        forms.add('{} {}'.format(squeezed[:3], squeezed[3:]))
-                    if country in (None, 'PL'):
-                        # typed without its dash
-                        forms.add('{}-{}'.format(squeezed[:2], squeezed[2:]))
+            if own:
+                forms.add(own(bare.replace(' ', '')))
+            elif five and country is None and other_readings:
+                forms.update(reading(bare.replace(' ', '')) for reading in set(FIVE_DIGIT_READINGS.values()))
     return sorted(forms)
+
+
+def _spaced(code):
+    return '{} {}'.format(code[:3], code[3:])
+
+
+def _dashed(code):
+    return '{}-{}'.format(code[:2], code[2:])
+
+
+#: How a country writes five digits where it does not write them bare: Poland
+#: 31-019; Sweden, Czechia, Slovakia and Greece 111 51.
+FIVE_DIGIT_READINGS = {'PL': _dashed, 'S': _spaced, 'SE': _spaced, 'CZ': _spaced, 'SK': _spaced,
+                       'GR': _spaced}
 
 
 #: The country's letters a postcode may be typed with: D-10115, L-2614,
@@ -571,6 +587,19 @@ def parse_postcode(value):
 #: another country's reading of it: 10115 is Berlin's, before Olsztyn's
 #: 10-115 and Stockholm's 101 15.
 AS_TYPED_POSTCODE_BOOST = 2.0
+
+
+def postcode_or_name(q):
+    """
+    Whether a postcode alone may as well be a name, and is asked for as both:
+    digits (a house number, a year, an address being typed: "1600"), letters
+    and digits (a road: A-7052 is Andalusia's, GI-6421 Girona's), three
+    digits and two ("123 45th Street" being typed).
+    """
+    return bool(AMBIGUOUS_POSTCODE.fullmatch(' '.join((q or '').replace(',', ' ').split())))
+
+
+AMBIGUOUS_POSTCODE = re.compile(r'(?:[A-Za-z]{1,2}-)?\d+|\d{3} \d{2}')
 
 
 def postcode_alone_clause(postcodes):
@@ -1598,4 +1627,6 @@ def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, lang
         body['_source'] = {'includes': includes}
     elif not include_geometry:
         body['_source'] = {'excludes': LIST_EXCLUDES}
+    else:
+        body['_source'] = {'excludes': [name for name in LIST_EXCLUDES if name != 'geometry']}
     return body, page, page_size

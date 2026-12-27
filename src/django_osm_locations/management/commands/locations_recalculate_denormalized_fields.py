@@ -2171,13 +2171,16 @@ class Command(BaseCommand):
                            {'houses': cls.POSTAL_NAME_HOUSES, 'most': cls.POSTAL_NAMES})
             print("  {} streets".format(cursor.rowcount))
 
-    #: How many houses have to carry a postcode for their street, place or
-    #: district to have it, unless they are POSTCODE_SHARE of its houses: one
-    #: house of Kraków's 30,000 with Wieliczka's 32-020 is a typo, and would
-    #: have put Kraków first for it. One of a street of fifty is not, where
-    #: an Eircode is every house's own.
-    POSTCODE_HOUSES = 2
+    #: The share of a street's, a place's or a district's houses that have to
+    #: carry a postcode for it to have it, or of the houses carrying the
+    #: postcode. A postcode alone is found by what carries it, the biggest
+    #: first: the few houses of Kraków's 30,000 with Wieliczka's 32-020 --
+    #: typos, or the city's edge -- are neither, and would have put Kraków
+    #: before Wieliczka for it. One house of a street of fifty is the first,
+    #: where an Eircode is each house's own; the 230 of Luxembourg's 1420,
+    #: under 1% of the city's houses, are every house of the second.
     POSTCODE_SHARE = 0.01
+    POSTCODE_CODE_SHARE = 0.01
 
     #: What carries the postcodes of its addresses, and the address's array
     #: that names it.
@@ -2192,9 +2195,10 @@ class Command(BaseCommand):
         nothing: the query was looked for in names. Each of the address's
         own -- its street, every place and every district it is in -- takes
         the postcode, the most carried first. One in the country of the
-        address, since a slug is unique within a country, and one that is
-        carried by POSTCODE_HOUSES houses or by POSTCODE_SHARE of those with
-        a postcode. Written only where it changes.
+        address, since a slug is unique within a country, and one carried by
+        POSTCODE_SHARE of its houses with a postcode, or by POSTCODE_CODE_SHARE
+        of the country's houses with the postcode. Written only where it
+        changes.
         """
         return """
             WITH carried AS (
@@ -2204,14 +2208,21 @@ class Command(BaseCommand):
                 CROSS JOIN LATERAL unnest(a.{field}[:][2:2]) AS u(slug)
                 WHERE NOT a.is_merged AND a.postcode <> '' AND u.slug <> ''{address_scope}
                 GROUP BY 1, 2, 3
+            ), coded AS (
+                -- the houses of the country that carry each postcode
+                SELECT coalesce(a.country[1][2], '') AS country, a.postcode, count(*) AS houses
+                FROM "locations_address" a
+                WHERE NOT a.is_merged AND a.postcode <> ''{address_scope}
+                GROUP BY 1, 2
             ), kept AS (
-                SELECT country, slug, array_agg(postcode ORDER BY houses DESC, postcode) AS codes
+                SELECT c.country, c.slug, array_agg(c.postcode ORDER BY c.houses DESC, c.postcode) AS codes
                 FROM (
                     SELECT c.*, sum(houses) OVER (PARTITION BY country, slug) AS every
                     FROM carried c
-                ) counted
-                WHERE houses >= %(houses)s OR houses >= %(share)s * every
-                GROUP BY country, slug
+                ) c
+                JOIN coded d ON d.country = c.country AND d.postcode = c.postcode
+                WHERE c.houses >= %(share)s * c.every OR c.houses >= %(code_share)s * d.houses
+                GROUP BY c.country, c.slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
             FROM "locations_{model}" AS t2
@@ -2228,7 +2239,7 @@ class Command(BaseCommand):
             print("{} - the postcodes its addresses carry...".format(model_name))
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
-                               {'houses': cls.POSTCODE_HOUSES, 'share': cls.POSTCODE_SHARE})
+                               {'share': cls.POSTCODE_SHARE, 'code_share': cls.POSTCODE_CODE_SHARE})
                 print("  {} rows changed".format(cursor.rowcount))
 
     @classmethod

@@ -893,7 +893,8 @@ class TestBody:
 
     def test_geometry_included_on_request(self):
         body, _, _ = build_body({'geometry': 'true'})
-        assert '_source' not in body
+        # and still not a town's postcodes
+        assert body['_source'] == {'excludes': ['postcodes']}
 
     def test_total_hits_are_tracked(self):
         body, _, _ = build_body({})

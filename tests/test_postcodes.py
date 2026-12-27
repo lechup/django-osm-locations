@@ -13,9 +13,10 @@ from django.contrib.gis.geos import LineString, MultiLineString, MultiPolygon, P
 from django.db import connection
 from rest_framework.test import APIRequestFactory
 
+from django_osm_locations.utils.slugify import slugify
 from django_osm_locations.api.queries import (
     AS_TYPED_POSTCODE_BOOST, LIST_EXCLUDES, POSTCODE_TIES, POSTCODE_WEIGHT, apply_scoring, build_body,
-    parse_postcode, postcode_alone, postcode_clause, postcode_forms,
+    parse_postcode, postcode_alone, postcode_clause, postcode_forms, postcode_or_name,
 )
 from django_osm_locations.api.views import SearchView
 from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
@@ -48,6 +49,15 @@ class TestAPostcodeAlone:
         """A road of Barcelona; an ordinal, typed so; a house in a quarter of an American town."""
         assert postcode_alone(q) == []
 
+    @pytest.mark.parametrize('q', ['10115', '1600', 'A-7052', 'GI-6421', 'se-3410', '123 45'])
+    def test_some_may_as_well_be_a_name(self, q):
+        """A house number, the start of an address, a road of Andalusia, of Girona."""
+        assert postcode_or_name(q)
+
+    @pytest.mark.parametrize('q', ['31-019', 'PL-31-019', 'SW1A 1AA', 'D02 X285', '1012 LG'])
+    def test_others_are_postcodes_first(self, q):
+        assert not postcode_or_name(q)
+
 
 class TestItsReadings:
     def test_five_digits_are_polands_typed_without_the_dash(self):
@@ -58,6 +68,19 @@ class TestItsReadings:
 
     def test_unless_another_countrys_letters_say_otherwise(self):
         assert postcode_forms(['D-10115']) == ['10115', 'D-10115']
+
+    @pytest.mark.parametrize('typed,read', [('CZ-11000', '110 00'), ('SK-81101', '811 01'),
+                                            ('GR-10431', '104 31')])
+    def test_or_as_their_letters_country_writes_them(self, typed, read):
+        assert read in postcode_forms([typed])
+
+    @pytest.mark.parametrize('typed,own,other', [('PL-10115', '10-115', '10115'),
+                                                 ('S-11151', '111 51', '11151')])
+    def test_as_typed_is_as_its_letters_country_writes_it(self, typed, own, other):
+        """PL-10115 is Olsztyn's, and Berlin's 10115 another reading."""
+        forms = postcode_forms([typed], other_readings=False)
+        assert own in forms and other not in forms
+        assert other in postcode_forms([typed])
 
     @pytest.mark.parametrize('typed,read,not_read', [
         ('PL-31019', '31-019', '310 19'), ('pl-31019', '31-019', '310 19'), ('S-11151', '111 51', '11-151'),
@@ -161,6 +184,10 @@ class TestAList:
     def test_unless_asked_for(self):
         body, _, _ = build_body({'q': 'Kraków', 'fields': 'name,postcodes'})
         assert 'postcodes' in body['_source']['includes']
+
+    def test_with_the_geometry_too(self):
+        body, _, _ = build_body({'q': 'Kraków', 'geometry': 'true'})
+        assert body['_source'] == {'excludes': ['postcodes']}
 
 
 class TestBesideAnAddress:
@@ -298,15 +325,16 @@ def world(db):
     return rows
 
 
-def houses(rows, postcode, count, merged=False, district=True):
+def houses(rows, postcode, count, merged=False, district=True, elsewhere=False):
+    """``count`` houses of Polna in Gródek, or of the country's other town."""
     country = rows['country']
-    for number in range(count):
-        Address.objects.create(
-            name='Polna {}'.format(number), house_number=str(number), postcode=postcode,
-            center=Point(rows['street'].center.x, 50.05), street_name='Polna', is_merged=merged,
-            country=[[country.name, country.slug]], place=[['Gródek', 'grodek']],
-            placesubarea=[['Rynek', 'rynek']] if district else [],
-            street=[['Polna', 'polna-grodek']])
+    street, town = ('Lipowa', 'Wola') if elsewhere else ('Polna', 'Gródek')
+    Address.objects.bulk_create([Address(
+        name='{} {}'.format(street, number), house_number=str(number), postcode=postcode,
+        center=Point(rows['street'].center.x, 50.05), street_name=street, is_merged=merged,
+        country=[[country.name, country.slug]], place=[[town, slugify(town)]],
+        placesubarea=[['Rynek', 'rynek']] if district and not elsewhere else [],
+        street=[[street, slugify('{}-{}'.format(street, town))]]) for number in range(count)])
 
 
 def codes(row):
@@ -333,8 +361,24 @@ class TestTheRecalculation:
     def test_one_house_of_more_than_a_hundred_is_a_typo(self, world):
         houses(world['westland'], '32-001', 120)
         houses(world['westland'], '23-001', 1)
+        houses(world['westland'], '23-001', 150, elsewhere=True)
         Denorm.update_postcodes()
         assert codes(world['westland']['street']) == ['32-001']
+
+    def test_and_a_few_of_a_city_with_the_town_beside_its(self, world):
+        """Kraków's few with Wieliczka's 32-020 would put Kraków before Wieliczka for it."""
+        houses(world['westland'], '32-001', 300)
+        houses(world['westland'], '32-020', 2)
+        houses(world['westland'], '32-020', 300, elsewhere=True)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    def test_unless_they_are_the_postcodes_own(self, world):
+        """Luxembourg's 1420 is 230 of the city's 25,000 houses, and every house of 1420."""
+        houses(world['westland'], '32-001', 300)
+        houses(world['westland'], '32-099', 2)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001', '32-099']
 
     def test_two_are_not(self, world):
         houses(world['westland'], '32-001', 120)

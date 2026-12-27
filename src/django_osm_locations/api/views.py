@@ -16,7 +16,7 @@ from ..utils.shared_slugs import SHARED_SLUG
 from .localize import translate
 from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
-    parse_types, parse_within, postcode_alone, read_query, without_addresses_too_early,
+    parse_types, parse_within, postcode_alone, postcode_or_name, read_query, without_addresses_too_early,
 )
 from .reverse import IndexFailed, TooMuchToRead, look_up, parse_radius, parse_reverse_point
 from .street_words import asked_languages
@@ -193,10 +193,11 @@ class SearchView(APIView):
 
         client = get_client()
         result = named = None
-        if by_postcode and params['q'].strip().isdigit():
+        if by_postcode and postcode_or_name(params['q']):
             # Digits alone are as often a house number asked of a street, a
             # year in a street's name or the start of an address being typed:
-            # "1600" is Pennsylvania Avenue's before it is Fredrikstad's. Asked
+            # "1600" is Pennsylvania Avenue's before it is Fredrikstad's; and
+            # A-7052 is a road of Andalusia before it is Müllendorf's. Asked
             # both ways at once, and a postcode only where no name has them.
             named, coded = (client.msearch(body=[
                 dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), body,
