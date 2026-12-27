@@ -92,7 +92,7 @@ class TestWhatAnAddressInherits:
         assert ['Big', 'big'] in named
         assert ['Small', 'small'] not in named
 
-    def test_not_a_merged_place(self, hierarchy):
+    def test_a_merged_place_stands_for_the_one_it_went_into(self, hierarchy):
         """
         Small folded into Big, a town drawn twice: it keeps its border, and as
         the smaller it was the address's place, under a slug no indexed place
@@ -107,14 +107,37 @@ class TestWhatAnAddressInherits:
         assert ['Big', 'big'] in named
         assert ['Small', 'small'] not in named
 
-    def test_nor_one_merged_into_nothing(self, hierarchy):
-        """A British place retired as a country subarea: the address is in no place."""
+    def test_where_it_reaches_past_that_one_too(self, hierarchy):
+        """Merged for its centre on the other's border: the houses past it are that town's."""
         _, _, big, small = hierarchy
-        Place.objects.filter(pk__in=[big.pk, small.pk]).mark_as_merged()
+        small.border = square(21.5, 51.5, 1)
+        small.save(update_fields=['border'])
+        small.mark_as_merged(into=big)
+        address = address_at(22.2, 52.2)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert [list(pair) for pair in address.place] == [['', ''], ['Big', 'big']]
+
+    def test_a_smaller_place_inside_still_wins(self, hierarchy):
+        """What the merged one went into does not take what it held over the others."""
+        country, _, big, small = hierarchy
+        tiny = Place.objects.create(
+            name='Tiny', slug='tiny', border=square(20.4, 50.4, 0.2), area=0.04,
+            country=[['Testland', 'testland']], countrysubarea=[['Region', 'region']])
+        small.mark_as_merged(into=big)
         address = address_at(20.5, 50.5)
         Denorm.inherit_address_ancestry_from_place()
         address.refresh_from_db()
-        assert [list(pair) for pair in address.place] == [['', '']]
+        assert [list(pair) for pair in address.place] == [['', ''], ['Tiny', 'tiny']]
+
+    def test_one_merged_into_nothing_is_as_it_was(self, hierarchy):
+        """A British place retired as a country subarea: nothing to stand for."""
+        _, _, big, small = hierarchy
+        small.mark_as_merged()
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert ['Small', 'small'] in [list(pair) for pair in address.place]
 
     def test_the_first_element_is_the_real_ancestor(self, hierarchy):
         """
