@@ -981,9 +981,7 @@ class Command(BaseCommand):
         it, by a street with no place: that one keeps the street's country,
         as on a fresh build.
 
-        Where two borders overlap, the tile of the country a scoped run
-        rebuilds, which would otherwise lose the address from its index, and
-        else the lowest id: the same one on every run.
+        Where two borders overlap, the tile as tile_order() picks it.
         """
         return """
             UPDATE "locations_address" AS a SET
@@ -1005,8 +1003,7 @@ class Command(BaseCommand):
                 CROSS JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
                     WHERE t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
-                    -- where two borders overlap, the same one on every run
-                    ORDER BY {scoped_first}t.country_id
+                    {tile_order}
                     LIMIT 1
                 ) t
                 JOIN "locations_country" c ON c.id = t.country_id
@@ -1037,9 +1034,7 @@ class Command(BaseCommand):
             ) AS x
             WHERE a.id = x.id;
         """.format(unplaced='{} IS NULL'.format(assigned('a2')), placeless=placeless('a2'),
-                   unlinked=cls.UNLINKED,
-                   scoped_first='t.country_id <> {}, '.format(int(RecalcScope.country.pk))
-                   if RecalcScope.active() else '',
+                   unlinked=cls.UNLINKED, tile_order=cls.tile_order(),
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
 
@@ -1319,6 +1314,7 @@ class Command(BaseCommand):
                 CROSS JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
                     WHERE t.geom && s2.center AND ST_Intersects(t.geom, s2.center)
+                    {tile_order}
                     LIMIT 1
                 ) t
                 WHERE {placeless2}
@@ -1327,7 +1323,20 @@ class Command(BaseCommand):
             JOIN "locations_country" c ON c.id = m.country_id
             WHERE s.id = m.id;
         """.format(placeless2=cls.PLACELESS.replace('s.', 's2.'),
-                   scope=RecalcScope.sql('street', 's2'))
+                   scope=RecalcScope.sql('street', 's2'), tile_order=cls.tile_order())
+
+    @classmethod
+    def tile_order(cls):
+        """
+        Which tile a point in two takes, where two borders overlap.
+
+        The one of the country a scoped run rebuilds, which would otherwise
+        lose the row from its index, and else the lowest id: the same one on
+        every run. A street's country is its houses' too, by the street link.
+        """
+        if RecalcScope.active():
+            return 'ORDER BY t.country_id <> {}, t.country_id'.format(int(RecalcScope.country.pk))
+        return 'ORDER BY t.country_id'
 
     @classmethod
     def get_sql_for_street_place_field(cls):
