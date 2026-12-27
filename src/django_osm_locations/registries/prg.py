@@ -177,19 +177,15 @@ class Prg(Registry):
             near = cursor.fetchone()[0]
             say('  {} OSM addresses of the same town, street and number, '
                 '{} of the same number nearby'.format(paired, near))
-            cursor.execute(cls.LEARNED)
-            names = learned_names(cursor.fetchall())
-            # a street none of whose houses OSM has, by the OSM street they are on
-            cursor.execute(cls.BESIDE)
-            beside = learned_names(cursor.fetchall(), check=same_street)
-            names.update((key, name) for key, name in beside.items() if key not in names)
             cursor.execute("CREATE TEMP TABLE registry_names "
                            "(settlement_id text, street_id text, name text) ON COMMIT DROP")
-            if names:
-                from psycopg2.extras import execute_values
-                execute_values(cursor, "INSERT INTO registry_names VALUES %s",
-                               [(s, t, n) for (s, t), n in names.items()], page_size=5000)
-            say('  {} of its streets named as OSM names them'.format(len(names)))
+            cursor.execute(cls.LEARNED)
+            by_houses = cls._name(cursor, learned_names(cursor.fetchall()))
+            # a street none of whose houses OSM has, by the OSM street they are on
+            cursor.execute(cls.BESIDE)
+            beside = cls._name(cursor, learned_names(cursor.fetchall(), check=same_street))
+            say('  {} of its streets named as OSM names them by their houses, {} by the street '
+                'they are on'.format(by_houses, beside))
             cursor.execute(cls.POSTCODES)
             say('  {} OSM addresses given its postcode'.format(cursor.rowcount))
             added, outside = cls._add(importer)
@@ -337,6 +333,9 @@ class Prg(Registry):
         WHERE p.street_id <> '' AND s.name <> '' AND NOT s.is_merged
           AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
           AND NOT EXISTS (SELECT 1 FROM registry_near x WHERE x.pid = p.id)
+          -- named already by its houses
+          AND NOT EXISTS (SELECT 1 FROM registry_names n
+                          WHERE n.settlement_id = p.settlement_id AND n.street_id = p.street_id)
         GROUP BY p.settlement_id, p.street_id, s.name
     """.format(metres=BESIDE_METRES)
 
@@ -346,10 +345,21 @@ class Prg(Registry):
                ST_X(ST_Transform(p.g, 4326)), ST_Y(ST_Transform(p.g, 4326))
         FROM registry_houses p
         LEFT JOIN registry_names n ON n.settlement_id = p.settlement_id AND n.street_id = p.street_id
-        WHERE NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
+        WHERE p.n <> ''
+          AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
           AND NOT EXISTS (SELECT 1 FROM registry_near x WHERE x.pid = p.id)
         ORDER BY p.id
     """
+
+    @staticmethod
+    def _name(cursor, names):
+        from psycopg2.extras import execute_values
+
+        if names:
+            execute_values(cursor, "INSERT INTO registry_names VALUES %s",
+                           [(s, t, n) for (s, t), n in names.items()], page_size=5000)
+        cursor.execute("ANALYZE registry_names")
+        return len(names)
 
     @classmethod
     def _add(cls, importer):
