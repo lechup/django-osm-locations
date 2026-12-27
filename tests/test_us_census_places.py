@@ -8,17 +8,21 @@ and the packs did not, 219 of 740 were these, 1.3 million people:
 Florence-Graham (63,000), Security-Widefield, Kendall West. They are places
 now where OSM has no town of their name there (the user's choice of
 2026-12-26), drawn as boundary=census, boundary=statistical, or the TIGER
-import's boundary=administrative ways of 2008.
+import's boundary=administrative ways of 2008 -- and where the Census
+Bureau's own list has a CDP of their name there (the user's choice of
+2026-12-27).
 """
 import contextlib
 import io
 from array import array
 
 import pytest
-from django.contrib.gis.geos import MultiPolygon, Polygon
+from django.contrib.gis.geos import MultiPolygon, Point, Polygon
 
 from django_osm_locations.management.commands.importers import get_importer
+from django_osm_locations.management.commands.importers.united_states import census_places
 from django_osm_locations.models import Country, Place, PlaceSubarea
+from django_osm_locations.utils.same_place import fold
 
 Delaware = get_importer('us-delaware')
 
@@ -40,8 +44,9 @@ class TestWhich:
         (census(**TIGER), True),
         (census(border_type='census_designated_place'), True),
         (census(border_type='hamlet;CDP'), True),
-        # Hawaii's districts: a sixth of the island, no GNIS id, no source
-        (census('South Kona', ref='District 7'), False),
+        # Hawaii's districts, a sixth of the island, say no more: the list
+        # leaves them out (TestTheCensusList)
+        (census('South Kona', ref='District 7'), True),
         (census('Jackson Hole Census County Division', border_type='census_county_division', **GNIS), False),
         (census('Tract 9400', border_type='tribal_census_tract', **GNIS), False),
         # Maryland's
@@ -56,9 +61,6 @@ class TestWhich:
                      border_type='census_designated_place')), False),
         # what only lists its members is no outline
         (dict(census(**GNIS), type='site'), False),
-        # a county division named as one, a GNIS id or not
-        (census('Jackson Hole CCD', **GNIS), False),
-        (census('Kenai Peninsula Census Subarea', **GNIS), False),
         # tagged as a district, it is one (test_district_areas)
         (dict(census('Ocean View', border_type='census_designated_place', place='suburb'),
               boundary='statistical'), False),
@@ -81,7 +83,7 @@ class TestWhich:
         ({'boundary': 'administrative', 'place': 'locality', 'name': 'Florence-Graham'}, True),
         ({'boundary': 'census', 'place': 'locality', 'name': 'Pupukea', **TIGER}, True),
         ({'boundary': 'census', 'name': 'Pupukea', **GNIS}, True),
-        ({'boundary': 'census', 'name': 'South Kona'}, False),
+        ({'boundary': 'census', 'name': 'South Kona'}, True),
         ({'boundary': 'administrative', 'name': 'Fishhook'}, False),
         ({'boundary': 'administrative', 'place': 'locality', 'name': 'Broad Ripple', 'admin_level': '10'}, False),
         # a town's place tag is a place whatever its boundary, as before
@@ -101,11 +103,63 @@ class TestWhich:
         assert importer._is_relation_to_cache(1, census(**GNIS), [])
         assert importer._is_way_to_cache(1, {'boundary': 'census', 'name': 'Pupukea', **GNIS}, CLOSED)
         assert 'boundary' in Delaware.way_keys_of_interest
-        assert {'gnis:feature_id', 'source', 'border_type'} <= set(Delaware.whitelist_tags)
+        assert 'border_type' in Delaware.whitelist_tags
 
 
 def box(x, y, size=0.1):
     return MultiPolygon(Polygon(((x, y), (x + size, y), (x + size, y + size), (x, y + size), (x, y))))
+
+
+class EveryName(dict):
+    """A Census list with a CDP of every name, of 40 km², inside box(-75.6, 39.0): 96 km²."""
+
+    def get(self, name, default=None):
+        return [(Point(-75.55, 39.05), 40.0)]
+
+
+class TestTheCensusList:
+    """Hamakua, a county division with a GNIS id, a CDP drawn in 2008 a city has taken in since: not on it."""
+
+    @pytest.fixture
+    def importer(self):
+        instance = Delaware.__new__(Delaware)
+        instance.nodes, instance.relations, instance.ways = {}, {}, {}
+        instance.country_boundary = None
+        instance._census_places = lambda: {'pupukea': [(Point(-75.55, 39.05), 40.0)],
+                                           'south kona': [(Point(-70.0, 30.0), 40.0)]}
+        return instance
+
+    def keeps(self, importer, tags, border=None):
+        importer._towns_by_name = importer._spellings_by_name = None
+        importer.relations[999] = (tags, [])
+        return importer._keeps_place('relation', 999, tags, border or box(-75.6, 39.0))
+
+    def test_on_it(self, importer):
+        assert self.keeps(importer, census('Pupukea', **GNIS))
+        assert self.keeps(importer, census('Pupukea CDP'))
+
+    def test_not_on_it(self, importer):
+        assert not self.keeps(importer, census('Hamakua', ref='District 1'))
+        assert not self.keeps(importer, census('Jackson Hole CCD', **GNIS))
+
+    def test_one_of_its_name_elsewhere_is_not_it(self, importer):
+        assert not self.keeps(importer, census('South Kona'))
+
+    def test_much_larger_than_it_is_not_it(self, importer):
+        """The Pahrump CCD and the Pahrump CDP: an outline of more than three times its area, and 5 km²."""
+        assert self.keeps(importer, census('Pupukea'), box(-75.6, 39.0, 0.11))  # 116 km²
+        assert not self.keeps(importer, census('Pupukea'), box(-75.6, 39.0, 0.12))  # 139 km²
+
+    def test_what_is_not_a_designated_place_is_not_looked_up(self, importer):
+        assert self.keeps(importer, {'boundary': 'census', 'name': 'Hamakua', 'place': 'locality'})
+
+    def test_the_list(self):
+        places = census_places()
+        assert sum(len(found) for found in places.values()) > 12000
+        claymont, = places['claymont']
+        assert claymont[0].distance(Point(-75.46, 39.80)) < 0.01
+        assert fold('Florence-Graham') in places and fold('Rising Sun–Lebanon') in places
+        assert 'hamakua' not in places
 
 
 class TestWhereOSMHasNoTown:
@@ -114,6 +168,7 @@ class TestWhereOSMHasNoTown:
         instance = Delaware.__new__(Delaware)
         instance.nodes, instance.relations, instance.ways = {}, {}, {}
         instance.country_boundary = None
+        instance._census_places = EveryName
         return instance
 
     def town(self, importer, name, x, y, place='village'):
@@ -266,6 +321,7 @@ def extract(tmp_path):
     outline(1, 1)
     writer.add(Relation(id=1, members=[('w', 1, 'outer')], tags=census('Dover Base Housing', **GNIS)))
     outline(2, 11)
+    # not on the Census list
     writer.add(Relation(id=2, members=[('w', 2, 'outer')], tags=census('South Kona', ref='District 7')))
     outline(3, 21, boundary='administrative', place='locality', name='Florence-Graham')
     outline(4, 31)
@@ -285,12 +341,24 @@ def extract(tmp_path):
     return path
 
 
+def on_the_list(importer):
+    """The extract's CDPs on the Census list, at their outlines: ring() of 1 km²."""
+    names = ['Dover Base Housing', None, 'Florence-Graham', 'Claymont', None, 'Pupukea', 'Oxon Hill-Glassmanor']
+    importer._census_places = lambda: {fold(name): [(Point(-75.595 + n * 0.1, 39.005), 1.0)]
+                                       for n, name in enumerate(names) if name}
+
+
+def united_states():
+    Country.objects.get_or_create(slug='united-states', defaults={
+        'name': 'United States', 'iso2': 'US', 'iso3': 'USA', 'un': 840})
+
+
 @pytest.mark.django_db
 def test_from_an_extract(extract):
     """Read, kept, and imported where no town of the name is: the town's point stays the place."""
-    Country.objects.get_or_create(slug='united-states', defaults={
-        'name': 'United States', 'iso2': 'US', 'iso3': 'USA', 'un': 840})
+    united_states()
     importer = Delaware('united-states', extract)
+    on_the_list(importer)
     with contextlib.redirect_stdout(io.StringIO()):
         importer._parse_and_cache()
         importer._import_relations()
@@ -311,3 +379,30 @@ def test_from_an_extract(extract):
         ('Arlington', 5, None, None, True),
         ('Arlington', None, None, 101, False),
     }
+
+
+@pytest.mark.django_db
+def test_an_update_leaves_out_what_a_run_before_it_took(extract):
+    """
+    The Claymont CDP, imported before OSM had the town's point: once it has,
+    the point is the place, and the CDP is flagged merged -- not deleted, and
+    not the place the point is folded into.
+    """
+    united_states()
+    country = Country.objects.get(slug='united-states')
+    earlier = Place.objects.create(country=[[country.name, country.slug]], name='Claymont', relation_osm_id=4,
+                                   border=box(-75.3, 39.0, 0.01), center=Point(-75.295, 39.005))
+    importer = Delaware('united-states', extract)
+    on_the_list(importer)
+    with contextlib.redirect_stdout(io.StringIO()):
+        importer._parse_and_cache()
+        importer._import_relations()
+        importer._import_ways()
+        importer._import_nodes()
+        importer._flush_writes()
+        importer.do_merge()
+    earlier.refresh_from_db()
+    assert earlier.is_merged
+    town = Place.objects.get(node_osm_id=100)
+    assert not town.is_merged
+    assert set(Place.objects.not_merged().filter(name='Claymont').values_list('node_osm_id', flat=True)) == {100}

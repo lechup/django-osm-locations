@@ -1,6 +1,7 @@
 include README.md
 include LICENSE
 recursive-include src/django_osm_locations/fixtures *.json
+recursive-include src/django_osm_locations/data *.tsv.gz
 recursive-include src/django_osm_locations/migrations *.py
 
 # never ship OSM extracts or local caches

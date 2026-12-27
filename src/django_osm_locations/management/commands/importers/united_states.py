@@ -29,12 +29,16 @@ and 11.
 
 Not every designated place says ``place``: see _is_census_designated_place.
 """
-import re
+import functools
+import gzip
+import math
 from collections import defaultdict
+from pathlib import Path
 
 from django.contrib.gis.geos import Point
 
 from ....utils.same_place import fold
+from .. import Place
 from .base import BaseImporter, CoordinateView
 from .nordic import PLACE_NODE_TYPES, AdminLevelImporter
 
@@ -69,14 +73,31 @@ CDP_BORDER_TYPES = frozenset({'census_designated_place', 'hamlet;CDP'})
 #: What a designated place's name may end with that a town's point does not.
 CDP_SUFFIX = ' CDP'
 
-#: What the TIGER import of 2008 wrote as the source of a census place, not
-#: of a county subdivision.
-TIGER_PLACES = 'Place Shapefiles'
+#: The Census Bureau's own list of its designated places: written by
+#: scripts/us_census_places.py from its Gazetteer, a work of the US
+#: government in the public domain.
+CENSUS_PLACES = Path(__file__).resolve().parents[3] / 'data' / 'us_census_places.tsv.gz'
 
-#: How a census area that is not a place is named, where its name says so: a
-#: county division, a census area or subarea, an unorganized territory.
-NOT_A_PLACE = re.compile(
-    r'\b(?:CCD|Census County Division|Census Subarea|Census Area|Unorganized Territory)$', re.IGNORECASE)
+#: How much larger than the Census has it an outline in OSM may be and be
+#: that CDP: drawn in 2008, redrawn since. A county division named as the
+#: CDP in it is ten to a hundred times its size.
+CENSUS_AREA_TIMES = 3
+CENSUS_AREA_SLACK_KM2 = 5
+
+KM_PER_DEGREE = 111.32
+
+
+@functools.lru_cache(maxsize=1)
+def census_places():
+    """The designated places on the Census Bureau's list, by name folded: ``[(Point, km2)]``."""
+    places = defaultdict(list)
+    with gzip.open(CENSUS_PLACES, 'rt', encoding='utf-8') as rows:
+        for row in rows:
+            if row.startswith(('#', 'state\t')):
+                continue
+            _state, name, lat, lon, km2 = row.rstrip('\n').split('\t')
+            places[fold(name)].append((Point(float(lon), float(lat)), float(km2)))
+    return dict(places)
 
 #: A census area tagged as a district is one: see BaseImporter._is_district.
 #: Not neighbourhood, which no import takes as an area: a CDP so tagged is a
@@ -103,9 +124,7 @@ class UnitedStatesImporter(AdminLevelImporter):
 
     #: the state relation is found by its ISO 3166-2 code, which the parse
     #: would otherwise drop
-    whitelist_tags = AdminLevelImporter.whitelist_tags + ['ISO3166-2', 'border_type',
-                                                          # what says a census area is a place
-                                                          'gnis:feature_id', 'source']
+    whitelist_tags = AdminLevelImporter.whitelist_tags + ['ISO3166-2', 'border_type']
     #: a designated place drawn as a way may say only boundary=census
     way_keys_of_interest = AdminLevelImporter.way_keys_of_interest + ('boundary',)
 
@@ -159,8 +178,9 @@ class UnitedStatesImporter(AdminLevelImporter):
     @classmethod
     def _is_census_designated_place(cls, tags):
         """
-        A census-designated place that is not tagged as the ones always
-        taken, ``boundary=census`` with ``place``.
+        What may be a census-designated place that is not tagged as the ones
+        always taken, ``boundary=census`` with ``place``: _keeps_place takes
+        only those on the Census Bureau's list.
 
         Of the country's 5,330 boundary=census relations, 1,139 say place;
         the rest were in no pack, and of the towns GeoNames has and the packs
@@ -168,29 +188,26 @@ class UnitedStatesImporter(AdminLevelImporter):
         Florence-Graham (63,000), Marlboro NJ, Kendall West, Security-Widefield
         (the GeoNames review, 2026-12-26). They are drawn:
 
-        * as ``boundary=census``, with a border_type of a designated place;
-          or with none, and a GNIS id or the TIGER import's places as its
-          source. Not a county division or a tribal tract: Hawaii's
+        * as ``boundary=census``, with a border_type of a designated place
+          or none -- not a county division or a tribal tract. Hawaii's
           districts, Hamakua or South Kona, a sixth of the island each, are
-          boundary=census with no border_type and neither, and were places;
+          boundary=census with no border_type too: the list leaves them out;
         * as ``boundary=statistical``, with a border_type of a designated
           place (Maryland's, Connecticut's);
         * by the TIGER import of 2008, as ``boundary=administrative`` with no
           admin_level, ``place=locality`` or such a border_type.
 
-        With a name that is not a county division's or the like. Not one
-        tagged as a district (suburb, quarter), which is imported as one. An administrative one with an admin_level is what its
+        With a name. Not one tagged as a district (suburb, quarter), which is
+        imported as one. An administrative one with an admin_level is what its
         level makes it: a place at 8, a neighbourhood at 10.
         """
-        if not tags.get('name') or NOT_A_PLACE.search(tags['name']):
+        if not tags.get('name'):
             return False
         if tags.get('place') in DISTRICT_PLACES:
             return False
         boundary, border_type = tags.get('boundary'), tags.get('border_type')
         if boundary == CENSUS:
-            if border_type is None:
-                return 'gnis:feature_id' in tags or TIGER_PLACES in (tags.get('source') or '')
-            return border_type in CDP_BORDER_TYPES
+            return border_type is None or border_type in CDP_BORDER_TYPES
         if boundary == 'statistical':
             return border_type in CDP_BORDER_TYPES
         if boundary == 'administrative' and 'admin_level' not in tags:
@@ -210,7 +227,19 @@ class UnitedStatesImporter(AdminLevelImporter):
 
     def _keeps_place(self, kind, osm_id, tags, border):
         """
-        A designated place only where OSM has no town of its name there: the
+        A designated place only where the Census Bureau's list has a CDP of
+        its name, its point in or by the outline, and the outline not more
+        than three times its area -- the user's choice of 2026-12-27, as the
+        tags alone took Hawaii's districts, a county division with a GNIS
+        id, an outline the TIGER import drew in 2008 of a CDP a city has
+        since taken in. Florence-Graham is on the list, Hamakua is not, and
+        the Pahrump CCD is twice the Pahrump CDP's size and more.
+
+        What is left out here and is in the database from an earlier run --
+        an update, by locations_update -- is flagged merged in before_merge:
+        nothing is deleted, and the town of its name is the place.
+
+        And only where OSM has no town of its name there: the
         user's choice of 2026-12-26. Claymont, Delaware is a town's point
         inside the Claymont CDP, and stays the place it was; the CDP is
         left out. A town is what the import takes as a place in the state,
@@ -228,7 +257,17 @@ class UnitedStatesImporter(AdminLevelImporter):
         """
         if not self._is_designated(kind, tags):
             return True
+        if self._is_designated_place_kept(kind, osm_id, tags, border):
+            return True
+        if not hasattr(self, '_left_out'):
+            self._left_out = {'relation': set(), 'way': set()}
+        self._left_out[kind].add(osm_id)
+        return False
+
+    def _is_designated_place_kept(self, kind, osm_id, tags, border):
         name = self._town_name(tags.get('name'))
+        if not self._on_the_census_list(name, border):
+            return False
         inner = border.point_on_surface
         for kind_, geometry in self._towns().get(name, ()):
             if kind_ == 'point':
@@ -241,6 +280,28 @@ class UnitedStatesImporter(AdminLevelImporter):
             if key < first and spelling != tags.get('name') and self._overlap(border, inner, geometry):
                 return False
         return True
+
+    def _census_places(self):
+        return census_places()
+
+    def before_merge(self):
+        """
+        The designated places left out this run that an earlier one wrote
+        are flagged merged, so the town of their name is the place and
+        _merge_places does not fold its point into them. Not undone: an
+        update never undoes a merge.
+        """
+        super().before_merge()
+        for kind, osm_ids in getattr(self, '_left_out', {}).items():
+            if osm_ids:
+                # by OSM id alone, as the import writes them: a CDP lies in one state
+                Place.objects.filter(is_merged=False, **{kind + '_osm_id__in': osm_ids}).mark_as_merged()
+
+    def _on_the_census_list(self, name, border):
+        km2 = border.area * KM_PER_DEGREE ** 2 * math.cos(math.radians(border.centroid.y))
+        return any(border.distance(point) <= self.SAME_SPOT
+                   and km2 <= CENSUS_AREA_TIMES * census_km2 + CENSUS_AREA_SLACK_KM2
+                   for point, census_km2 in self._census_places().get(name, ()))
 
     def _overlap(self, border, inner, other):
         return border.distance(other.point_on_surface) <= self.SAME_SPOT or other.intersects(inner)

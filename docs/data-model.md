@@ -229,17 +229,27 @@ A US town with no government of its own has no administrative boundary.
 The Census Bureau draws one, a census-designated place (CDP), and many such
 towns are known by it: Florence-Graham, Security-Widefield, Kendall West.
 Those tagged `boundary=census` with `place` have always been places. The
-others are places too where OSM has no town of their name there:
-- `boundary=census` with a `border_type` of a designated place, or with none
-  and a GNIS id or the TIGER import's places as its `source`. A county
-  division or a tribal tract is not one, nor is an area named as one ("…
-  CCD", "… Census Subarea"); nor are Hawaii's districts, which are
-  boundary=census with neither. One tagged as a district (`place=suburb`,
-  `quarter`) is imported as a district;
+others are places too, where the Census Bureau's own list has a CDP of
+their name there and OSM has no town of their name there. They are drawn
+as:
+- `boundary=census` with a `border_type` of a designated place, or with
+  none. A county division or a tribal tract is not one. One tagged as a
+  district (`place=suburb`, `quarter`) is imported as a district;
 - `boundary=statistical` with a `border_type` of a designated place
   (Maryland's, Connecticut's);
 - the TIGER import's closed ways of 2008, `boundary=administrative` with
   `place=locality` and no `admin_level`.
+
+The list is the Census Bureau's Gazetteer of places, a work of the US
+government in the public domain: 12,523 CDPs, each with its internal point
+and area, in `data/us_census_places.tsv.gz`, written by
+`scripts/us_census_places.py` (the 2023 one; write it again after a
+census). An outline is the CDP when the list has one of its name (" CDP"
+after it or not) whose point is in or within about 50 m of it, and the
+outline is not more than three times its area and 5 km². Tags alone took
+Hawaii's districts (Hamakua, South Kona, a sixth of an island each), a
+county division of a CDP's name, and an outline the TIGER import drew in
+2008 of a CDP a city has taken in since.
 
 "No town of their name there" means that nothing the import takes as a place
 in the state, but another designated place, has the same name written any
@@ -257,6 +267,11 @@ a place, so the Marlboro CDP is.
 
 One CDP drawn twice under two spellings ("Kukuihaele" and "Kukuihaele CDP")
 is taken once, the relation over the way.
+
+An update (`locations_update`) flags a CDP an earlier run imported, and this
+one leaves out, as merged: once OSM has the town's point, the point is the
+place. It is not undone if the town goes away again; no update undoes a
+merge.
 
 ## Districts without a border
 
