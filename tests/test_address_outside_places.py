@@ -243,3 +243,33 @@ class TestASecondRun:
         assert first['in a bordered place'] == (WEST, [['Region', 'region']], [['Gmina', 'gmina']])
         self.recalculate(world)
         assert {what: ancestry(house) for what, house in houses.items()} == first
+
+    def test_one_its_street_placed_stays(self, world):
+        """
+        A street with a country and no place, the house across the border:
+        a fresh build keeps the street's country, and so does every run.
+        """
+        Street.objects.create(
+            name='Graniczna', slug='graniczna', center=Point(19.9995, 50.6),
+            lines=MultiLineString(LineString((19.999, 50.6), (19.9999, 50.6))),
+            country=WEST, countrysubarea=[['Region', 'region']], place=[])
+        house = address_at(20.0003, 50.6, street_name='Graniczna')
+        Denorm.update_address_street_field()
+        Denorm.place_addresses_outside_places()
+        house.refresh_from_db()
+        assert pairs(house.country) == WEST
+        assert pairs(house.countrysubarea) == [['Region', 'region']]
+        assert pairs(house.place) == []
+
+    def test_a_scoped_run_keeps_it_in_its_country(self, world):
+        """On the border of two: the tile of the country being rebuilt."""
+        from django_osm_locations.utils.recalc_scope import RecalcScope
+        east = Country.objects.get(slug='eastland')
+        house = address_at(20.0, 50.7)
+        RecalcScope.build(east, [Address])
+        try:
+            Denorm.place_addresses_outside_places()
+        finally:
+            RecalcScope.clear()
+        house.refresh_from_db()
+        assert pairs(house.country) == EAST

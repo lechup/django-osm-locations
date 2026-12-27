@@ -977,7 +977,13 @@ class Command(BaseCommand):
         An address with a country and no place too, as in the street link:
         what a second recalculation leaves of one outside every place. It is
         placed as on a fresh build, by the tile's country, so a second run
-        gives what the first gave.
+        gives what the first gave -- unless the street link has just placed
+        it, by a street with no place: that one keeps the street's country,
+        as on a fresh build.
+
+        Where two borders overlap, the tile of the country a scoped run
+        rebuilds, which would otherwise lose the address from its index, and
+        else the lowest id: the same one on every run.
         """
         return """
             UPDATE "locations_address" AS a SET
@@ -992,14 +998,15 @@ class Command(BaseCommand):
                             THEN ARRAY[ARRAY[p.name, p.slug]]::varchar[] END AS place
                 FROM (
                     SELECT * FROM "locations_address" a2
-                    WHERE ({unplaced} OR {placeless}) AND a2.center IS NOT NULL{scope}
+                    WHERE ({unplaced} OR ({placeless} AND {unlinked}))
+                      AND a2.center IS NOT NULL{scope}
                     OFFSET 0
                 ) a2
                 CROSS JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
                     WHERE t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
                     -- where two borders overlap, the same one on every run
-                    ORDER BY t.country_id
+                    ORDER BY {scoped_first}t.country_id
                     LIMIT 1
                 ) t
                 JOIN "locations_country" c ON c.id = t.country_id
@@ -1030,6 +1037,9 @@ class Command(BaseCommand):
             ) AS x
             WHERE a.id = x.id;
         """.format(unplaced='{} IS NULL'.format(assigned('a2')), placeless=placeless('a2'),
+                   unlinked=cls.UNLINKED,
+                   scoped_first='t.country_id <> {}, '.format(int(RecalcScope.country.pk))
+                   if RecalcScope.active() else '',
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
 
