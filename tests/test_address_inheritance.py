@@ -92,6 +92,81 @@ class TestWhatAnAddressInherits:
         assert ['Big', 'big'] in named
         assert ['Small', 'small'] not in named
 
+    def test_a_merged_place_stands_for_the_one_it_went_into(self, hierarchy):
+        """
+        Small folded into Big, a town drawn twice: it keeps its border, and as
+        the smaller it was the address's place, under a slug no indexed place
+        carries.
+        """
+        _, _, big, small = hierarchy
+        small.mark_as_merged(into=big)
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        named = [list(pair) for pair in address.place]
+        assert ['Big', 'big'] in named
+        assert ['Small', 'small'] not in named
+
+    def test_where_it_reaches_past_that_one_as_it_was(self, hierarchy):
+        """
+        Merged for its centre on the other's border: the houses past it are not
+        in the other's country subarea, nor its streets, so they keep the place.
+        """
+        _, _, big, small = hierarchy
+        small.border = square(21.5, 51.5, 1)
+        small.countrysubarea = [['Elsewhere', 'elsewhere']]
+        small.save(update_fields=['border', 'countrysubarea'])
+        small.mark_as_merged(into=big)
+        inside, past = address_at(21.7, 51.7), address_at(22.2, 52.2)
+        Denorm.inherit_address_ancestry_from_place()
+        inside.refresh_from_db()
+        past.refresh_from_db()
+        assert ['Big', 'big'] in [list(pair) for pair in inside.place]
+        assert ['Small', 'small'] in [list(pair) for pair in past.place]
+        assert ['Elsewhere', 'elsewhere'] in [list(pair) for pair in past.countrysubarea]
+
+    def test_only_its_name_and_slug(self, hierarchy):
+        """
+        Big spans two regions and has its centre's; the house in Small, in the
+        other, keeps Small's -- and a place sized between the two does not win
+        over Small's size, nor lose to Big's.
+        """
+        _, _, big, small = hierarchy
+        big.countrysubarea = [['Region', 'region'], ['North', 'north']]
+        big.save(update_fields=['countrysubarea'])
+        small.countrysubarea = [['Region', 'region'], ['South', 'south']]
+        small.save(update_fields=['countrysubarea'])
+        small.mark_as_merged(into=big)
+        Place.objects.create(
+            name='Middle', slug='middle', border=square(20, 50, 1.5), area=2.25,
+            country=[['Testland', 'testland']], countrysubarea=[['Region', 'region']])
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert [list(pair) for pair in address.place] == [['', ''], ['Big', 'big']]
+        assert [list(pair) for pair in address.countrysubarea] == [['Region', 'region'], ['South', 'south']]
+
+    def test_a_smaller_place_inside_still_wins(self, hierarchy):
+        """What the merged one went into does not take what it held over the others."""
+        country, _, big, small = hierarchy
+        tiny = Place.objects.create(
+            name='Tiny', slug='tiny', border=square(20.4, 50.4, 0.2), area=0.04,
+            country=[['Testland', 'testland']], countrysubarea=[['Region', 'region']])
+        small.mark_as_merged(into=big)
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert [list(pair) for pair in address.place] == [['', ''], ['Tiny', 'tiny']]
+
+    def test_one_merged_into_nothing_is_as_it_was(self, hierarchy):
+        """A British place retired as a country subarea: nothing to stand for."""
+        _, _, big, small = hierarchy
+        small.mark_as_merged()
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert ['Small', 'small'] in [list(pair) for pair in address.place]
+
     def test_the_first_element_is_the_real_ancestor(self, hierarchy):
         """
         No placeholder any more: element [1] is the country itself, which is
