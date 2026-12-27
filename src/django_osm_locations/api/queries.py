@@ -470,10 +470,11 @@ def postcode_forms(postcodes, other_readings=True):
     addresses have 2614 where L-2614 was typed.
 
     Five digits typed with the letters of a country that does not write
-    them bare are read as it writes them, PL-31019 as 31-019, CZ-11000 as
-    110 00; typed bare, as each of them may (``other_readings``). Without
-    ``other_readings``, only as typed and as its letters' country writes it:
-    PL-10115 is Olsztyn's 10-115, and Berlin's 10115 is another reading.
+    them bare are read as it writes them, and only so: PL-10115 is Olsztyn's
+    10-115 and not Berlin's 10115, CZ-11000 Prague's 110 00. Typed bare,
+    they are read as each of those countries writes them as well
+    (``other_readings``); typed as one of them writes them, 111 51 or
+    31-019, as that alone.
     """
     forms = set()
     for typed in postcodes:
@@ -481,10 +482,11 @@ def postcode_forms(postcodes, other_readings=True):
             letters = COUNTRY_PREFIX.match(code)
             country = letters.group(1).upper() if letters else None
             bare = code[letters.end():] if letters else code
-            five = bool(re.fullmatch(r'\d{5}', bare.replace(' ', '')))
+            # typed as five digits: 111 51 and 31-019 are each one country's already
+            five = bool(re.fullmatch(r'\d{5}', bare))
             # its country's own way of writing it, where that is not bare
             own = FIVE_DIGIT_READINGS.get(country) if five else None
-            for form in ((code, bare) if other_readings or not own else (code,)):
+            for form in (code,) if own else (code, bare):
                 forms.update({form, form.replace(' ', '')})
                 squeezed = form.replace(' ', '')
                 if BRITISH.fullmatch(squeezed) or EIRCODE.fullmatch(squeezed):

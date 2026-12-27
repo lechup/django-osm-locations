@@ -76,11 +76,14 @@ class TestItsReadings:
 
     @pytest.mark.parametrize('typed,own,other', [('PL-10115', '10-115', '10115'),
                                                  ('S-11151', '111 51', '11151')])
-    def test_as_typed_is_as_its_letters_country_writes_it(self, typed, own, other):
-        """PL-10115 is Olsztyn's, and Berlin's 10115 another reading."""
-        forms = postcode_forms([typed], other_readings=False)
-        assert own in forms and other not in forms
-        assert other in postcode_forms([typed])
+    def test_and_only_so(self, typed, own, other):
+        """PL-10115 is Olsztyn's, and not Berlin's 10115: in the filter too."""
+        for forms in (postcode_forms([typed], other_readings=False), postcode_forms([typed])):
+            assert own in forms and other not in forms
+
+    @pytest.mark.parametrize('typed,not_read', [('111 51', '11-151'), ('31-019', '310 19')])
+    def test_typed_as_one_country_writes_them_they_are_its(self, typed, not_read):
+        assert not_read not in postcode_forms([typed])
 
     @pytest.mark.parametrize('typed,read,not_read', [
         ('PL-31019', '31-019', '310 19'), ('pl-31019', '31-019', '310 19'), ('S-11151', '111 51', '11-151'),
@@ -257,6 +260,15 @@ class TestTheView:
         named, coded = asked[0][1]
         assert not by_postcode(named) and by_postcode(coded)
 
+    def test_but_not_a_name_that_has_them_in_pieces(self, view):
+        """D-10115 is no house numbered 10115 in Dallas, by d and 10115."""
+        found, _ = view('D-10115', [hit('Main Street 10115', 'addresses')], [hit('Mitte', 'place-subareas')])
+        assert found == ['Mitte']
+
+    def test_a_road_is_the_name_that_has_it_whole(self, view):
+        found, _ = view('A-7052', [hit('A-7052', 'streets')], [hit('Müllendorf', 'places')])
+        assert found == ['A-7052']
+
     def test_and_are_a_name_where_one_has_them(self, view):
         """Rewolucji 1905 Roku, and not the places of a postcode 1905."""
         found, asked = view('1905', [hit('Rewolucji 1905 Roku', 'streets')], [hit('Gland', 'places')])
@@ -375,10 +387,31 @@ class TestTheRecalculation:
 
     def test_unless_they_are_the_postcodes_own(self, world):
         """Luxembourg's 1420 is 230 of the city's 25,000 houses, and every house of 1420."""
-        houses(world['westland'], '32-001', 300)
-        houses(world['westland'], '32-099', 2)
+        houses(world['westland'], '32-001', 6000)
+        houses(world['westland'], '32-099', 55)
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001', '32-099']
+
+    def test_but_not_the_code_of_a_streets_piece(self, world):
+        """Amsterdam would carry 26,000 of 1012 LG's kind."""
+        houses(world['westland'], '32-001', 400)
+        houses(world['westland'], '1012 LG', 3)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    def test_and_the_most_carried_so_many(self, world, monkeypatch):
+        monkeypatch.setattr(Denorm, 'POSTCODES_MOST', 2)
+        for code, count in (('32-001', 5), ('32-002', 4), ('32-003', 3)):
+            houses(world['westland'], code, count)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001', '32-002']
+
+    def test_a_country_from_the_second_where_the_first_is_empty(self, world):
+        """An older walk left ['',''] in element 1 of what it placed."""
+        houses(world['westland'], '32-001', 2)
+        Address.objects.update(country=[['', ''], ['Westland', 'westland']])
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
 
     def test_two_are_not(self, world):
         houses(world['westland'], '32-001', 120)

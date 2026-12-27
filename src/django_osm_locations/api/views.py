@@ -198,13 +198,18 @@ class SearchView(APIView):
             # year in a street's name or the start of an address being typed:
             # "1600" is Pennsylvania Avenue's before it is Fredrikstad's; and
             # A-7052 is a road of Andalusia before it is Müllendorf's. Asked
-            # both ways at once, and a postcode only where no name has them.
+            # both ways at once, and a postcode only where no name has them
+            # whole: the name search finds D-10115 in a house numbered 10115
+            # in Dallas, by d and 10115, and L-1420 in Łącko 1420.
             named, coded = (client.msearch(body=[
                 dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), body,
                 {'index': ','.join(aliases), 'ignore_unavailable': True}, by_postcode,
             ]).get('responses') or [{}, {}])[:2]
             named = None if 'error' in named else named
-            if (named is None or not total_of(named)) and 'error' not in coded and total_of(coded):
+            has_them = bool(named) and total_of(named) and found_as_typed(
+                params['q'], ((named.get('hits') or {}).get('hits') or [{}])[0].get('_source') or {},
+                languages)
+            if not has_them and 'error' not in coded and total_of(coded):
                 result = coded
         elif by_postcode:
             # a postcode alone: what carries it, as a postcode is no name. Its

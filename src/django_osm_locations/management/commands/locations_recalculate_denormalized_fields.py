@@ -2181,6 +2181,15 @@ class Command(BaseCommand):
     #: under 1% of the city's houses, are every house of the second.
     POSTCODE_SHARE = 0.01
     POSTCODE_CODE_SHARE = 0.01
+    #: The houses a postcode needs for the second: a code of a street's piece
+    #: -- Britain's SW1A 1AA, the Netherlands' 1012 LG, an Eircode, a house's
+    #: own -- is its street's and its houses', and not Amsterdam's, which
+    #: would carry 26,000 of them.
+    POSTCODE_CODE_HOUSES = 50
+    #: And the most any one carries, the most carried first, whatever the
+    #: country's postcodes are like: each is in its document and on its
+    #: detail endpoint.
+    POSTCODES_MOST = 1000
 
     #: What carries the postcodes of its addresses, and the address's array
     #: that names it.
@@ -2197,12 +2206,13 @@ class Command(BaseCommand):
         the postcode, the most carried first. One in the country of the
         address, since a slug is unique within a country, and one carried by
         POSTCODE_SHARE of its houses with a postcode, or by POSTCODE_CODE_SHARE
-        of the country's houses with the postcode. Written only where it
+        of the country's houses with the postcode where it has
+        POSTCODE_CODE_HOUSES; POSTCODES_MOST at most. Written only where it
         changes.
         """
         return """
             WITH carried AS (
-                SELECT coalesce(a.country[1][2], '') AS country, u.slug, a.postcode, count(*) AS houses
+                SELECT coalesce({country}, '') AS country, u.slug, a.postcode, count(*) AS houses
                 FROM "locations_address" a
                 -- the slug of each: a place in a town, or a district in another
                 CROSS JOIN LATERAL unnest(a.{field}[:][2:2]) AS u(slug)
@@ -2210,27 +2220,31 @@ class Command(BaseCommand):
                 GROUP BY 1, 2, 3
             ), coded AS (
                 -- the houses of the country that carry each postcode
-                SELECT coalesce(a.country[1][2], '') AS country, a.postcode, count(*) AS houses
+                SELECT coalesce({country}, '') AS country, a.postcode, count(*) AS houses
                 FROM "locations_address" a
                 WHERE NOT a.is_merged AND a.postcode <> ''{address_scope}
                 GROUP BY 1, 2
             ), kept AS (
-                SELECT c.country, c.slug, array_agg(c.postcode ORDER BY c.houses DESC, c.postcode) AS codes
+                SELECT c.country, c.slug,
+                       (array_agg(c.postcode ORDER BY c.houses DESC, c.postcode))[1:%(most)s] AS codes
                 FROM (
                     SELECT c.*, sum(houses) OVER (PARTITION BY country, slug) AS every
                     FROM carried c
                 ) c
                 JOIN coded d ON d.country = c.country AND d.postcode = c.postcode
-                WHERE c.houses >= %(share)s * c.every OR c.houses >= %(code_share)s * d.houses
+                WHERE c.houses >= %(share)s * c.every
+                   OR (c.houses >= %(code_share)s * d.houses AND d.houses >= %(code_houses)s)
                 GROUP BY c.country, c.slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
             FROM "locations_{model}" AS t2
-            LEFT JOIN kept k ON k.slug = t2.slug AND k.country = coalesce(t2.country[1][2], '')
+            LEFT JOIN kept k ON k.slug = t2.slug AND k.country = coalesce({row_country}, '')
             WHERE t.id = t2.id AND NOT t2.is_merged{scope}
               AND t.postcodes IS DISTINCT FROM coalesce(k.codes, ARRAY[]::varchar[])
         """.format(model=model_name, field=field, address_scope=RecalcScope.sql('address', 'a'),
-                   scope=RecalcScope.sql(model_name, 't2'))
+                   scope=RecalcScope.sql(model_name, 't2'),
+                   # from element 2 where an older walk left ['',''] in 1
+                   country=assigned('a'), row_country=assigned('t2'))
 
     @classmethod
     def update_postcodes(cls):
@@ -2239,7 +2253,8 @@ class Command(BaseCommand):
             print("{} - the postcodes its addresses carry...".format(model_name))
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
-                               {'share': cls.POSTCODE_SHARE, 'code_share': cls.POSTCODE_CODE_SHARE})
+                               {'share': cls.POSTCODE_SHARE, 'code_share': cls.POSTCODE_CODE_SHARE,
+                                'code_houses': cls.POSTCODE_CODE_HOUSES, 'most': cls.POSTCODES_MOST})
                 print("  {} rows changed".format(cursor.rowcount))
 
     @classmethod
