@@ -490,3 +490,8 @@ replaced, until a person decides.
 Published packs are derived from OpenStreetMap and carry ODbL's attribution
 and share-alike obligations — see [the licence](../README.md#license). That is
 separate from this package's own BSD-3 licence, which covers the code.
+
+Poland's packs hold the houses OSM has not from PRG, the national register of
+addresses (see [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)),
+whose data GUGiK gives free of charge and of any licence, for any use; their
+release notes name it, "PRG, GUGiK".

@@ -1,0 +1,78 @@
+"""
+A country's own register of addresses, beside OSM's.
+
+OSM's addresses are where somebody mapped them, and Poland's register holds
+the houses nobody has mapped yet: 493,238 of PRG's 8,624,700 points had no
+OSM address in the extract of 2026-12-26, 65,000 of them with none within
+100 m. A register adds those, and gives a postcode to an OSM address that has
+none; it changes nothing else OSM has, and OSM's row stands for the house
+wherever both have it.
+
+A country's importer names its registers (``BaseImporter.registries``). The
+import downloads each with the extract, before anything is read, and adds its
+addresses once OSM's are written; ``locations_add_registry_addresses`` adds
+them again to a database already imported. LOCATIONS_REGISTRY_ADDRESSES =
+False leaves every register out.
+"""
+import os
+
+from django.conf import settings
+
+from ..conf import get_data_dir
+
+
+def enabled():
+    return bool(getattr(settings, 'LOCATIONS_REGISTRY_ADDRESSES', True))
+
+
+class Registry:
+    #: What an address it added carries in ``registry_id`` before its own id.
+    code = ''
+    #: Who publishes it, as an attribution names it.
+    attribution = ''
+    url = ''
+    #: Where it is kept, in the data directory.
+    file_name = ''
+
+    @classmethod
+    def path(cls):
+        return os.path.join(get_data_dir(), 'registries', cls.file_name)
+
+    @classmethod
+    def ensure(cls, update=False, say=print):
+        """
+        The register's file, downloaded where it is not in the data directory,
+        or again with ``update``: as an extract is, whole or not at all.
+        """
+        from ..utils.download import download_extract
+
+        path = cls.path()
+        if update or not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            download_extract(cls.url, path, say=say, data_dir=get_data_dir())
+        return path
+
+    @classmethod
+    def add_addresses(cls, importer, say=print):
+        """Add to ``importer``'s country the addresses OSM does not have."""
+        raise NotImplementedError
+
+
+def known():
+    """Every country's registers, by their codes."""
+    from ..management.commands.importers import registry as importers
+
+    return {registry.code: registry for importer in importers().values() for registry in importer.registries}
+
+
+def used():
+    """
+    What the release notes of a pack say of the registers its addresses came
+    from: '' where none did.
+    """
+    from ..models import Address
+
+    found = [registry for code, registry in sorted(known().items())
+             if Address.objects.filter(registry_id__startswith=code + ':').exists()]
+    return '\n'.join('Addresses OSM does not have from {}: {}.'.format(registry.attribution, registry.url)
+                     for registry in found)

@@ -58,6 +58,8 @@ importers = [
     "requests>=2.25",
     "Shapely>=1.8",
     "osmium>=3.6",
+    # Poland's register of addresses is a shapefile (registries.prg)
+    "pyogrio>=0.7",
 ]
 
 # Loading a coastline for locations_clip_borders_to_land. pyogrio bundles

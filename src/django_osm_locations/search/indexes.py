@@ -238,6 +238,8 @@ ADDRESS_PROPERTIES = {
     'street_name': {'type': 'keyword'},
     'settlement_name': {'type': 'keyword'},
     'postcode': {'type': 'keyword'},
+    # the register that added it, OSM having none: see registries
+    'registry': {'type': 'keyword'},
     PLACE_POPULATION: {'type': 'long'},
     # The slug the house shared with others, where it did: see
     # utils.shared_slugs. The detail endpoint names them all when asked for it.
@@ -551,6 +553,7 @@ class LocationIndex:
             doc['street_name'] = obj.street_name or None
             doc['settlement_name'] = obj.settlement_name or None
             doc['postcode'] = obj.postcode or None
+            doc['registry'] = (getattr(obj, 'registry_id', '') or '').partition(':')[0] or None
             # told apart from others that had it: see utils.shared_slugs
             derived = obj.slugify[:255]
             doc[SHARED_SLUG] = derived if obj.slug != derived else None

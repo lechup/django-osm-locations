@@ -2036,12 +2036,12 @@ class Command(BaseCommand):
         Python: see utils.duplicates.
         """
         return """
-            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode
+            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode, registered
             FROM (
                 SELECT id, {slug} AS slug,
                        CASE WHEN {unlinked} THEN street_name ELSE '' END AS named,
                        center, (way_osm_id IS NOT NULL OR relation_osm_id IS NOT NULL) AS outline,
-                       postcode,
+                       postcode, registry_id <> '' AS registered,
                        count(*) OVER (PARTITION BY {slug},
                                       CASE WHEN {unlinked} THEN street_name ELSE '' END) AS n
                 FROM "locations_address" a2
@@ -2073,9 +2073,12 @@ class Command(BaseCommand):
                     continue
                 rows_ = [group[i] for i in members]
                 outlines = [row[5] for row in rows_]
-                stays = rows_[keeper(outlines)]
-                lon, lat = merged_center([(row[3], row[4]) for row in rows_], outlines)
-                kept.append((stays[0], lon, lat, merged_postcode([row[6] for row in rows_])))
+                # a register's row stands for no house OSM has (registries)
+                registered = [bool(row[7]) if len(row) > 7 else False for row in rows_]
+                stays = rows_[keeper(outlines, registered)]
+                lon, lat = merged_center([(row[3], row[4]) for row in rows_], outlines, registered)
+                kept.append((stays[0], lon, lat,
+                             merged_postcode([row[6] for row in rows_], registered)))
                 merged.extend((row[0], stays[0]) for row in rows_ if row is not stays)
         return kept, merged
 

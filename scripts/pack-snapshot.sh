@@ -79,6 +79,11 @@ tar -C "$PARENT" -cf - "$NAME" \
 # What built it, for the notes: the same code that exported it, as the pack's
 # own metadata says (locations_import_snapshot --list shows that too).
 BUILT=$("${PYTHON:-python3}" -c 'import django_osm_locations as p; print("Built with django-osm-locations {}; needs django-osm-locations {} or later to load.".format(p.__version__, p.PACKS_LOAD_WITH))' 2>/dev/null || true)
+# The registers its database's addresses came from besides OSM (registries):
+# named where it is still there to ask, as the country's build leaves it.
+REGISTERS=$("${PYTHON:-python3}" -c 'import django; django.setup()
+from django_osm_locations.registries import used
+print(used())' 2>/dev/null || true)
 
 echo
 du -ch "$OUTPUT/$SNAPSHOT".tar.gz.part* | tail -1
@@ -101,5 +106,6 @@ Download every part, check them, and restore:
 Countries merge: load another one afterwards and both are searched together.
 
 Derived from OpenStreetMap data and published under the Open Database
-License. © OpenStreetMap contributors.
+License. © OpenStreetMap contributors.${REGISTERS:+
+$REGISTERS}
 NOTES

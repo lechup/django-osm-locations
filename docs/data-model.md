@@ -385,6 +385,43 @@ a file edited by hand or an Overpass export, they are left out with a warning;
 `osmium sort` makes it one. Packs built before 0.4.28 have no addresses on
 relations.
 
+### Addresses from a country's register
+
+OSM's addresses are where somebody mapped them. A country's register of
+addresses holds the houses nobody has mapped yet, and the import adds them
+once OSM's are written; so far Poland's, the address points of PRG
+(Państwowy Rejestr Granic, GUGiK). Of its 8,624,700 points of 2026-12-23,
+493,238 (5.7%) had no OSM address, 65,000 of them none within 100 m.
+
+A house is in both more often than not, under names written two ways. A
+point is OSM's house where an OSM address has its town, street and number
+within a kilometre — the street as OSM would begin it, `Floriańska` for
+`ul. Floriańska`, `Aleja Róż` for `al. Róż` — or, failing that, its number
+within 50 m under another name: OSM's `Tadeusza Kościuszki` for PRG's
+`Kościuszki`, `Generała Józefa Bema` for `gen. Józefa Bema`. Those change
+nothing OSM has but a missing postcode: an OSM house without one takes the
+register's, where the names agree or OSM's is the name it gives the
+register's street.
+
+The rest are added, as OSM would tag them, and each street named as OSM
+names it: the name most of the street's houses OSM has carry, where it has
+the word the register's ends with (not `Leśna` for `Polna`, the corner
+house numbered 5 on both); where OSM has none of its houses, the OSM street
+within 100 m of them whose name and the register's each end in a word of the
+other (`Generała Józefa Bema`, not `Polna Boczna` for `Polna`); otherwise
+the register's, begun as OSM begins it.
+A house without a street hangs on its town or village, as `addr:place` does.
+Each carries `registry_id`, the register's code and its id for the point,
+`PRG:<id>`, and the import replaces them all each time. Where the
+recalculation finds one house twice, OSM's row stands for it, where OSM puts
+it and with OSM's postcode.
+
+The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
+extract, before the extract is read, and like it again only with
+`--update`. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
+`locations_add_registry_addresses <country>` adds a country's to a database
+already imported, before its recalculation.
+
 How addresses are searched and ordered is in the [API](api.md#addresses).
 
 ## Population

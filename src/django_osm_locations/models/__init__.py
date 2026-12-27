@@ -183,6 +183,10 @@ class Address(LocationMergableBase, LocationBase, LocationOSMBase):
     #: 0.2% with no digit to lead with, "Unit 10", "Inside WH Smith" -- sorts
     #: last. See BaseImporter._house_number_sort_key for what it covers.
     house_number_sort = models.IntegerField(null=True, blank=True, db_index=True)
+    #: Where a country's register added the house, OSM having none: the
+    #: register's code and its id for it, ``PRG:<id>``. Empty for OSM's. See
+    #: django_osm_locations.registries.
+    registry_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
 
     denorm_fields = ('country', 'countrysubarea', 'place', 'placesubarea', 'street')
     country = DenormArrayField(max_length=255)

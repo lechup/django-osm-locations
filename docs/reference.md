@@ -24,6 +24,7 @@ needs one, as the last column says.
 | `LOCATIONS_SHOW_PROGRESS` | `None`: when stderr is a terminal | draw progress bars always (`True`) or never (`False`) |
 | `LOCATIONS_LAND_POLYGONS_TABLE` | `None` | the table of land polygons the clip reads and `locations_load_land_polygons` writes; needed to clip borders |
 | `LOCATIONS_WIKIDATA_POPULATION` | `True` | `False` turns off the Wikidata population step of `locations_recalculate_all` |
+| `LOCATIONS_REGISTRY_ADDRESSES` | `True` | `False` leaves out the addresses a country's register adds, Poland's PRG (see [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)) |
 
 The package also reads `DEBUG` (the long commands turn Django's query log off
 when it is on), `MIDDLEWARE` (the subdomain middleware asks the old-slug
@@ -40,6 +41,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 | Command | What it does |
 |---|---|
 | `locations_import <country>...` | download (if missing) and import extracts; `-u/--update` downloads again, `-i/--import-only` and `-m/--merge-only` run one half, `-r/--repo` another download server |
+| `locations_add_registry_addresses <country>` | add the houses of the country's register OSM has not, and its postcodes to OSM's that have none, to a database already imported, replacing those it added before; `-u/--update` downloads it again. Before the recalculation |
 | `locations_update <country>...` | apply the OSM diffs since the extract, reimport, recalculate and reindex; `-n/--dry-run`, `--max-size` kB per run (102400), `--no-recalculate`, `--no-reindex`, `--replace-all` |
 | `locations_load_land_polygons <shapefile>` | load the coastline's land polygons for the clip; `--table` |
 | `locations_clip_borders_to_land [types]` | trim borders to the coastline; `--country`, `--table`, `--resubdivide`, `--dry-run` |
