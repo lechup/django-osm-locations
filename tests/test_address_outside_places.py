@@ -103,7 +103,7 @@ class TestByBorderAndNearestPlace:
         assert pairs(farm.country) == WEST
 
     def test_an_address_already_placed_is_left_alone(self, world):
-        a = address_at(19.97, 50.5, country=EAST)
+        a = address_at(19.97, 50.5, country=EAST, place=[['Dorf', 'dorf']])
         Denorm.place_addresses_outside_places()
         a.refresh_from_db()
         assert pairs(a.country) == EAST
@@ -159,3 +159,44 @@ class TestCleaningLeavesTheCountry:
         Denorm.clean_denorm_fields_before_update()
         assert xmin(empty.pk) == before[0]
         assert xmin(filled.pk) != before[1]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestASecondRun:
+    """
+    The clean step empties an address's place and country subarea and keeps
+    its country (KEPT_ON_CLEAN): the street link and the nearest place, which
+    filled only an address with no country, left one outside every place
+    with neither on every recalculation after the first -- locations_update's.
+    """
+
+    @staticmethod
+    def recalculate(world):
+        village, road = world
+        Denorm.clean_denorm_fields_before_update()
+        # the walk fills the place and the street again before the addresses
+        Place.objects.filter(pk=village.pk).update(
+            country=WEST, countrysubarea=[['Region', 'region']])
+        Street.objects.filter(pk=road.pk).update(
+            country=WEST, countrysubarea=[['Region', 'region']], place=[['Wioska', 'wioska']])
+        Denorm.inherit_address_ancestry_from_place()
+        Denorm.update_address_street_field()
+        Denorm.place_addresses_outside_places()
+
+    def test_by_its_street(self, world):
+        a = address_at(19.95, 50.5001, street_name='Polna')
+        for _ in range(2):
+            self.recalculate(world)
+            a.refresh_from_db()
+            assert pairs(a.country) == WEST
+            assert pairs(a.countrysubarea) == [['Region', 'region']]
+            assert pairs(a.place) == [['Wioska', 'wioska']]
+
+    def test_by_the_nearest_place(self, world):
+        farm = address_at(19.99, 50.5)
+        for _ in range(2):
+            self.recalculate(world)
+            farm.refresh_from_db()
+            assert pairs(farm.country) == WEST
+            assert pairs(farm.countrysubarea) == [['Region', 'region']]
+            assert pairs(farm.place) == [['Wioska', 'wioska']]

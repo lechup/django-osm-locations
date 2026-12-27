@@ -10,7 +10,7 @@ from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
 from ...utils.recalc_scope import (
     METRES_PER_DEGREE, ORPHAN_METRES, RecalcScope, assigned, cos_lat, flattened, metres_between,
-    within_reach,
+    placeless, within_reach,
 )
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
@@ -798,7 +798,9 @@ class Command(BaseCommand):
     #: overwrites it for every address inside a place, a fresh import has it
     #: empty already, and an address outside every place keeps what the last
     #: run worked out for it. Its place is still emptied -- inheritance
-    #: appends to that one.
+    #: appends to that one -- and its country subarea: the street link and
+    #: the nearest place fill them again for an address with a country but
+    #: no place (PLACELESS), as for one with none.
     KEPT_ON_CLEAN = {'Address': ('country',)}
 
     @classmethod
@@ -910,8 +912,12 @@ class Command(BaseCommand):
         -- which picks rows by country -- left every one of them out. The
         street has an answer for all three: its own, or failing that the
         settlement its addresses name, or the nearest place in its country.
+
+        An address with a country and no place too: a second recalculation
+        emptied its place and country subarea and kept its country
+        (KEPT_ON_CLEAN), and taken for placed it lost the two.
         """
-        unplaced = '{} IS NULL'.format(assigned('a'))
+        unplaced = '({} IS NULL OR {})'.format(assigned('a'), placeless('a'))
         return """
             UPDATE "locations_address" AS a SET
                 street = x.pair,
@@ -965,6 +971,9 @@ class Command(BaseCommand):
         NEAREST_PLACE_KM, as for a street no place contains; the country
         subarea is that place's. An address beyond any place in reach still
         gets its country, so the country's index carries it.
+
+        An address with a country and no place too, as in the street link:
+        what a second recalculation leaves of one outside every place.
         """
         return """
             UPDATE "locations_address" AS a SET
@@ -977,7 +986,7 @@ class Command(BaseCommand):
                        ARRAY[ARRAY[p.name, p.slug]]::varchar[] AS place
                 FROM (
                     SELECT * FROM "locations_address" a2
-                    WHERE {unplaced} AND a2.center IS NOT NULL{scope}
+                    WHERE ({unplaced} OR {placeless}) AND a2.center IS NOT NULL{scope}
                     OFFSET 0
                 ) a2
                 CROSS JOIN LATERAL (
@@ -1012,7 +1021,7 @@ class Command(BaseCommand):
                 ) p ON true
             ) AS x
             WHERE a.id = x.id;
-        """.format(unplaced='{} IS NULL'.format(assigned('a2')),
+        """.format(unplaced='{} IS NULL'.format(assigned('a2')), placeless=placeless('a2'),
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
 
