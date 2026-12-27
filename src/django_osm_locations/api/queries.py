@@ -23,7 +23,9 @@ MAX_RESULT_WINDOW = 10000
 
 # Geometry is in the index, but sending a country border with every hit in a
 # list response is wasteful, so it is excluded unless explicitly asked for.
-LIST_EXCLUDES = ['geometry']
+# A town's postcodes are hundreds, a big city's thousands: on the detail
+# endpoint, and in a list where ``fields`` asks for them.
+LIST_EXCLUDES = ['geometry', 'postcodes']
 
 
 class QueryError(ValueError):
@@ -461,16 +463,22 @@ def _cut_postcode(text, start, end):
     return text[:letters.start() if letters else start] + ' ' + text[end:]
 
 
-def postcode_forms(postcodes):
+def postcode_forms(postcodes, other_readings=True):
     """
     Each of ``postcodes`` as an address may carry it: in capitals, with its
     space and without, and without the country's letters -- Luxembourg's
     addresses have 2614 where L-2614 was typed.
+
+    ``other_readings``: five digits as Sweden and Poland write them too,
+    111 51 and 31-019, which a code typed bare may be. One typed with its
+    country's letters is that country's: S-11151 is read as 111 51, PL-31019
+    as 31-019, and D-10115 neither.
     """
     forms = set()
     for typed in postcodes:
         for code in {typed, typed.upper()}:
-            bare = re.sub(r'^[A-Za-z]{1,2}-(?=\d)', '', code)
+            letters = COUNTRY_PREFIX.match(code)
+            bare = code[letters.end():] if letters else code
             for form in (code, bare):
                 forms.update({form, form.replace(' ', '')})
                 squeezed = form.replace(' ', '')
@@ -480,21 +488,48 @@ def postcode_forms(postcodes):
                     forms.add('{} {}'.format(squeezed[:-cut], squeezed[-cut:]))
                 if re.fullmatch(r'\d{4}[A-Z]{2}', squeezed):
                     forms.add('{} {}'.format(squeezed[:4], squeezed[4:]))
-                if re.fullmatch(r'\d{5}', squeezed):
-                    # Sweden's 111 51, and Poland's 31-019 typed without its dash
-                    forms.add('{} {}'.format(squeezed[:3], squeezed[3:]))
-                    forms.add('{}-{}'.format(squeezed[:2], squeezed[2:]))
+                if other_readings and re.fullmatch(r'\d{5}', squeezed):
+                    country = letters.group(1).upper() if letters else None
+                    if country in (None, 'S', 'SE'):
+                        forms.add('{} {}'.format(squeezed[:3], squeezed[3:]))
+                    if country in (None, 'PL'):
+                        # typed without its dash
+                        forms.add('{}-{}'.format(squeezed[:2], squeezed[2:]))
     return sorted(forms)
 
 
-#: The country's letters a postcode alone may be typed with: PL-31-019,
-#: D-10115, L-2614.
-COUNTRY_PREFIX = re.compile(r'^[A-Za-z]{1,2}-(?=\d)')
+#: The country's letters a postcode may be typed with: D-10115, L-2614,
+#: PL-31-019, CH-8001.
+COUNTRY_PREFIX = re.compile(r'^([A-Za-z]{1,2})-(?=\d)')
 
-#: The forms a postcode typed alone is read in. Not three digits: Iceland's
-#: are, and so are the house numbers asked of a street, ``within`` it --
-#: Laugavegur 101 is in Reykjavík 101.
-ALONE = (POSTCODE, FIVE_DIGITS, re.compile(r'\d{4}'), BRITISH, EIRCODE, DUTCH, DUTCH_SPACED, SWEDISH)
+#: The letters a postcode typed alone may have before it: Europe's ISO codes
+#: and the older letters of its number plates, A for Austria and D for
+#: Germany. No other: BV-1468 is a road of Barcelona, and not Copenhagen's
+#: 1468.
+POSTCODE_COUNTRY_LETTERS = frozenset(
+    'AD AL AT BA BE BG BY CH CY CZ DE DK EE ES FI FL FO FR GB GG GI GR HR HU IE IM IS IT JE '
+    'LI LT LU LV MC MD ME MK MT NL NO PL PT RO RS RU SE SI SK SM UA VA XK '
+    'A B D E F H I L M N P S V'.split())
+
+#: Two letters a Dutch postcode may end in that are also a quarter of an
+#: American town, typed after a house number: "1234 NE" is not Leeuwarden's.
+COMPASS_QUARTERS = frozenset({'NE', 'NW', 'SE', 'SW'})
+
+#: The forms a postcode typed alone is read in, each with what else it has
+#: to be, as ``other_postcodes`` reads them beside an address. Not three
+#: digits: Iceland's are, and so are the house numbers asked of a street,
+#: ``within`` it -- Laugavegur 101 is in Reykjavík 101.
+ALONE = (
+    (POSTCODE, None),
+    (FIVE_DIGITS, None),
+    (re.compile(r'\d{4}'), None),
+    # in capitals 2ND is a postcode's end; typed 2nd, an ordinal: W42nd
+    (BRITISH, lambda text: not ORDINAL_END.search(text) or text[-2:].isupper()),
+    (EIRCODE, None),
+    (DUTCH, None),
+    (DUTCH_SPACED, lambda text: text[-2:] not in COMPASS_QUARTERS),
+    (SWEDISH, None),
+)
 
 
 def postcode_alone(q):
@@ -505,16 +540,22 @@ def postcode_alone(q):
     Typed beside an address, a postcode ranks the houses that carry it (see
     ``read_query``); typed alone it was looked for in names and found
     nothing, or whatever had a word like it. Alone it is asked for as a
-    postcode: see ``SearchView``.
+    postcode: see ``SearchView``, which asks for digits alone by name as
+    well -- "1905" is a year, a house number and the start of an address
+    as often.
     """
     text = ' '.join((q or '').replace(',', ' ').split())
-    bare = COUNTRY_PREFIX.sub('', text)
-    return [text] if any(pattern.fullmatch(bare) for pattern in ALONE) else []
+    letters = COUNTRY_PREFIX.match(text)
+    if letters and letters.group(1).upper() not in POSTCODE_COUNTRY_LETTERS:
+        return []
+    bare = text[letters.end():] if letters else text
+    found = any(pattern.fullmatch(bare) and (wanted is None or wanted(bare)) for pattern, wanted in ALONE)
+    return [text] if found else []
 
 
-def postcode_clause(postcodes):
+def postcode_clause(postcodes, other_readings=True):
     """What carries any of ``postcodes``: a house as its own, a street, a place or a district as one of its houses'."""
-    forms = postcode_forms(postcodes)
+    forms = postcode_forms(postcodes, other_readings)
     return {'bool': {'should': [{'terms': {'postcode': forms}}, {'terms': {POSTCODES: forms}}],
                      'minimum_should_match': 1}}
 
@@ -524,6 +565,22 @@ def parse_postcode(value):
     postcodes = [' '.join(part.split()) for part in (value or '').split(',')]
     postcodes = [code for code in postcodes if code]
     return postcode_clause(postcodes) if postcodes else None
+
+
+#: What a hit carrying a postcode alone as typed is worth over one carrying
+#: another country's reading of it: 10115 is Berlin's, before Olsztyn's
+#: 10-115 and Stockholm's 101 15.
+AS_TYPED_POSTCODE_BOOST = 2.0
+
+
+def postcode_alone_clause(postcodes):
+    """The query for a postcode alone: every hit that carries it, as typed above another reading."""
+    exact, read = postcode_clause(postcodes, other_readings=False), postcode_clause(postcodes)
+    if exact == read:
+        return {'constant_score': {'filter': read}}
+    return {'bool': {'should': [{'constant_score': {'filter': exact, 'boost': AS_TYPED_POSTCODE_BOOST}},
+                                {'constant_score': {'filter': read}}],
+                     'minimum_should_match': 1}}
 
 
 def read_query(q, languages=None):
@@ -938,7 +995,7 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
     must, should, filters = [], [], []
     if q and by_postcode:
         # every hit carries it alike: what it is and how big rank them
-        must.append({'constant_score': {'filter': postcode_clause(postcode_alone(q) or [q])}})
+        must.append(postcode_alone_clause(postcode_alone(q) or [q]))
         q = None
     reading = read_query(q, languages) if q else None
     if reading and relaxed and reading.relaxed:

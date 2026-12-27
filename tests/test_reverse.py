@@ -196,7 +196,7 @@ class TestSteps:
 
 class TestSource:
     def test_without_geometry_by_default(self):
-        assert source(None, False) == {'excludes': ['geometry']}
+        assert source(None, False) == {'excludes': ['geometry', 'postcodes']}
 
     def test_everything_with_geometry(self):
         assert source(None, True) is True

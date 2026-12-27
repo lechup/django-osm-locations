@@ -192,8 +192,20 @@ class SearchView(APIView):
             search_kwargs['search_type'] = 'dfs_query_then_fetch'
 
         client = get_client()
-        result = None
-        if by_postcode:
+        result = named = None
+        if by_postcode and params['q'].strip().isdigit():
+            # Digits alone are as often a house number asked of a street, a
+            # year in a street's name or the start of an address being typed:
+            # "1600" is Pennsylvania Avenue's before it is Fredrikstad's. Asked
+            # both ways at once, and a postcode only where no name has them.
+            named, coded = (client.msearch(body=[
+                dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), body,
+                {'index': ','.join(aliases), 'ignore_unavailable': True}, by_postcode,
+            ]).get('responses') or [{}, {}])[:2]
+            named = None if 'error' in named else named
+            if (named is None or not total_of(named)) and 'error' not in coded and total_of(coded):
+                result = coded
+        elif by_postcode:
             # a postcode alone: what carries it, as a postcode is no name. Its
             # score is no text's, so no term statistics are gathered for it.
             result = client.search(
@@ -202,11 +214,11 @@ class SearchView(APIView):
                 ignore_unavailable=True,
             )
             if not total_of(result):
-                # nothing does: as before, the house numbered so on a street
+                # nothing does: as before, by name
                 result = None
         if result is None:
             result, page, page_size = self.by_name(client, body, params, names, aliases, page, page_size,
-                                                   search_kwargs, languages)
+                                                   search_kwargs, languages, named)
         payload = format_response(result, page, page_size)
 
         language = (params.get('lang') or '').strip()
@@ -223,12 +235,14 @@ class SearchView(APIView):
                                   for hit in payload['results']]
         return Response(payload)
 
-    def by_name(self, client, body, params, names, aliases, page, page_size, search_kwargs, languages):
+    def by_name(self, client, body, params, names, aliases, page, page_size, search_kwargs, languages,
+                first=None):
         """
         ``q`` looked for in names, stage by stage, from every word as typed
-        to any of them: ``(result, page, page_size)``.
+        to any of them: ``(result, page, page_size)``. ``first``: the
+        answer of ``body``, where it was asked already.
         """
-        result = client.search(
+        result = first if first is not None else client.search(
             index=','.join(aliases),
             body=body,
             ignore_unavailable=True,

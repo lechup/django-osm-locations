@@ -338,7 +338,8 @@ for half of what the ancestry does. The path is unchanged.
 
 A street, a place and a district carry the postcodes of their houses as
 `postcodes`, the most carried first, each carried by at least two of them
-unless none is (a street of two houses, one postcode each, keeps both). A
+or by one of a hundred or fewer (one house of a city's thousands with another
+town's postcode is a typo; one of a street of two is not). A
 postcode typed alone finds them by it: see the
 [API](api.md#postcodes). The last phase of the recalculation writes them,
 once every address has its street, place and district, and only where they

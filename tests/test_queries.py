@@ -888,7 +888,8 @@ class TestBody:
 
     def test_geometry_excluded_by_default(self):
         body, _, _ = build_body({})
-        assert body['_source']['excludes'] == ['geometry']
+        # and a town's postcodes, thousands of them
+        assert body['_source']['excludes'] == ['geometry', 'postcodes']
 
     def test_geometry_included_on_request(self):
         body, _, _ = build_body({'geometry': 'true'})
@@ -945,7 +946,7 @@ class TestPrefer:
 
 class TestFields:
     def test_everything_but_geometry_by_default(self):
-        assert build_body({'q': 'krak'})[0]['_source'] == {'excludes': ['geometry']}
+        assert build_body({'q': 'krak'})[0]['_source'] == {'excludes': ['geometry', 'postcodes']}
 
     def test_suggest_is_a_named_list(self):
         from django_osm_locations.api.queries import SUGGEST_FIELDS, parse_fields

@@ -2172,9 +2172,12 @@ class Command(BaseCommand):
             print("  {} streets".format(cursor.rowcount))
 
     #: How many houses have to carry a postcode for their street, place or
-    #: district to have it, unless none of its postcodes has as many: one
-    #: house of a hundred may carry a typo.
+    #: district to have it, unless they are POSTCODE_SHARE of its houses: one
+    #: house of Kraków's 30,000 with Wieliczka's 32-020 is a typo, and would
+    #: have put Kraków first for it. One of a street of fifty is not, where
+    #: an Eircode is every house's own.
     POSTCODE_HOUSES = 2
+    POSTCODE_SHARE = 0.01
 
     #: What carries the postcodes of its addresses, and the address's array
     #: that names it.
@@ -2190,8 +2193,8 @@ class Command(BaseCommand):
         own -- its street, every place and every district it is in -- takes
         the postcode, the most carried first. One in the country of the
         address, since a slug is unique within a country, and one that is
-        carried by POSTCODE_HOUSES houses, unless none is: then all of them,
-        as a street of two houses has. Written only where it changes.
+        carried by POSTCODE_HOUSES houses or by POSTCODE_SHARE of those with
+        a postcode. Written only where it changes.
         """
         return """
             WITH carried AS (
@@ -2204,10 +2207,10 @@ class Command(BaseCommand):
             ), kept AS (
                 SELECT country, slug, array_agg(postcode ORDER BY houses DESC, postcode) AS codes
                 FROM (
-                    SELECT c.*, max(houses) OVER (PARTITION BY country, slug) AS most
+                    SELECT c.*, sum(houses) OVER (PARTITION BY country, slug) AS every
                     FROM carried c
                 ) counted
-                WHERE houses >= %(houses)s OR most < %(houses)s
+                WHERE houses >= %(houses)s OR houses >= %(share)s * every
                 GROUP BY country, slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
@@ -2225,7 +2228,7 @@ class Command(BaseCommand):
             print("{} - the postcodes its addresses carry...".format(model_name))
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
-                               {'houses': cls.POSTCODE_HOUSES})
+                               {'houses': cls.POSTCODE_HOUSES, 'share': cls.POSTCODE_SHARE})
                 print("  {} rows changed".format(cursor.rowcount))
 
     @classmethod

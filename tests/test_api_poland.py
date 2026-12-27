@@ -619,8 +619,13 @@ class TestPostcodes:
         assert first(client, 'Floriańska, 90-418', type='streets')['slug'] == 'florianska-lodz'
         assert first(client, 'Floriańska', type='streets')['slug'] == 'florianska-krakow'
 
-    def test_its_postcodes_in_the_result(self, client):
-        assert first(client, 'Grodzka', type='streets')['postcodes'] == ['31-006']
+    def test_its_postcodes_on_the_detail_endpoint(self, client):
+        response = client.get('/api/streets/grodzka-krakow/')
+        assert response.json()['postcodes'] == ['31-006']
+
+    def test_and_in_a_list_where_asked_for(self, client):
+        assert 'postcodes' not in first(client, 'Grodzka', type='streets')
+        assert first(client, 'Grodzka', type='streets', fields='name,postcodes')['postcodes'] == ['31-006']
 
 
 class TestFilters:

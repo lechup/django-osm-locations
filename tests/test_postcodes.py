@@ -14,8 +14,8 @@ from django.db import connection
 from rest_framework.test import APIRequestFactory
 
 from django_osm_locations.api.queries import (
-    POSTCODE_TIES, POSTCODE_WEIGHT, apply_scoring, build_body, parse_postcode, postcode_alone,
-    postcode_forms,
+    AS_TYPED_POSTCODE_BOOST, LIST_EXCLUDES, POSTCODE_TIES, POSTCODE_WEIGHT, apply_scoring, build_body,
+    parse_postcode, postcode_alone, postcode_clause, postcode_forms,
 )
 from django_osm_locations.api.views import SearchView
 from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
@@ -28,8 +28,9 @@ from django_osm_locations.utils.recalc_scope import RecalcScope
 
 class TestAPostcodeAlone:
     @pytest.mark.parametrize('q', [
-        '31-019', ' 31-019 ', '31-019,', 'PL-31-019', '31019', '10115', 'D-10115', '8001', 'L-2614',
-        'SW1A 1AA', 'sw1a 1aa', 'D02 X285', '1012 LG', '1012LG', '111 51',
+        '31-019', ' 31-019 ', '31-019,', 'PL-31-019', 'pl-31-019', '31019', '10115', 'D-10115', '8001',
+        'L-2614', 'A-7052', 'CH-8001', 'SW1A 1AA', 'sw1a 1aa', 'W4 2ND', 'D02 X285', '1012 LG', '1012LG',
+        '1012ne', '111 51',
     ])
     def test_is_read_as_one(self, q):
         assert postcode_alone(q) == [' '.join(q.replace(',', ' ').split())]
@@ -42,11 +43,31 @@ class TestAPostcodeAlone:
         """Three digits are Iceland's postcodes, and a street's house numbers asked within it."""
         assert postcode_alone(q) == []
 
+    @pytest.mark.parametrize('q', ['BV-1468', 'XX-31-019', 'W42nd', 'w4 2nd', '1234 NE', '1234 SW'])
+    def test_as_beside_an_address(self, q):
+        """A road of Barcelona; an ordinal, typed so; a house in a quarter of an American town."""
+        assert postcode_alone(q) == []
+
+
+class TestItsReadings:
     def test_five_digits_are_polands_typed_without_the_dash(self):
         assert '31-019' in postcode_forms(['31019'])
 
     def test_and_swedens_still(self):
         assert '310 19' in postcode_forms(['31019'])
+
+    def test_unless_another_countrys_letters_say_otherwise(self):
+        assert postcode_forms(['D-10115']) == ['10115', 'D-10115']
+
+    @pytest.mark.parametrize('typed,read,not_read', [
+        ('PL-31019', '31-019', '310 19'), ('pl-31019', '31-019', '310 19'), ('S-11151', '111 51', '11-151'),
+    ])
+    def test_its_own_countrys_letters_choose_the_reading(self, typed, read, not_read):
+        forms = postcode_forms([typed])
+        assert read in forms and not_read not in forms
+
+    def test_none_but_as_typed(self):
+        assert postcode_forms(['31019'], other_readings=False) == ['31019']
 
 
 def clauses(body):
@@ -89,6 +110,16 @@ class TestTheBody:
         body, _, _ = build_body({'q': '31-019', 'within': 'krakow'}, by_postcode=True)
         assert 'krakow' in clauses(body['query']['function_score']['query']['bool']['filter'])
 
+    def test_as_typed_above_another_countrys_reading(self):
+        """10115 is Berlin's, before Olsztyn's 10-115 and Stockholm's 101 15."""
+        body, _, _ = build_body({'q': '10115'}, by_postcode=True)
+        should = body['query']['function_score']['query']['bool']['must'][0]['bool']['should']
+        assert should == [
+            {'constant_score': {'filter': postcode_clause(['10115'], other_readings=False),
+                                'boost': AS_TYPED_POSTCODE_BOOST}},
+            {'constant_score': {'filter': parse_postcode('10115')}},
+        ]
+
     def test_without_it_a_name_is_as_before(self):
         body, _, _ = build_body({'q': '31-019'})
         assert 'multi_match' in clauses(body)
@@ -121,6 +152,17 @@ class TestTheFilter:
         assert '1012 LG' in clauses(parse_postcode('1012lg'))
 
 
+class TestAList:
+    def test_leaves_a_towns_thousands_out(self):
+        body, _, _ = build_body({'q': 'Kraków'})
+        assert body['_source'] == {'excludes': LIST_EXCLUDES}
+        assert 'postcodes' in LIST_EXCLUDES
+
+    def test_unless_asked_for(self):
+        body, _, _ = build_body({'q': 'Kraków', 'fields': 'name,postcodes'})
+        assert 'postcodes' in body['_source']['includes']
+
+
 class TestBesideAnAddress:
     def test_the_street_town_and_district_rank_by_it_too(self):
         """Floriańska in Kraków, not the one in Łódź, for "Floriańska, 31-019"."""
@@ -130,19 +172,23 @@ class TestBesideAnAddress:
 
 
 class FakeClient:
-    """Answers each search with the next of ``answers``, and records the bodies asked."""
+    """Answers each search with the next of ``answers``, and records what it was asked."""
 
     def __init__(self, *answers):
         self.answers = list(answers)
-        self.bodies = []
+        self.asked = []
 
-    def search(self, index, body, **kwargs):
-        self.bodies.append(body)
+    def answer(self):
         hits = self.answers.pop(0) if self.answers else []
         return {'hits': {'total': {'value': len(hits)}, 'hits': hits}}
 
+    def search(self, index, body, **kwargs):
+        self.asked.append(('search', body))
+        return self.answer()
+
     def msearch(self, body):
-        return {'responses': []}
+        self.asked.append(('msearch', body[1::2]))
+        return {'responses': [self.answer() for _ in body[1::2]]}
 
 
 def hit(name, kind):
@@ -158,28 +204,47 @@ def view(monkeypatch):
         monkeypatch.setattr('django_osm_locations.api.views.get_client', lambda: client)
         request = APIRequestFactory().get('/api/search/', {'q': q})
         response = SearchView().get(SearchView().initialize_request(request))
-        return response, client
+        return [result['name'] for result in response.data['results']], client.asked
     return run
+
+
+def by_postcode(body):
+    return 'constant_score' in clauses(body)
 
 
 class TestTheView:
     def test_a_postcode_alone_is_asked_for_as_one(self, view):
-        response, client = view('31-019', [hit('Kraków', 'places')])
-        assert response.status_code == 200
-        assert [result['name'] for result in response.data['results']] == ['Kraków']
-        assert len(client.bodies) == 1
-        assert 'constant_score' in clauses(client.bodies[0])
+        found, asked = view('31-019', [hit('Kraków', 'places')])
+        assert found == ['Kraków']
+        assert [kind for kind, _ in asked] == ['search'] and by_postcode(asked[0][1])
 
     def test_where_nothing_carries_it_it_is_a_name(self, view):
-        response, client = view('1905', [], [hit('Rewolucji 1905', 'streets')])
-        assert [result['name'] for result in response.data['results']] == ['Rewolucji 1905']
-        assert 'constant_score' in clauses(client.bodies[0])
-        assert 'multi_match' in clauses(client.bodies[1])
+        found, asked = view('SW1A 1AA', [], [hit('SW1A 1AA Café', 'addresses')])
+        assert found == ['SW1A 1AA Café']
+        assert by_postcode(asked[0][1]) and not by_postcode(asked[1][1])
+
+    def test_digits_are_asked_both_ways_at_once(self, view):
+        found, asked = view('10115', [], [hit('Mitte', 'place-subareas')])
+        assert found == ['Mitte']
+        assert [kind for kind, _ in asked] == ['msearch']
+        named, coded = asked[0][1]
+        assert not by_postcode(named) and by_postcode(coded)
+
+    def test_and_are_a_name_where_one_has_them(self, view):
+        """Rewolucji 1905 Roku, and not the places of a postcode 1905."""
+        found, asked = view('1905', [hit('Rewolucji 1905 Roku', 'streets')], [hit('Gland', 'places')])
+        assert found == ['Rewolucji 1905 Roku']
+        assert [kind for kind, _ in asked] == ['msearch']
+
+    def test_and_as_before_where_neither_has_them(self, view):
+        found, asked = view('10115', [], [], [hit('Ulica 10115', 'streets')])
+        assert found == ['Ulica 10115']
+        assert [kind for kind, _ in asked] == ['msearch', 'search']
+        assert not by_postcode(asked[1][1])
 
     def test_a_name_is_not_asked_for_as_one(self, view):
-        response, client = view('Floriańska', [hit('Floriańska', 'streets')])
-        assert len(client.bodies) == 1
-        assert 'constant_score' not in clauses(client.bodies[0])
+        found, asked = view('Floriańska', [hit('Floriańska', 'streets')])
+        assert [kind for kind, _ in asked] == ['search'] and not by_postcode(asked[0][1])
 
 
 class TestTheDocument:
@@ -265,18 +330,25 @@ class TestTheRecalculation:
         assert codes(world['westland']['district']) == ['32-001']
         assert codes(world['westland']['place']) == ['32-001', '32-020']
 
-    def test_one_house_may_be_a_typo(self, world):
-        houses(world['westland'], '32-001', 5)
+    def test_one_house_of_more_than_a_hundred_is_a_typo(self, world):
+        houses(world['westland'], '32-001', 120)
         houses(world['westland'], '23-001', 1)
         Denorm.update_postcodes()
         assert codes(world['westland']['street']) == ['32-001']
 
-    def test_unless_no_postcode_has_two(self, world):
-        """A street of two houses, one postcode each."""
-        houses(world['westland'], '32-001', 1)
-        houses(world['westland'], '32-020', 1)
+    def test_two_are_not(self, world):
+        houses(world['westland'], '32-001', 120)
+        houses(world['westland'], '32-020', 2)
         Denorm.update_postcodes()
         assert codes(world['westland']['street']) == ['32-001', '32-020']
+
+    def test_one_of_a_hundred_or_fewer_is_not(self, world):
+        """A street of two houses, one postcode each; in Ireland every house has its own."""
+        houses(world['westland'], 'D02 X285', 2)
+        houses(world['westland'], 'D02 X286', 1)
+        houses(world['westland'], 'D02 X287', 1)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['street']) == ['D02 X285', 'D02 X286', 'D02 X287']
 
     def test_a_merged_house_counts_for_nothing(self, world):
         houses(world['westland'], '32-001', 3, merged=True)
