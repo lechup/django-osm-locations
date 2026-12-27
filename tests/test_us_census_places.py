@@ -12,12 +12,13 @@ import's boundary=administrative ways of 2008.
 """
 import contextlib
 import io
+from array import array
 
 import pytest
 from django.contrib.gis.geos import MultiPolygon, Polygon
 
 from django_osm_locations.management.commands.importers import get_importer
-from django_osm_locations.models import Country, Place
+from django_osm_locations.models import Country, Place, PlaceSubarea
 
 Delaware = get_importer('us-delaware')
 
@@ -55,6 +56,12 @@ class TestWhich:
                      border_type='census_designated_place')), False),
         # what only lists its members is no outline
         (dict(census(**GNIS), type='site'), False),
+        # a county division named as one, a GNIS id or not
+        (census('Jackson Hole CCD', **GNIS), False),
+        (census('Kenai Peninsula Census Subarea', **GNIS), False),
+        # tagged as a district, it is one (test_district_areas)
+        (dict(census('Ocean View', border_type='census_designated_place', place='suburb'),
+              boundary='statistical'), False),
     ])
     def test_a_relation(self, tags, expected):
         tags = {k: v for k, v in tags.items() if v is not None}
@@ -76,6 +83,8 @@ class TestWhich:
         ({'boundary': 'administrative', 'place': 'locality', 'name': 'Broad Ripple', 'admin_level': '10'}, False),
         # a town's place tag is a place whatever its boundary, as before
         ({'boundary': 'census', 'place': 'village', 'name': 'Kukuihaele CDP'}, True),
+        # a district's is a district (test_district_areas)
+        ({'boundary': 'census', 'place': 'suburb', 'name': 'Kalihi', **GNIS}, False),
     ])
     def test_a_closed_way(self, tags, expected):
         assert Delaware._is_way_place(1, tags, CLOSED) is expected
@@ -99,15 +108,61 @@ class TestWhereOSMHasNoTown:
     @pytest.fixture
     def importer(self):
         instance = Delaware.__new__(Delaware)
-        instance.nodes = {}
+        instance.nodes, instance.relations, instance.ways = {}, {}, {}
+        instance.country_boundary = None
         return instance
 
     def town(self, importer, name, x, y, place='village'):
         importer.nodes[len(importer.nodes) + 1] = ({'place': place, 'name': name}, (x, y))
 
     def keeps(self, importer, tags, kind='relation', border=None):
-        importer._town_points_by_name = None
+        importer._towns_by_name = None
+        if kind == 'relation':
+            importer.relations[999] = (tags, [])
+        else:
+            importer.ways[999] = (tags, array('d', [0, 0, 1, 0, 1, 1, 0, 0]))
         return importer._keeps_place(kind, tags, border or box(-75.6, 39.0))
+
+    def outline(self, importer, kind, tags, border):
+        """A town drawn with a border, as the cache holds it."""
+        osm_id = len(importer.relations) + len(importer.ways) + 1
+        if kind == 'way':
+            ring = [c for xy in border[0].exterior_ring.coords for c in xy]
+            importer.ways[osm_id] = (tags, array('d', ring))
+        else:
+            importer.relations[osm_id] = (tags, [(osm_id, 'w', 'outer')])
+            importer._are_all_members_cached = lambda members: True
+            importer._get_border_from_members = lambda members: border
+
+    def test_a_town_drawn_with_a_border(self, importer):
+        """A town's way, an incorporated place's boundary, Arlington's census one: each is the place."""
+        cdp = census('Arlington', **GNIS)
+        self.outline(importer, 'way', {'place': 'town', 'name': 'Arlington'}, box(-75.58, 39.02, 0.05))
+        assert not self.keeps(importer, cdp)
+        importer.ways.clear()
+        self.outline(importer, 'relation', {'boundary': 'administrative', 'admin_level': '8', 'name': 'Arlington'},
+                     box(-75.65, 38.95, 0.3))
+        assert not self.keeps(importer, cdp)
+        importer.relations.clear()
+        self.outline(importer, 'relation', {'type': 'boundary', 'boundary': 'census', 'name': 'Arlington',
+                                            'place': 'locality'}, box(-75.58, 39.02, 0.05))
+        assert not self.keeps(importer, cdp)
+
+    def test_not_one_beside_it(self, importer):
+        self.outline(importer, 'way', {'place': 'town', 'name': 'Arlington'}, box(-75.4, 39.0, 0.05))
+        assert self.keeps(importer, census('Arlington', **GNIS))
+
+    def test_another_designated_place_is_no_town(self, importer):
+        """The TIGER way and the census relation of one CDP: both are imported, and _merge_places makes them one."""
+        self.outline(importer, 'way', {'boundary': 'administrative', 'place': 'locality', 'name': 'Bear'},
+                     box(-75.58, 39.02, 0.05))
+        assert self.keeps(importer, census('Bear', **GNIS))
+
+    def test_a_town_over_the_state_line_is_not_the_state_s(self, importer):
+        """Its point is left out of the state's pack, so the CDP is not left out for it."""
+        self.town(importer, 'Delmar', -75.55, 39.05)
+        importer._within_country = lambda geometry: False
+        assert self.keeps(importer, census('Delmar', **GNIS))
 
     def test_none_of_its_name(self, importer):
         self.town(importer, 'Dover', -75.55, 39.05)
@@ -169,7 +224,7 @@ def ring(first, lon, lat, size=0.01):
 def extract(tmp_path):
     path = str(tmp_path / 'delaware.osm.pbf')
     writer = osmium.SimpleWriter(path)
-    for first in range(6):
+    for first in range(8):
         for node in ring(first * 10 + 1, -75.6 + first * 0.1, 39.0):
             writer.add(node)
     writer.add(Node(id=100, location=(-75.295, 39.005), tags={'place': 'town', 'name': 'Claymont'}))
@@ -189,6 +244,13 @@ def extract(tmp_path):
     writer.add(Relation(id=5, members=[('w', 5, 'outer')], tags={
         'type': 'boundary', 'boundary': 'census', 'name': 'Arlington', 'place': 'locality'}))
     outline(6, 51, boundary='census', name='Pupukea', **TIGER)
+    # Maryland's: a town of another name as its label is a town of its own
+    writer.add(Node(id=102, location=(-74.995, 39.005), tags={'place': 'town', 'name': 'Oxon Hill'}))
+    outline(7, 61)
+    writer.add(Relation(id=7, members=[('w', 7, 'outer'), ('n', 102, 'label')], tags=dict(census(
+        'Oxon Hill-Glassmanor', border_type='census_designated_place'), boundary='statistical')))
+    # a census outline tagged as a district is one
+    outline(8, 71, boundary='census', place='suburb', name='Kalihi', **GNIS)
     writer.close()
     return path
 
@@ -207,7 +269,10 @@ def test_from_an_extract(extract):
         importer._flush_writes()
     places = {(p.name, p.relation_osm_id, p.way_osm_id, p.node_osm_id, p.border is not None)
               for p in Place.objects.all()}
+    assert set(PlaceSubarea.objects.values_list('name', 'way_osm_id')) == {('Kalihi', 8)}
     assert places == {
+        ('Oxon Hill-Glassmanor', 7, None, None, True),
+        ('Oxon Hill', None, None, 102, False),
         ('Dover Base Housing', 1, None, None, True),
         ('Florence-Graham', None, 3, None, True),
         ('Pupukea', None, 6, None, True),

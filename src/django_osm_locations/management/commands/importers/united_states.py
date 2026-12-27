@@ -29,12 +29,13 @@ and 11.
 
 Not every designated place says ``place``: see _is_census_designated_place.
 """
+import re
 from collections import defaultdict
 
 from django.contrib.gis.geos import Point
 
 from ....utils.same_place import fold
-from .base import BaseImporter
+from .base import BaseImporter, CoordinateView
 from .nordic import PLACE_NODE_TYPES, AdminLevelImporter
 
 #: Geofabrik's name for each part, and its ISO 3166-2 code.
@@ -71,6 +72,14 @@ CDP_SUFFIX = ' CDP'
 #: What the TIGER import of 2008 wrote as the source of a census place, not
 #: of a county subdivision.
 TIGER_PLACES = 'Place Shapefiles'
+
+#: How a census area that is not a place is named, where its name says so: a
+#: county division, a census area or subarea, an unorganized territory.
+NOT_A_PLACE = re.compile(
+    r'\b(?:CCD|Census County Division|Census Subarea|Census Area|Unorganized Territory)$', re.IGNORECASE)
+
+#: A census area tagged as a district is one: see BaseImporter._is_district.
+DISTRICT_PLACES = BaseImporter.DISTRICT_PLACES | {'neighbourhood'}
 
 
 class UnitedStatesImporter(AdminLevelImporter):
@@ -167,10 +176,14 @@ class UnitedStatesImporter(AdminLevelImporter):
         * by the TIGER import of 2008, as ``boundary=administrative`` with no
           admin_level, ``place=locality`` or such a border_type.
 
-        With a name. An administrative one with an admin_level is what its
+        With a name that is not a county division's or the like. Not one
+        tagged as a district (suburb, quarter, neighbourhood), which is
+        imported as one. An administrative one with an admin_level is what its
         level makes it: a place at 8, a neighbourhood at 10.
         """
-        if not tags.get('name'):
+        if not tags.get('name') or NOT_A_PLACE.search(tags['name']):
+            return False
+        if tags.get('place') in DISTRICT_PLACES:
             return False
         boundary, border_type = tags.get('boundary'), tags.get('border_type')
         if boundary == CENSUS:
@@ -199,16 +212,39 @@ class UnitedStatesImporter(AdminLevelImporter):
         A designated place only where OSM has no town of its name there: the
         user's choice of 2026-12-26. Claymont, Delaware is a town's point
         inside the Claymont CDP, and stays the place it was; the CDP is
-        left out. A point of its name within SAME_SPOT of it counts, as in
-        _merge_places, and a point of another name -- Oxon Hill in Oxon
-        Hill-Glassmanor -- does not.
+        left out. A town is what the import takes as a place in the state,
+        but a designated place: a point inside the outline or within
+        SAME_SPOT of it, as in _merge_places; or an outline -- a town's way,
+        an incorporated place's boundary, a census one with a place tag --
+        whose inner point is in or by it, or which holds the CDP's. Of the
+        same name written any way; a town of another name -- Oxon Hill in
+        Oxon Hill-Glassmanor -- does not count.
         """
-        designated = (self._is_relation_census_designated_place(tags) if kind == 'relation'
-                      else self._is_way_census_designated_place(tags))
-        if not designated:
+        if not self._is_designated(kind, tags):
             return True
-        points = self._town_points().get(self._town_name(tags.get('name')), ())
-        return not any(border.distance(point) <= self.SAME_SPOT for point in points)
+        inner = border.point_on_surface
+        for kind_, geometry in self._towns().get(self._town_name(tags.get('name')), ()):
+            if kind_ == 'point':
+                if border.distance(geometry) <= self.SAME_SPOT:
+                    return False
+            elif border.distance(geometry.point_on_surface) <= self.SAME_SPOT or geometry.intersects(inner):
+                return False
+        return True
+
+    def _is_designated(self, kind, tags):
+        return (self._is_relation_census_designated_place(tags) if kind == 'relation'
+                else self._is_way_census_designated_place(tags))
+
+    def _center_is_this_place(self, tags, center_node_tags):
+        """
+        A designated place's label is the place only under its own name.
+        Oxon Hill, the town, is the label of Oxon Hill-Glassmanor: taken for
+        the CDP, as same_place would, it was no place of its own.
+        """
+        if not self._is_relation_census_designated_place(tags):
+            return super()._center_is_this_place(tags, center_node_tags)
+        node_name = center_node_tags.get('name')
+        return not node_name or self._town_name(node_name) == self._town_name(tags.get('name'))
 
     @staticmethod
     def _town_name(name):
@@ -217,15 +253,42 @@ class UnitedStatesImporter(AdminLevelImporter):
             name = name[:-len(CDP_SUFFIX)]
         return fold(name)
 
-    def _town_points(self):
-        """The extract's town points, by name: the nodes the import takes as places."""
-        if getattr(self, '_town_points_by_name', None) is None:
-            self._town_points_by_name = defaultdict(list)
-            for osm_id, (tags, coords) in self.nodes.items():
-                if self._is_node_place(osm_id, tags, coords):
-                    self._town_points_by_name[self._town_name(tags.get('name'))].append(Point(coords))
-        return self._town_points_by_name
+    def _towns(self):
+        """
+        The state's towns, by name, as ``('point', Point)`` or ``('outline',
+        MultiPolygon)``: what the import takes as places, but designated ones.
+        Outlines only of the names a designated place has, as they are built
+        from their members.
+        """
+        if getattr(self, '_towns_by_name', None) is not None:
+            return self._towns_by_name
+        towns = defaultdict(list)
+        for osm_id, (tags, coords) in self.nodes.items():
+            if tags and self._is_node_place(osm_id, tags, coords):
+                point = Point(coords)
+                if self._within_country(point):
+                    towns[self._town_name(tags.get('name'))].append(('point', point))
+        wanted = {self._town_name(tags.get('name')) for tags, _ in self.relations.values()
+                  if self._is_relation_census_designated_place(tags)}
+        wanted |= {self._town_name(tags.get('name')) for tags, _ in self.ways.values()
+                   if self._is_way_census_designated_place(tags)}
+        for osm_id, (tags, members) in self.relations.items():
+            name = self._town_name(tags.get('name'))
+            if (name in wanted and not self._is_relation_census_designated_place(tags)
+                    and self._is_relation_place(osm_id, tags, members) and self._are_all_members_cached(members)):
+                self._add_outline(towns, name, self._get_border_from_members(members))
+        for osm_id, (tags, coords) in self.ways.items():
+            name = self._town_name(tags.get('name'))
+            coords = CoordinateView(coords)
+            if name in wanted and super(UnitedStatesImporter, self)._is_way_place(osm_id, tags, coords):
+                self._add_outline(towns, name, self._get_multipolygon_from_multiline(
+                    self._get_multiline_from_coords(coords)))
+        self._towns_by_name = towns
+        return towns
 
+    def _add_outline(self, towns, name, border):
+        if border and self._within_country(border):
+            towns[name].append(('outline', border))
 
 #: What a state measures otherwise than by its counties. The District of
 #: Columbia has none: it is one municipality, Washington, the District itself

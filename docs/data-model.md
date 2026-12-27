@@ -232,18 +232,26 @@ Those tagged `boundary=census` with `place` have always been places. The
 others are places too where OSM has no town of their name there:
 - `boundary=census` with a `border_type` of a designated place, or with none
   and a GNIS id or the TIGER import's places as its `source`. A county
-  division or a tribal tract is not one; nor are Hawaii's districts, which
-  are boundary=census with neither;
+  division or a tribal tract is not one, nor is an area named as one ("…
+  CCD", "… Census Subarea"); nor are Hawaii's districts, which are
+  boundary=census with neither. One tagged as a district (`place=suburb`,
+  `quarter`, `neighbourhood`) is imported as a district;
 - `boundary=statistical` with a `border_type` of a designated place
   (Maryland's, Connecticut's);
 - the TIGER import's closed ways of 2008, `boundary=administrative` with
   `place=locality` and no `admin_level`.
 
-"No town of their name there" means that no point the import takes as a
-place, of the same name written any way (a dash or a hyphen, with or without
-" CDP" after it), lies inside the outline or within about 50 m of it. Where
-one does, the point stays the place and the CDP is left out: Claymont,
-Delaware is a town's point in the Claymont CDP.
+"No town of their name there" means that nothing the import takes as a place
+in the state, but another designated place, has the same name written any
+way (a dash or a hyphen, with or without " CDP" after it) there:
+- a point inside the outline or within about 50 m of it;
+- or an outline (a town's way, an incorporated place's boundary, a census one
+  with `place`) whose inner point is in or by it, or which holds the CDP's.
+
+Where one does, it stays the place and the CDP is left out: Claymont,
+Delaware is a town's point in the Claymont CDP. A town of another name, as
+Oxon Hill in Oxon Hill-Glassmanor, does not count, and stays a place of its
+own though it is the CDP's label.
 
 ## Districts without a border
 

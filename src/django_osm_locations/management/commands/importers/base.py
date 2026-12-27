@@ -1783,6 +1783,15 @@ class BaseImporter(object):
             names.setdefault(cls.OTHER_NAME, node_tags['name'])
         return names
 
+    def _center_is_this_place(self, tags, center_node_tags):
+        """
+        Whether a place relation's label or admin_centre node is the place
+        itself: unless it has a name of its own that says otherwise (see
+        utils.same_place).
+        """
+        node_name = center_node_tags.get('name')
+        return not node_name or same_place(tags.get('name'), node_name)
+
     def _keeps_place(self, kind, tags, border):
         """
         Whether a place the country's rules take, a ``'relation'`` or a
@@ -1807,10 +1816,7 @@ class BaseImporter(object):
                 is_this_place = False
                 if center_node_id is not None:
                     center_node_tags, center_node_coords = self.nodes[center_node_id]
-                    node_name = center_node_tags.get('name')
-                    # The node is this place unless it has a name of its own
-                    # that says otherwise: see utils.same_place.
-                    is_this_place = not node_name or same_place(tags.get('name'), node_name)
+                    is_this_place = self._center_is_this_place(tags, center_node_tags)
                     if is_this_place:
                         center_node_population = center_node_tags.get('population', None)
                         if center_node_population:
