@@ -104,4 +104,4 @@ addopts = "-m 'not pbf and not search'"
 where = ["src"]
 
 [tool.setuptools.package-data]
-django_osm_locations = ["fixtures/*.json"]
+django_osm_locations = ["fixtures/*.json", "data/*.tsv.gz"]

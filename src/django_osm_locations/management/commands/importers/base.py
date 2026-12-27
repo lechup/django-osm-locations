@@ -1783,10 +1783,29 @@ class BaseImporter(object):
             names.setdefault(cls.OTHER_NAME, node_tags['name'])
         return names
 
+    def _center_is_this_place(self, tags, center_node_tags):
+        """
+        Whether a place relation's label or admin_centre node is the place
+        itself: unless it has a name of its own that says otherwise (see
+        utils.same_place).
+        """
+        node_name = center_node_tags.get('name')
+        return not node_name or same_place(tags.get('name'), node_name)
+
+    def _keeps_place(self, kind, osm_id, tags, border):
+        """
+        Whether a place the country's rules take, a ``'relation'`` or a
+        ``'way'`` of that id with that border, is imported: every one, unless a country
+        says otherwise (the United States, for its census-designated places).
+        """
+        return True
+
     def _import_place_from_relation(self, osm_id, tags, members):
         if self._is_relation_place(osm_id, tags, members) and self._are_all_members_cached(members):
             border = self._get_border_from_members(members)
             if border and not self._within_country(border):
+                return
+            if border and not self._keeps_place('relation', osm_id, tags, border):
                 return
             if border:
                 population = tags.get('population', None)
@@ -1797,10 +1816,7 @@ class BaseImporter(object):
                 is_this_place = False
                 if center_node_id is not None:
                     center_node_tags, center_node_coords = self.nodes[center_node_id]
-                    node_name = center_node_tags.get('name')
-                    # The node is this place unless it has a name of its own
-                    # that says otherwise: see utils.same_place.
-                    is_this_place = not node_name or same_place(tags.get('name'), node_name)
+                    is_this_place = self._center_is_this_place(tags, center_node_tags)
                     if is_this_place:
                         center_node_population = center_node_tags.get('population', None)
                         if center_node_population:
@@ -1847,6 +1863,8 @@ class BaseImporter(object):
             multiline = self._get_multiline_from_coords(coords)
             border = self._get_multipolygon_from_multiline(multiline)
             if border and not self._within_country(border):
+                return
+            if border and not self._keeps_place('way', osm_id, tags, border):
                 return
             if border:
                 self._upsert(Place, 'way_osm_id', osm_id, {

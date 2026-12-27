@@ -17,7 +17,7 @@ keep their tables and migration history.
 |---|---|---|
 | `Country` | `MultiPolygon` | ISO alpha-2/alpha-3 and UN codes |
 | `CountrySubarea` | `MultiPolygon` | regions, voivodeships, counties |
-| `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets; a village mapped as a node has a centre and no border |
+| `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets, and the United States' census-designated places; a village mapped as a node has a centre and no border |
 | `PlaceSubarea` | `MultiPolygon`, or a point | districts: an administrative border, a `place=suburb` / `quarter` outline, or such a node |
 | `Street` | `MultiLineString` | ordered by length |
 | `Address` | `Point` | house number, its street and its settlement |
@@ -222,6 +222,65 @@ are:
 - As with every merged row, an update over a database does not undo a merge
   that a newer extract would not make.
 - Streets and addresses inside an area have it as their district.
+
+## Census-designated places in the United States
+
+A US town with no government of its own has no administrative boundary.
+The Census Bureau draws one, a census-designated place (CDP), and many such
+towns are known by it: Florence-Graham, Security-Widefield, Kendall West.
+Those tagged `boundary=census` with `place` have always been places. The
+others are places too, where the Census Bureau's own list has a CDP of
+their name there and OSM has no town of their name there. They are drawn
+as:
+- `boundary=census` with a `border_type` of a designated place, or with
+  none. A county division or a tribal tract is not one. One tagged as a
+  district (`place=suburb`, `quarter`) is imported as a district;
+- `boundary=statistical` with a `border_type` of a designated place
+  (Maryland's, Connecticut's);
+- the TIGER import's closed ways of 2008, `boundary=administrative` with
+  `place=locality` and no `admin_level`.
+
+The list is the Census Bureau's Gazetteer of places, a work of the US
+government in the public domain: 12,523 CDPs and Puerto Rico's 292
+comunidades and zonas urbanas, each with its internal point and area, in
+`data/us_census_places.tsv.gz`, written by `scripts/us_census_places.py`
+(the 2023 one; write it again after a census). The Gazetteer has no Island
+Areas, so the Virgin Islands' census areas stay out, as before. An outline
+is the CDP when the list has one of its name whose point is in or within
+about 50 m of it, and the outline is not more than three times its area
+and 5 km². Names are matched as the Census Bureau writes them: " CDP" after
+it or not, without the ʻokina or apostrophes, St. for Saint, Mt. for Mount
+(ʻEwa Beach is its Ewa Beach). Towns are matched the same way. Tags alone took
+Hawaii's districts (Hamakua, South Kona, a sixth of an island each), a
+county division of a CDP's name, and an outline the TIGER import drew in
+2008 of a CDP a city has taken in since.
+
+"No town of their name there" means that nothing the import takes as a place
+in the state, but another designated place, has the same name written any
+way (a dash or a hyphen, with or without " CDP" after it) there:
+- a point inside the outline or within about 50 m of it;
+- or an outline (a town's way, an incorporated place's boundary, a census one
+  with `place`) whose inner point is in or by it, or which holds the CDP's.
+
+Where one does, it stays the place and the CDP is left out: Claymont,
+Delaware is a town's point in the Claymont CDP. A town of another name, as
+Oxon Hill in Oxon Hill-Glassmanor, does not count, and stays a place of its
+own though it is the CDP's label. Nor does a point a boundary of another
+name takes for its label: Marlboro, the label of Marlboro Township, is never
+a place, so the Marlboro CDP is (when the township is imported). A town
+drawn as a relation counts by its label too, where it lies inside it: that
+is its centre.
+
+One CDP drawn twice (the TIGER way and a relation), under one spelling or
+two ("Kukuihaele" and "Kukuihaele CDP"), is taken once, the relation over
+the way.
+
+An update (`locations_update`) flags a CDP an earlier run imported, and this
+one leaves out, as merged, with the nodes (so a merge run on its own, or
+after an import that died in the address pass, sees it too): once OSM has the town's point, the point is the
+place. A later update that takes it again unflags it, unless a place of its
+name is still at the spot: an update deletes nothing, so a town's row stays
+when OSM deletes its point.
 
 ## Districts without a border
 
