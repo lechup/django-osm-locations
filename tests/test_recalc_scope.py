@@ -138,7 +138,6 @@ class TestEveryStepIsRestricted:
         'address map': Denorm.get_sql_for_address_place_map,
         'address slugs': Denorm.get_sql_for_address_slugs,
         'addresses outside places': Denorm.get_sql_for_address_outside_places,
-        'addresses unplaced again': Denorm.get_sql_for_address_unplaced_again,
         'namesake streets': lambda: Denorm.get_sql_for_namesake_streets()[0],
         'address link in its place': Denorm.get_sql_for_address_street_in_place,
         'address in its street\'s town': Denorm.get_sql_for_address_in_its_streets_town,

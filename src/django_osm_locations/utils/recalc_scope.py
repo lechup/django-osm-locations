@@ -122,7 +122,7 @@ def unplaced(alias):
 #: An address with no place written, from element 1 or 2 as ASSIGNED reads
 #: the country. The clean step empties an address's place and keeps its
 #: country (KEPT_ON_CLEAN), so on a second recalculation an address outside
-#: every place is this and not UNPLACED until it is unplaced again.
+#: every place is this and not UNPLACED.
 PLACELESS = "(coalesce(nullif(t.place[1][2], ''), t.place[2][2]) IS NULL)"
 
 
