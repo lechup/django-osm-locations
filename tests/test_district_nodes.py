@@ -84,8 +84,11 @@ class TestMerge:
         assert point.merged_into_id == border.id
 
     def test_the_smallest_border_of_the_name_takes_it(self):
-        PlaceSubarea.objects.create(name='Mitte', border=MultiPolygon(square(7.0, 51.0, 1.0)))
-        inner = PlaceSubarea.objects.create(name='Mitte', border=MultiPolygon(square(7.4, 51.4, 0.1)))
+        # administrative, a level 9 and a level 10: two areas drawn on their
+        # own would be one (test_district_areas)
+        PlaceSubarea.objects.create(name='Mitte', border=MultiPolygon(square(7.0, 51.0, 1.0)), admin_level=9)
+        inner = PlaceSubarea.objects.create(name='Mitte', border=MultiPolygon(square(7.4, 51.4, 0.1)),
+                                            admin_level=10)
         point = PlaceSubarea.objects.create(name='mitte', center=Point(7.45, 51.45), node_osm_id=12)
         BaseImporter._merge_district_points()
         point.refresh_from_db()
@@ -109,7 +112,9 @@ class TestMerge:
     def test_a_point_just_over_the_border_of_its_name_in_the_same_town(self):
         """Grafenberg, a point a few hundred metres over its border, in Ludenberg."""
         Place.objects.create(name='Düsseldorf', border=MultiPolygon(square(6.70, 51.15, 0.2)))
-        border = PlaceSubarea.objects.create(name='Grafenberg', border=MultiPolygon(square(6.80, 51.23, 0.02)))
+        # administrative: not beside an area drawn on its own (test_district_areas)
+        border = PlaceSubarea.objects.create(name='Grafenberg', border=MultiPolygon(square(6.80, 51.23, 0.02)),
+                                             admin_level=10)
         point = PlaceSubarea.objects.create(name='Grafenberg', center=Point(6.8240, 51.24), node_osm_id=18)
         assert BaseImporter._merge_district_points() == (1, 0)
         point.refresh_from_db()

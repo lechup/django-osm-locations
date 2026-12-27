@@ -18,7 +18,7 @@ keep their tables and migration history.
 | `Country` | `MultiPolygon` | ISO alpha-2/alpha-3 and UN codes |
 | `CountrySubarea` | `MultiPolygon` | regions, voivodeships, counties |
 | `Place` | `MultiPolygon`, or a point | cities, towns, villages, hamlets; a village mapped as a node has a centre and no border |
-| `PlaceSubarea` | `MultiPolygon`, or a point | districts, with a border or drawn as a `place=suburb` / `quarter` node |
+| `PlaceSubarea` | `MultiPolygon`, or a point | districts: an administrative border, a `place=suburb` / `quarter` outline, or such a node |
 | `Street` | `MultiLineString` | ordered by length |
 | `Address` | `Point` | house number, its street and its settlement |
 
@@ -182,6 +182,46 @@ Do not add an index over `country`, `countrysubarea`, `place`, `placesubarea` or
 `street` on those tables without measuring a recalculation afterwards: it makes
 every one of those rewrites non-HOT again, whatever the fillfactor. There is a
 test that fails if one appears.
+
+## Districts drawn as an area
+
+A district with an administrative border is taken by each country's rules,
+by its `admin_level`. Many are drawn otherwise: `place=suburb` or
+`place=quarter` on an outline of their own, a closed way or a relation that
+is no administrative border. Examples are Lisbon's Alfama and Bairro Alto,
+Monte Estoril, Bari's Palese and Zürich's quarters. Taginfo counts some
+hundreds a country.
+
+These are place subareas with that border, in every country. The rules
+are:
+- A way the country's rules take as a place stays a place.
+- A relation is taken only when it is a multipolygon or a boundary that is not
+  administrative, and the country's rules take it as no region, place or
+  district.
+- A district point of the same name inside one is merged into it, as into any
+  district border.
+- An area has no `admin_level`, whatever its tags say. That is how the merge
+  tells it from an administrative border.
+- An area named as the place around it, and no larger, adds nothing, as such
+  a point adds nothing. A suburb ten times the size of the village of its
+  name in it stays a district.
+- An area and a border of its name, one holding the other's centre, are that
+  district drawn twice: a way and the relation made of it, or an outline in
+  or around an administrative district of the name. The area is merged into
+  the administrative one (the smallest, as a point is), or else into the
+  larger (the one imported first, of two alike). A district point inside it goes on with it. An area that
+  others were merged into is their outlines together, so a street in a part
+  only one of them covered keeps the district; an administrative border
+  stays the one the country draws.
+- Areas of one name that do not overlap stay two: a municipality may have an
+  Ortskern in each village. A district point is merged into an area it lies
+  in, but not into one it is only beside (that rule is for administrative
+  borders).
+- Administrative borders of one name in a place are joined as before; areas
+  take no part in that.
+- As with every merged row, an update over a database does not undo a merge
+  that a newer extract would not make.
+- Streets and addresses inside an area have it as their district.
 
 ## Districts without a border
 
