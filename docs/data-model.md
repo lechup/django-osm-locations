@@ -235,7 +235,7 @@ others are places too where OSM has no town of their name there:
   division or a tribal tract is not one, nor is an area named as one ("…
   CCD", "… Census Subarea"); nor are Hawaii's districts, which are
   boundary=census with neither. One tagged as a district (`place=suburb`,
-  `quarter`, `neighbourhood`) is imported as a district;
+  `quarter`) is imported as a district;
 - `boundary=statistical` with a `border_type` of a designated place
   (Maryland's, Connecticut's);
 - the TIGER import's closed ways of 2008, `boundary=administrative` with
@@ -251,7 +251,12 @@ way (a dash or a hyphen, with or without " CDP" after it) there:
 Where one does, it stays the place and the CDP is left out: Claymont,
 Delaware is a town's point in the Claymont CDP. A town of another name, as
 Oxon Hill in Oxon Hill-Glassmanor, does not count, and stays a place of its
-own though it is the CDP's label.
+own though it is the CDP's label. Nor does a point a boundary of another
+name takes for its label: Marlboro, the label of Marlboro Township, is never
+a place, so the Marlboro CDP is.
+
+One CDP drawn twice under two spellings ("Kukuihaele" and "Kukuihaele CDP")
+is taken once, the relation over the way.
 
 ## Districts without a border
 

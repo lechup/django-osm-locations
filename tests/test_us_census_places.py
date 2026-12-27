@@ -62,6 +62,9 @@ class TestWhich:
         # tagged as a district, it is one (test_district_areas)
         (dict(census('Ocean View', border_type='census_designated_place', place='suburb'),
               boundary='statistical'), False),
+        # a neighbourhood is no district any import takes as an area: a CDP
+        (dict(census('Ocean View', border_type='census_designated_place', place='neighbourhood'),
+              boundary='statistical'), True),
     ])
     def test_a_relation(self, tags, expected):
         tags = {k: v for k, v in tags.items() if v is not None}
@@ -85,6 +88,7 @@ class TestWhich:
         ({'boundary': 'census', 'place': 'village', 'name': 'Kukuihaele CDP'}, True),
         # a district's is a district (test_district_areas)
         ({'boundary': 'census', 'place': 'suburb', 'name': 'Kalihi', **GNIS}, False),
+        ({'boundary': 'census', 'place': 'neighbourhood', 'name': 'Kalihi', **GNIS}, True),
     ])
     def test_a_closed_way(self, tags, expected):
         assert Delaware._is_way_place(1, tags, CLOSED) is expected
@@ -116,12 +120,12 @@ class TestWhereOSMHasNoTown:
         importer.nodes[len(importer.nodes) + 1] = ({'place': place, 'name': name}, (x, y))
 
     def keeps(self, importer, tags, kind='relation', border=None):
-        importer._towns_by_name = None
+        importer._towns_by_name = importer._spellings_by_name = None
         if kind == 'relation':
             importer.relations[999] = (tags, [])
         else:
             importer.ways[999] = (tags, array('d', [0, 0, 1, 0, 1, 1, 0, 0]))
-        return importer._keeps_place(kind, tags, border or box(-75.6, 39.0))
+        return importer._keeps_place(kind, 999, tags, border or box(-75.6, 39.0))
 
     def outline(self, importer, kind, tags, border):
         """A town drawn with a border, as the cache holds it."""
@@ -157,6 +161,32 @@ class TestWhereOSMHasNoTown:
         self.outline(importer, 'way', {'boundary': 'administrative', 'place': 'locality', 'name': 'Bear'},
                      box(-75.58, 39.02, 0.05))
         assert self.keeps(importer, census('Bear', **GNIS))
+
+    def test_a_label_its_township_takes_is_no_town(self, importer):
+        """Marlboro, the label of Marlboro Township, NJ: never imported, so the Marlboro CDP is the only Marlboro."""
+        self.town(importer, 'Marlboro', -75.55, 39.05)
+        township = {'boundary': 'administrative', 'admin_level': '8', 'name': 'Marlboro Township'}
+        importer.relations[1] = (township, [(1, 'n', 'label')])
+        importer._get_center_node_id_from_members = lambda members: 1 if members == [(1, 'n', 'label')] else None
+        assert self.keeps(importer, census('Marlboro', **GNIS))
+
+    def test_one_drawn_twice_under_two_spellings_is_taken_once(self, importer):
+        """Kukuihaele and the Kukuihaele CDP; Rising Sun–Lebanon and Rising Sun-Lebanon: the relation, not the way."""
+        importer._are_all_members_cached = lambda members: True
+        importer._get_border_from_members = lambda members: box(-75.58, 39.02, 0.05) if members else None
+        importer.relations[5] = (census('Kukuihaele', **GNIS), [(5, 'w', 'outer')])
+        way = {'boundary': 'census', 'name': 'Kukuihaele CDP', **TIGER}
+        assert not self.keeps(importer, way, kind='way')
+        assert self.keeps(importer, census('Kukuihaele', **GNIS))
+        # two relations: the first
+        importer.relations[5] = (census('Rising Sun–Lebanon', **GNIS), [(5, 'w', 'outer')])
+        assert not self.keeps(importer, census('Rising Sun-Lebanon', **GNIS))
+
+    def test_the_same_spelling_twice_is_left_to_merge_places(self, importer):
+        importer._are_all_members_cached = lambda members: True
+        importer._get_border_from_members = lambda members: box(-75.58, 39.02, 0.05) if members else None
+        importer.relations[5] = (census('Bear', **GNIS), [(5, 'w', 'outer')])
+        assert self.keeps(importer, {'boundary': 'administrative', 'place': 'locality', 'name': 'Bear'}, kind='way')
 
     def test_a_town_over_the_state_line_is_not_the_state_s(self, importer):
         """Its point is left out of the state's pack, so the CDP is not left out for it."""

@@ -79,7 +79,9 @@ NOT_A_PLACE = re.compile(
     r'\b(?:CCD|Census County Division|Census Subarea|Census Area|Unorganized Territory)$', re.IGNORECASE)
 
 #: A census area tagged as a district is one: see BaseImporter._is_district.
-DISTRICT_PLACES = BaseImporter.DISTRICT_PLACES | {'neighbourhood'}
+#: Not neighbourhood, which no import takes as an area: a CDP so tagged is a
+#: CDP.
+DISTRICT_PLACES = BaseImporter.DISTRICT_PLACES
 
 
 class UnitedStatesImporter(AdminLevelImporter):
@@ -177,8 +179,7 @@ class UnitedStatesImporter(AdminLevelImporter):
           admin_level, ``place=locality`` or such a border_type.
 
         With a name that is not a county division's or the like. Not one
-        tagged as a district (suburb, quarter, neighbourhood), which is
-        imported as one. An administrative one with an admin_level is what its
+        tagged as a district (suburb, quarter), which is imported as one. An administrative one with an admin_level is what its
         level makes it: a place at 8, a neighbourhood at 10.
         """
         if not tags.get('name') or NOT_A_PLACE.search(tags['name']):
@@ -207,7 +208,7 @@ class UnitedStatesImporter(AdminLevelImporter):
         # a way with a town's place tag is a place whatever its boundary
         return cls._is_census_designated_place(tags) and tags.get('place') not in PLACE_NODE_TYPES
 
-    def _keeps_place(self, kind, tags, border):
+    def _keeps_place(self, kind, osm_id, tags, border):
         """
         A designated place only where OSM has no town of its name there: the
         user's choice of 2026-12-26. Claymont, Delaware is a town's point
@@ -219,17 +220,30 @@ class UnitedStatesImporter(AdminLevelImporter):
         whose inner point is in or by it, or which holds the CDP's. Of the
         same name written any way; a town of another name -- Oxon Hill in
         Oxon Hill-Glassmanor -- does not count.
+
+        And one CDP drawn twice under two spellings -- "Kukuihaele CDP" and
+        "Kukuihaele", a dash and a hyphen -- is taken once: _merge_places
+        folds only the same name written the same. A relation is taken over
+        a way, the first over a later one.
         """
         if not self._is_designated(kind, tags):
             return True
+        name = self._town_name(tags.get('name'))
         inner = border.point_on_surface
-        for kind_, geometry in self._towns().get(self._town_name(tags.get('name')), ()):
+        for kind_, geometry in self._towns().get(name, ()):
             if kind_ == 'point':
                 if border.distance(geometry) <= self.SAME_SPOT:
                     return False
-            elif border.distance(geometry.point_on_surface) <= self.SAME_SPOT or geometry.intersects(inner):
+            elif self._overlap(border, inner, geometry):
+                return False
+        first = (kind != 'relation', osm_id)
+        for key, spelling, geometry in self._spellings().get(name, ()):
+            if key < first and spelling != tags.get('name') and self._overlap(border, inner, geometry):
                 return False
         return True
+
+    def _overlap(self, border, inner, other):
+        return border.distance(other.point_on_surface) <= self.SAME_SPOT or other.intersects(inner)
 
     def _is_designated(self, kind, tags):
         return (self._is_relation_census_designated_place(tags) if kind == 'relation'
@@ -263,8 +277,9 @@ class UnitedStatesImporter(AdminLevelImporter):
         if getattr(self, '_towns_by_name', None) is not None:
             return self._towns_by_name
         towns = defaultdict(list)
+        absorbed = self._absorbed_node_ids()
         for osm_id, (tags, coords) in self.nodes.items():
-            if tags and self._is_node_place(osm_id, tags, coords):
+            if tags and osm_id not in absorbed and self._is_node_place(osm_id, tags, coords):
                 point = Point(coords)
                 if self._within_country(point):
                     towns[self._town_name(tags.get('name'))].append(('point', point))
@@ -289,6 +304,53 @@ class UnitedStatesImporter(AdminLevelImporter):
     def _add_outline(self, towns, name, border):
         if border and self._within_country(border):
             towns[name].append(('outline', border))
+
+    def _absorbed_node_ids(self):
+        """
+        The town points a place relation takes for itself, as its label or
+        admin_centre: never imported, so no town of their own. Marlboro, the
+        label of Marlboro Township, NJ, is the township's; the Marlboro CDP
+        in it is the only Marlboro there is.
+        """
+        absorbed = set()
+        for osm_id, (tags, members) in self.relations.items():
+            if self._is_designated('relation', tags) or not self._is_relation_place(osm_id, tags, members):
+                continue
+            center = self._get_center_node_id_from_members(members)
+            if center is not None and center in self.nodes \
+                    and self._center_is_this_place(tags, self.nodes[center][0]):
+                absorbed.add(center)
+        return absorbed
+
+    def _spellings(self):
+        """
+        The designated places of a name spelt more than one way, by name:
+        ``((is a way, osm id), name as written, border)``.
+        """
+        if getattr(self, '_spellings_by_name', None) is not None:
+            return self._spellings_by_name
+        found = defaultdict(list)
+        for osm_id, (tags, members) in self.relations.items():
+            if self._is_relation_census_designated_place(tags):
+                found[self._town_name(tags.get('name'))].append(('relation', osm_id, tags, members))
+        for osm_id, (tags, coords) in self.ways.items():
+            if self._is_way_census_designated_place(tags):
+                found[self._town_name(tags.get('name'))].append(('way', osm_id, tags, coords))
+        spellings = defaultdict(list)
+        for name, places in found.items():
+            if len({tags.get('name') for _, _, tags, _ in places}) < 2:
+                continue
+            for kind, osm_id, tags, geometry in places:
+                if kind == 'relation':
+                    border = (self._get_border_from_members(geometry)
+                              if self._are_all_members_cached(geometry) else None)
+                else:
+                    border = self._get_multipolygon_from_multiline(
+                        self._get_multiline_from_coords(CoordinateView(geometry)))
+                if border:
+                    spellings[name].append(((kind != 'relation', osm_id), tags.get('name'), border))
+        self._spellings_by_name = spellings
+        return spellings
 
 #: What a state measures otherwise than by its counties. The District of
 #: Columbia has none: it is one municipality, Washington, the District itself
