@@ -983,7 +983,9 @@ class Command(BaseCommand):
             FROM (
                 SELECT a2.id, c.name AS country_name, c.slug AS country_slug,
                        p.countrysubarea,
-                       ARRAY[ARRAY[p.name, p.slug]]::varchar[] AS place
+                       -- none in reach: no place, not a pair of nulls
+                       CASE WHEN p.slug IS NOT NULL
+                            THEN ARRAY[ARRAY[p.name, p.slug]]::varchar[] END AS place
                 FROM (
                     SELECT * FROM "locations_address" a2
                     WHERE ({unplaced} OR {placeless}) AND a2.center IS NOT NULL{scope}

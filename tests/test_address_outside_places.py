@@ -101,6 +101,7 @@ class TestByBorderAndNearestPlace:
         Denorm.place_addresses_outside_places()
         farm.refresh_from_db()
         assert pairs(farm.country) == WEST
+        assert pairs(farm.place) == []
 
     def test_an_address_already_placed_is_left_alone(self, world):
         a = address_at(19.97, 50.5, country=EAST, place=[['Dorf', 'dorf']])
@@ -200,3 +201,13 @@ class TestASecondRun:
             assert pairs(farm.country) == WEST
             assert pairs(farm.countrysubarea) == [['Region', 'region']]
             assert pairs(farm.place) == [['Wioska', 'wioska']]
+
+    def test_beyond_any_place_its_country_only(self, world):
+        """No place, not a pair of nulls: a later run takes it again."""
+        Place.objects.all().delete()
+        farm = address_at(19.5, 50.9)
+        for _ in range(2):
+            self.recalculate(world)
+            farm.refresh_from_db()
+            assert pairs(farm.country) == WEST
+            assert pairs(farm.place) == []
