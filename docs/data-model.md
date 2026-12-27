@@ -208,8 +208,8 @@ are:
 - An area and a border of its name, one holding the other's centre, are that
   district drawn twice: a way and the relation made of it, or an outline in
   or around an administrative district of the name. The area is merged into
-  the administrative one, or else into the larger (the one imported first,
-  of two alike). A district point inside it goes on with it. An area that
+  the administrative one (the smallest, as a point is), or else into the
+  larger (the one imported first, of two alike). A district point inside it goes on with it. An area that
   others were merged into is their outlines together, so a street in a part
   only one of them covered keeps the district; an administrative border
   stays the one the country draws.

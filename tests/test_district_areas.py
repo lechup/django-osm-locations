@@ -301,6 +301,16 @@ class TestMerge:
         merge()
         assert merged(district, suburb) == [(False, None), (True, district.id)]
 
+    def test_the_smallest_administrative_border_takes_it_as_a_point(self):
+        """Ortsteil Mitte in Bezirk Mitte: the outline and the point in it go to the Ortsteil, as the point did alone."""
+        bezirk = area('Mitte', 13.3, 52.48, size=0.1, admin_level=9)
+        ortsteil = area('Mitte', 13.36, 52.5, size=0.03, admin_level=10)
+        outline = area('Mitte', 13.37, 52.51, size=0.01)
+        point = PlaceSubarea.objects.create(name='Mitte', center=Point(13.375, 52.515), node_osm_id=36)
+        merge()
+        assert merged(bezirk, ortsteil, outline, point) == [
+            (False, None), (False, None), (True, ortsteil.id), (True, ortsteil.id)]
+
     def test_an_area_in_an_administrative_district_of_its_name_goes_to_it(self):
         """Whichever was imported first: the border stays, with its admin_level."""
         quarter = area('Neustadt', 7.1, 51.1)

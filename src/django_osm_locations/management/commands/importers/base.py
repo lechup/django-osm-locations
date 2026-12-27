@@ -1523,8 +1523,9 @@ class BaseImporter(object):
     #: A district drawn as an area and a border of its name, one holding the
     #: other's centre, are that district drawn twice: a way and the relation
     #: made of it, or an outline over an administrative district of the name,
-    #: in it or around it. The area goes to the administrative one, or else
-    #: to the larger -- the first imported of two alike -- never the other
+    #: in it or around it. The area goes to the administrative one -- the
+    #: smallest, as a point does -- or else to the larger -- the first
+    #: imported of two alike -- never the other
     #: way, so two are not merged into each other. Areas of one name that do
     #: not overlap stay two: a municipality may have an Ortskern in each
     #: village.
@@ -1541,7 +1542,11 @@ class BaseImporter(object):
              AND (d.admin_level IS NOT NULL OR ST_Area(d.border) > ST_Area(p.border)
                   OR (ST_Area(d.border) = ST_Area(p.border) AND d.id < p.id))
             WHERE p.border IS NOT NULL AND p.admin_level IS NULL AND p.center IS NOT NULL AND NOT p.is_merged
-            ORDER BY p.id, d.admin_level IS NULL, ST_Area(d.border) DESC, d.id
+            -- the smallest administrative border, as a point's (a level 10
+            -- Ortsteil Mitte in the level 9 Bezirk Mitte); else the largest area
+            ORDER BY p.id, d.admin_level IS NULL,
+                     CASE WHEN d.admin_level IS NOT NULL THEN ST_Area(d.border) ELSE -ST_Area(d.border) END,
+                     d.id
         ) AS m
         WHERE p.id = m.area
     """.format(d_name=SAME_NAME.format('d.name'), p_name=SAME_NAME.format('p.name'))
