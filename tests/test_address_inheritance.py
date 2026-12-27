@@ -125,6 +125,27 @@ class TestWhatAnAddressInherits:
         assert ['Small', 'small'] in [list(pair) for pair in past.place]
         assert ['Elsewhere', 'elsewhere'] in [list(pair) for pair in past.countrysubarea]
 
+    def test_only_its_name_and_slug(self, hierarchy):
+        """
+        Big spans two regions and has its centre's; the house in Small, in the
+        other, keeps Small's -- and a place sized between the two does not win
+        over Small's size, nor lose to Big's.
+        """
+        _, _, big, small = hierarchy
+        big.countrysubarea = [['Region', 'region'], ['North', 'north']]
+        big.save(update_fields=['countrysubarea'])
+        small.countrysubarea = [['Region', 'region'], ['South', 'south']]
+        small.save(update_fields=['countrysubarea'])
+        small.mark_as_merged(into=big)
+        Place.objects.create(
+            name='Middle', slug='middle', border=square(20, 50, 1.5), area=2.25,
+            country=[['Testland', 'testland']], countrysubarea=[['Region', 'region']])
+        address = address_at(20.5, 50.5)
+        Denorm.inherit_address_ancestry_from_place()
+        address.refresh_from_db()
+        assert [list(pair) for pair in address.place] == [['', ''], ['Big', 'big']]
+        assert [list(pair) for pair in address.countrysubarea] == [['Region', 'region'], ['South', 'south']]
+
     def test_a_smaller_place_inside_still_wins(self, hierarchy):
         """What the merged one went into does not take what it held over the others."""
         country, _, big, small = hierarchy
