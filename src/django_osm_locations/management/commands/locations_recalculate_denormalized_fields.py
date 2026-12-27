@@ -915,16 +915,21 @@ class Command(BaseCommand):
 
         An address with a country and no place too: a second recalculation
         emptied its place and country subarea and kept its country
-        (KEPT_ON_CLEAN), and taken for placed it lost the two.
+        (KEPT_ON_CLEAN), and taken for placed it lost the two. It keeps that
+        country, and takes the street's country subarea and place only where
+        the street is in it: a street of its name across a border, or one
+        with no country, would move it out of the run's scope or out of
+        every country.
         """
-        unplaced = '({} IS NULL OR {})'.format(assigned('a'), placeless('a'))
+        unplaced = '{} IS NULL'.format(assigned('a'))
+        kept = '({} AND {} = {})'.format(placeless('a'), assigned('x'), assigned('a'))
         return """
             UPDATE "locations_address" AS a SET
                 street = x.pair,
                 country = CASE WHEN {unplaced} THEN x.country ELSE a.country END,
-                countrysubarea = CASE WHEN {unplaced} THEN x.countrysubarea
+                countrysubarea = CASE WHEN {unplaced} OR {kept} THEN x.countrysubarea
                                       ELSE a.countrysubarea END,
-                place = CASE WHEN {unplaced} THEN x.place ELSE a.place END
+                place = CASE WHEN {unplaced} OR {kept} THEN x.place ELSE a.place END
             FROM (
                 SELECT a2.id, ARRAY[ARRAY[s.name, s.slug]]::varchar[] AS pair,
                        s.country, s.countrysubarea, s.place
@@ -951,7 +956,7 @@ class Command(BaseCommand):
             ) AS x
             WHERE a.id = x.id;
         """.format(box=cls.MATCH_BOX_DEGREES, scope=RecalcScope.sql('address', 'a2'),
-                   unplaced=unplaced)
+                   unplaced=unplaced, kept=kept)
 
     #: How many of the nearest places an address outside every place looks
     #: through for one in its own country. Near a border the nearest few can
@@ -973,7 +978,9 @@ class Command(BaseCommand):
         gets its country, so the country's index carries it.
 
         An address with a country and no place too, as in the street link:
-        what a second recalculation leaves of one outside every place.
+        what a second recalculation leaves of one outside every place. Its
+        country is the one it kept, not the tile's: where two borders
+        overlap, the tile's could be the other, outside the run's scope.
         """
         return """
             UPDATE "locations_address" AS a SET
@@ -991,12 +998,15 @@ class Command(BaseCommand):
                     WHERE ({unplaced} OR {placeless}) AND a2.center IS NOT NULL{scope}
                     OFFSET 0
                 ) a2
-                CROSS JOIN LATERAL (
+                -- the country it kept, if any
+                LEFT JOIN "locations_country" k ON k.slug = {kept}
+                LEFT JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
-                    WHERE t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
+                    WHERE k.id IS NULL
+                      AND t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
                     LIMIT 1
-                ) t
-                JOIN "locations_country" c ON c.id = t.country_id
+                ) t ON true
+                JOIN "locations_country" c ON c.id = coalesce(k.id, t.country_id)
                 -- The nearest places first, by the spatial index alone, and
                 -- the country and the distance tested on those. Put in the
                 -- same WHERE, the country let the planner answer from the
@@ -1024,6 +1034,7 @@ class Command(BaseCommand):
             ) AS x
             WHERE a.id = x.id;
         """.format(unplaced='{} IS NULL'.format(assigned('a2')), placeless=placeless('a2'),
+                   kept=assigned('a2'),
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
 

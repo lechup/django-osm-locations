@@ -211,3 +211,38 @@ class TestASecondRun:
             farm.refresh_from_db()
             assert pairs(farm.country) == WEST
             assert pairs(farm.place) == []
+
+    def test_a_street_in_another_country_does_not_move_it(self, world):
+        """A border moved, or two imports overlap: the street is the other's."""
+        farm = address_at(19.95, 50.5001, street_name='Polna', country=EAST)
+        Denorm.update_address_street_field()
+        farm.refresh_from_db()
+        assert pairs(farm.country) == EAST
+        assert pairs(farm.place) == []
+        Denorm.place_addresses_outside_places()
+        farm.refresh_from_db()
+        assert pairs(farm.country) == EAST
+        assert pairs(farm.place) == [['Dorf', 'dorf']]
+        assert pairs(farm.countrysubarea) == [['Bezirk', 'bezirk']]
+
+    def test_nor_a_street_with_no_country(self, world):
+        _, road = world
+        Street.objects.filter(pk=road.pk).update(country=[], countrysubarea=[], place=[])
+        house = address_at(19.95, 50.5001, street_name='Polna', country=WEST)
+        Denorm.update_address_street_field()
+        house.refresh_from_db()
+        assert pairs(house.country) == WEST
+
+    def test_outside_every_border_it_keeps_its_country(self, world):
+        at_sea = address_at(19.5, 48.0, country=WEST)
+        Denorm.place_addresses_outside_places()
+        at_sea.refresh_from_db()
+        assert pairs(at_sea.country) == WEST
+
+    def test_in_the_others_tile_it_keeps_its_country(self, world):
+        """Borders overlap: the tile is Eastland's, the house was Westland's."""
+        house = address_at(20.01, 50.5, country=WEST)
+        Denorm.place_addresses_outside_places()
+        house.refresh_from_db()
+        assert pairs(house.country) == WEST
+        assert pairs(house.place) == [['Wioska', 'wioska']]
