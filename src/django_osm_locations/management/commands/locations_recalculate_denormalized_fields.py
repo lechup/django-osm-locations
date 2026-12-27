@@ -798,9 +798,10 @@ class Command(BaseCommand):
     #: overwrites it for every address inside a place, a fresh import has it
     #: empty already, and an address outside every place keeps what the last
     #: run worked out for it. Its place is still emptied -- inheritance
-    #: appends to that one -- and its country subarea: the street link and
-    #: the nearest place fill them again for an address with a country but
-    #: no place (PLACELESS), as for one with none.
+    #: appends to that one -- and its country subarea; and once inheritance
+    #: has run, an address outside every place is unplaced again
+    #: (get_sql_for_address_unplaced_again), so the steps after place it as
+    #: on a fresh build.
     KEPT_ON_CLEAN = {'Address': ('country',)}
 
     @classmethod
@@ -912,24 +913,15 @@ class Command(BaseCommand):
         -- which picks rows by country -- left every one of them out. The
         street has an answer for all three: its own, or failing that the
         settlement its addresses name, or the nearest place in its country.
-
-        An address with a country and no place too: a second recalculation
-        emptied its place and country subarea and kept its country
-        (KEPT_ON_CLEAN), and taken for placed it lost the two. It keeps that
-        country, and takes the street's country subarea and place only where
-        the street is in it: a street of its name across a border, or one
-        with no country, would move it out of the run's scope or out of
-        every country.
         """
         unplaced = '{} IS NULL'.format(assigned('a'))
-        kept = '({} AND {} = {})'.format(placeless('a'), assigned('x'), assigned('a'))
         return """
             UPDATE "locations_address" AS a SET
                 street = x.pair,
                 country = CASE WHEN {unplaced} THEN x.country ELSE a.country END,
-                countrysubarea = CASE WHEN {unplaced} OR {kept} THEN x.countrysubarea
+                countrysubarea = CASE WHEN {unplaced} THEN x.countrysubarea
                                       ELSE a.countrysubarea END,
-                place = CASE WHEN {unplaced} OR {kept} THEN x.place ELSE a.place END
+                place = CASE WHEN {unplaced} THEN x.place ELSE a.place END
             FROM (
                 SELECT a2.id, ARRAY[ARRAY[s.name, s.slug]]::varchar[] AS pair,
                        s.country, s.countrysubarea, s.place
@@ -956,7 +948,7 @@ class Command(BaseCommand):
             ) AS x
             WHERE a.id = x.id;
         """.format(box=cls.MATCH_BOX_DEGREES, scope=RecalcScope.sql('address', 'a2'),
-                   unplaced=unplaced, kept=kept)
+                   unplaced=unplaced)
 
     #: How many of the nearest places an address outside every place looks
     #: through for one in its own country. Near a border the nearest few can
@@ -976,11 +968,6 @@ class Command(BaseCommand):
         NEAREST_PLACE_KM, as for a street no place contains; the country
         subarea is that place's. An address beyond any place in reach still
         gets its country, so the country's index carries it.
-
-        An address with a country and no place too, as in the street link:
-        what a second recalculation leaves of one outside every place. Its
-        country is the one it kept, not the tile's: where two borders
-        overlap, the tile's could be the other, outside the run's scope.
         """
         return """
             UPDATE "locations_address" AS a SET
@@ -995,18 +982,15 @@ class Command(BaseCommand):
                             THEN ARRAY[ARRAY[p.name, p.slug]]::varchar[] END AS place
                 FROM (
                     SELECT * FROM "locations_address" a2
-                    WHERE ({unplaced} OR {placeless}) AND a2.center IS NOT NULL{scope}
+                    WHERE {unplaced} AND a2.center IS NOT NULL{scope}
                     OFFSET 0
                 ) a2
-                -- the country it kept, if any
-                LEFT JOIN "locations_country" k ON k.slug = {kept}
-                LEFT JOIN LATERAL (
+                CROSS JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
-                    WHERE k.id IS NULL
-                      AND t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
+                    WHERE t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
                     LIMIT 1
-                ) t ON true
-                JOIN "locations_country" c ON c.id = coalesce(k.id, t.country_id)
+                ) t
+                JOIN "locations_country" c ON c.id = t.country_id
                 -- The nearest places first, by the spatial index alone, and
                 -- the country and the distance tested on those. Put in the
                 -- same WHERE, the country let the planner answer from the
@@ -1033,8 +1017,7 @@ class Command(BaseCommand):
                 ) p ON true
             ) AS x
             WHERE a.id = x.id;
-        """.format(unplaced='{} IS NULL'.format(assigned('a2')), placeless=placeless('a2'),
-                   kept=assigned('a2'),
+        """.format(unplaced='{} IS NULL'.format(assigned('a2')),
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
 
@@ -1716,6 +1699,33 @@ class Command(BaseCommand):
             cursor.execute(cls.get_sql_for_address_inherited_ancestry())
             print("  {} addresses in {}".format(
                 cursor.rowcount, datetime.now() - inherited))
+
+            print("Address - outside every place: unplaced again...")
+            again = datetime.now()
+            cursor.execute(cls.get_sql_for_address_unplaced_again())
+            print("  {} addresses in {}".format(
+                cursor.rowcount, datetime.now() - again))
+
+    @classmethod
+    def get_sql_for_address_unplaced_again(cls):
+        """
+        An address no place contains, with the country a last run gave it:
+        no country, as on a fresh build.
+
+        The clean step keeps an address's country (KEPT_ON_CLEAN) and empties
+        its place and country subarea, which inheritance has just filled again
+        for every address inside a place. One outside every place has the
+        country alone. The street link and the nearest place, which fill all
+        three, take an address with no country, so on every recalculation
+        after the first -- locations_update's -- it was taken for placed, and
+        lost the two. Unplaced again, it is placed by the same steps, the
+        same way, as the first time.
+        """
+        return """
+            UPDATE "locations_address" AS a SET country = ARRAY[]::varchar[]
+            WHERE {placeless} AND {assigned} IS NOT NULL{scope}
+        """.format(placeless=placeless('a'), assigned=assigned('a'),
+                   scope=RecalcScope.sql('address', 'a'))
 
     #: Country borders cut into tiles, for testing many points against them.
     #: Norway's border is 1.95 million vertices; a tile is at most 256.
