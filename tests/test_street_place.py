@@ -219,6 +219,46 @@ class TestTheFallbackStaysInTheStreetsCountry:
         border.refresh_from_db()
         assert [list(p) for p in border.place] == [['Across', 'across']]
 
+    @staticmethod
+    def on_the_border():
+        """A street whose centre is on the line both countries' tiles hold."""
+        from django.contrib.gis.geos import LineString, MultiLineString, Point
+
+        from django_osm_locations.models import Street
+
+        return Street.objects.create(
+            name='Miedza', slug='miedza', country=[], place=[], center=Point(20.0, 50.6),
+            lines=MultiLineString(LineString((19.999, 50.6), (20.001, 50.6))))
+
+    @staticmethod
+    def placeless_country():
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            for statement in Denorm.SQL_FOR_COUNTRY_TILES:
+                cursor.execute(statement)
+            cursor.execute(Denorm.get_sql_for_placeless_street_country())
+
+    def test_in_two_countries_tiles_the_lower_id(self, border):
+        """The same on every run; its houses take it through the street link."""
+        street = self.on_the_border()
+        self.placeless_country()
+        street.refresh_from_db()
+        assert [list(p) for p in street.country] == [['Westland', 'westland']]
+
+    def test_a_scoped_run_its_own(self, border):
+        from django_osm_locations.models import Country, Street
+        from django_osm_locations.utils.recalc_scope import RecalcScope
+
+        street = self.on_the_border()
+        RecalcScope.build(Country.objects.get(slug='eastland'), [Street])
+        try:
+            self.placeless_country()
+        finally:
+            RecalcScope.clear()
+        street.refresh_from_db()
+        assert [list(p) for p in street.country] == [['Eastland', 'eastland']]
+
     def test_a_street_that_already_has_a_place_is_not_tested(self, border):
         """The containment test is for the placeless ones only."""
         from django.db import connection

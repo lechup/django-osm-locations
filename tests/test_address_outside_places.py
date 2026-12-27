@@ -101,9 +101,10 @@ class TestByBorderAndNearestPlace:
         Denorm.place_addresses_outside_places()
         farm.refresh_from_db()
         assert pairs(farm.country) == WEST
+        assert pairs(farm.place) == []
 
     def test_an_address_already_placed_is_left_alone(self, world):
-        a = address_at(19.97, 50.5, country=EAST)
+        a = address_at(19.97, 50.5, country=EAST, place=[['Dorf', 'dorf']])
         Denorm.place_addresses_outside_places()
         a.refresh_from_db()
         assert pairs(a.country) == EAST
@@ -159,3 +160,116 @@ class TestCleaningLeavesTheCountry:
         Denorm.clean_denorm_fields_before_update()
         assert xmin(empty.pk) == before[0]
         assert xmin(filled.pk) != before[1]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestASecondRun:
+    """
+    The clean step empties an address's place and country subarea and keeps
+    its country (KEPT_ON_CLEAN): the street link and the nearest place, which
+    filled only an address with no country, left one outside every place
+    with neither on every recalculation after the first -- locations_update's.
+    """
+
+    @staticmethod
+    def recalculate(world):
+        village, road = world
+        Denorm.clean_denorm_fields_before_update()
+        # the walk fills the places and the street again before the addresses
+        Place.objects.filter(pk=village.pk).update(
+            country=WEST, countrysubarea=[['Region', 'region']])
+        Place.objects.filter(slug='dorf').update(
+            country=EAST, countrysubarea=[['Bezirk', 'bezirk']])
+        Place.objects.filter(slug='gmina').update(
+            country=WEST, countrysubarea=[['Region', 'region']])
+        Street.objects.filter(pk=road.pk).update(
+            country=WEST, countrysubarea=[['Region', 'region']], place=[['Wioska', 'wioska']])
+        Denorm.inherit_address_ancestry_from_place()
+        Denorm.update_address_street_field()
+        Denorm.place_addresses_outside_places()
+
+    def test_by_its_street(self, world):
+        a = address_at(19.95, 50.5001, street_name='Polna')
+        for _ in range(2):
+            self.recalculate(world)
+            a.refresh_from_db()
+            assert pairs(a.country) == WEST
+            assert pairs(a.countrysubarea) == [['Region', 'region']]
+            assert pairs(a.place) == [['Wioska', 'wioska']]
+
+    def test_by_the_nearest_place(self, world):
+        farm = address_at(19.99, 50.5)
+        for _ in range(2):
+            self.recalculate(world)
+            farm.refresh_from_db()
+            assert pairs(farm.country) == WEST
+            assert pairs(farm.countrysubarea) == [['Region', 'region']]
+            assert pairs(farm.place) == [['Wioska', 'wioska']]
+
+    def test_beyond_any_place_its_country_only(self, world):
+        """No place, not a pair of nulls: a later run takes it again."""
+        Place.objects.all().delete()
+        farm = address_at(19.5, 50.9)
+        for _ in range(2):
+            self.recalculate(world)
+            farm.refresh_from_db()
+            assert pairs(farm.country) == WEST
+            assert pairs(farm.place) == []
+
+    def test_it_gives_what_the_first_gave(self, world):
+        Place.objects.create(
+            name='Gmina', slug='gmina', center=Point(19.3, 50.5), border=box(19.2, 19.4),
+            country=WEST, countrysubarea=[['Region', 'region']])
+        houses = {
+            'by its street': address_at(19.95, 50.5001, street_name='Polna'),
+            'by the nearest place': address_at(19.99, 50.5),
+            'beyond every place': address_at(19.5, 50.9),
+            'outside every border': address_at(19.5, 48.0),
+            'on the border of two': address_at(20.0, 50.7),
+            'in a bordered place': address_at(19.3, 50.5),
+        }
+
+        def ancestry(house):
+            house.refresh_from_db()
+            return pairs(house.country), pairs(house.countrysubarea), pairs(house.place)
+
+        self.recalculate(world)
+        first = {what: ancestry(house) for what, house in houses.items()}
+        assert first['by its street'] == (WEST, [['Region', 'region']], [['Wioska', 'wioska']])
+        assert first['beyond every place'] == (WEST, [], [])
+        assert first['outside every border'] == ([], [], [])
+        # in both tiles: the same one each time, the lower id
+        assert first['on the border of two'][0] == WEST
+        assert first['in a bordered place'] == (WEST, [['Region', 'region']], [['Gmina', 'gmina']])
+        self.recalculate(world)
+        assert {what: ancestry(house) for what, house in houses.items()} == first
+
+    def test_one_its_street_placed_stays(self, world):
+        """
+        A street with a country and no place, the house across the border:
+        a fresh build keeps the street's country, and so does every run.
+        """
+        Street.objects.create(
+            name='Graniczna', slug='graniczna', center=Point(19.9995, 50.6),
+            lines=MultiLineString(LineString((19.999, 50.6), (19.9999, 50.6))),
+            country=WEST, countrysubarea=[['Region', 'region']], place=[])
+        house = address_at(20.0003, 50.6, street_name='Graniczna')
+        Denorm.update_address_street_field()
+        Denorm.place_addresses_outside_places()
+        house.refresh_from_db()
+        assert pairs(house.country) == WEST
+        assert pairs(house.countrysubarea) == [['Region', 'region']]
+        assert pairs(house.place) == []
+
+    def test_a_scoped_run_keeps_it_in_its_country(self, world):
+        """On the border of two: the tile of the country being rebuilt."""
+        from django_osm_locations.utils.recalc_scope import RecalcScope
+        east = Country.objects.get(slug='eastland')
+        house = address_at(20.0, 50.7)
+        RecalcScope.build(east, [Address])
+        try:
+            Denorm.place_addresses_outside_places()
+        finally:
+            RecalcScope.clear()
+        house.refresh_from_db()
+        assert pairs(house.country) == EAST

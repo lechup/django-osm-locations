@@ -10,7 +10,7 @@ from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
 from ...utils.recalc_scope import (
     METRES_PER_DEGREE, ORPHAN_METRES, RecalcScope, assigned, cos_lat, flattened, metres_between,
-    within_reach,
+    placeless, within_reach,
 )
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
@@ -798,7 +798,9 @@ class Command(BaseCommand):
     #: overwrites it for every address inside a place, a fresh import has it
     #: empty already, and an address outside every place keeps what the last
     #: run worked out for it. Its place is still emptied -- inheritance
-    #: appends to that one.
+    #: appends to that one -- and its country subarea: the street link and
+    #: the nearest place fill them again for an address with a country but
+    #: no place (PLACELESS), as for one with none.
     KEPT_ON_CLEAN = {'Address': ('country',)}
 
     @classmethod
@@ -910,8 +912,14 @@ class Command(BaseCommand):
         -- which picks rows by country -- left every one of them out. The
         street has an answer for all three: its own, or failing that the
         settlement its addresses name, or the nearest place in its country.
+
+        An address with a country and no place too: a second recalculation
+        emptied its place and country subarea and kept its country
+        (KEPT_ON_CLEAN), and taken for placed it lost the two. It takes all
+        three from the street, as on a fresh build: nothing is written in
+        between that a run stopped here would leave behind.
         """
-        unplaced = '{} IS NULL'.format(assigned('a'))
+        unplaced = '({} IS NULL OR {})'.format(assigned('a'), placeless('a'))
         return """
             UPDATE "locations_address" AS a SET
                 street = x.pair,
@@ -965,6 +973,15 @@ class Command(BaseCommand):
         NEAREST_PLACE_KM, as for a street no place contains; the country
         subarea is that place's. An address beyond any place in reach still
         gets its country, so the country's index carries it.
+
+        An address with a country and no place too, as in the street link:
+        what a second recalculation leaves of one outside every place. It is
+        placed as on a fresh build, by the tile's country, so a second run
+        gives what the first gave -- unless the street link has just placed
+        it, by a street with no place: that one keeps the street's country,
+        as on a fresh build.
+
+        Where two borders overlap, the tile as tile_order() picks it.
         """
         return """
             UPDATE "locations_address" AS a SET
@@ -974,15 +991,19 @@ class Command(BaseCommand):
             FROM (
                 SELECT a2.id, c.name AS country_name, c.slug AS country_slug,
                        p.countrysubarea,
-                       ARRAY[ARRAY[p.name, p.slug]]::varchar[] AS place
+                       -- none in reach: no place, not a pair of nulls
+                       CASE WHEN p.slug IS NOT NULL
+                            THEN ARRAY[ARRAY[p.name, p.slug]]::varchar[] END AS place
                 FROM (
                     SELECT * FROM "locations_address" a2
-                    WHERE {unplaced} AND a2.center IS NOT NULL{scope}
+                    WHERE ({unplaced} OR ({placeless} AND {unlinked}))
+                      AND a2.center IS NOT NULL{scope}
                     OFFSET 0
                 ) a2
                 CROSS JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
                     WHERE t.geom && a2.center AND ST_Intersects(t.geom, a2.center)
+                    {tile_order}
                     LIMIT 1
                 ) t
                 JOIN "locations_country" c ON c.id = t.country_id
@@ -1012,7 +1033,8 @@ class Command(BaseCommand):
                 ) p ON true
             ) AS x
             WHERE a.id = x.id;
-        """.format(unplaced='{} IS NULL'.format(assigned('a2')),
+        """.format(unplaced='{} IS NULL'.format(assigned('a2')), placeless=placeless('a2'),
+                   unlinked=cls.UNLINKED, tile_order=cls.tile_order(),
                    place_country=assigned('near'), nearest=cls.NEAREST_PLACES_CONSIDERED,
                    scope=RecalcScope.sql('address', 'a2'))
 
@@ -1292,6 +1314,7 @@ class Command(BaseCommand):
                 CROSS JOIN LATERAL (
                     SELECT t.country_id FROM "address_country_tiles" t
                     WHERE t.geom && s2.center AND ST_Intersects(t.geom, s2.center)
+                    {tile_order}
                     LIMIT 1
                 ) t
                 WHERE {placeless2}
@@ -1300,7 +1323,20 @@ class Command(BaseCommand):
             JOIN "locations_country" c ON c.id = m.country_id
             WHERE s.id = m.id;
         """.format(placeless2=cls.PLACELESS.replace('s.', 's2.'),
-                   scope=RecalcScope.sql('street', 's2'))
+                   scope=RecalcScope.sql('street', 's2'), tile_order=cls.tile_order())
+
+    @classmethod
+    def tile_order(cls):
+        """
+        Which tile a point in two takes, where two borders overlap.
+
+        The one of the country a scoped run rebuilds, which would otherwise
+        lose the row from its index, and else the lowest id: the same one on
+        every run. A street's country is its houses' too, by the street link.
+        """
+        if RecalcScope.active():
+            return 'ORDER BY t.country_id <> {}, t.country_id'.format(int(RecalcScope.country.pk))
+        return 'ORDER BY t.country_id'
 
     @classmethod
     def get_sql_for_street_place_field(cls):

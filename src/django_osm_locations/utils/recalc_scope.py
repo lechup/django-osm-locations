@@ -119,6 +119,18 @@ def unplaced(alias):
     return UNPLACED.replace('t.', alias + '.')
 
 
+#: An address with no place written, from element 1 or 2 as ASSIGNED reads
+#: the country. The clean step empties an address's place and keeps its
+#: country (KEPT_ON_CLEAN), so on a second recalculation an address outside
+#: every place is this and not UNPLACED.
+PLACELESS = "(coalesce(nullif(t.place[1][2], ''), t.place[2][2]) IS NULL)"
+
+
+def placeless(alias):
+    """PLACELESS for a table aliased other than t."""
+    return PLACELESS.replace('t.', alias + '.')
+
+
 class RecalcScope:
     """
     The rows of one country, while a scoped recalculation runs.
