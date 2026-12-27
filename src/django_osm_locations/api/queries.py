@@ -10,7 +10,7 @@ from collections import Counter, namedtuple
 
 from django.conf import settings
 
-from ..search.indexes import INDEXES, PREFIX_LONGEST
+from ..search.indexes import INDEXES, POSTCODES, PREFIX_LONGEST
 from ..utils.twins import TWIN_OF
 from .street_words import ABBREVIATIONS, WITHOUT_A_DOT, fold, read_street_words, skipped_street_words
 
@@ -481,8 +481,49 @@ def postcode_forms(postcodes):
                 if re.fullmatch(r'\d{4}[A-Z]{2}', squeezed):
                     forms.add('{} {}'.format(squeezed[:4], squeezed[4:]))
                 if re.fullmatch(r'\d{5}', squeezed):
+                    # Sweden's 111 51, and Poland's 31-019 typed without its dash
                     forms.add('{} {}'.format(squeezed[:3], squeezed[3:]))
+                    forms.add('{}-{}'.format(squeezed[:2], squeezed[2:]))
     return sorted(forms)
+
+
+#: The country's letters a postcode alone may be typed with: PL-31-019,
+#: D-10115, L-2614.
+COUNTRY_PREFIX = re.compile(r'^[A-Za-z]{1,2}-(?=\d)')
+
+#: The forms a postcode typed alone is read in. Not three digits: Iceland's
+#: are, and so are the house numbers asked of a street, ``within`` it --
+#: Laugavegur 101 is in Reykjavík 101.
+ALONE = (POSTCODE, FIVE_DIGITS, re.compile(r'\d{4}'), BRITISH, EIRCODE, DUTCH, DUTCH_SPACED, SWEDISH)
+
+
+def postcode_alone(q):
+    """
+    ``[q]`` where it is a postcode and nothing else -- "31-019", "PL-31-019",
+    "10115", "8001", "SW1A 1AA", "1012 LG" -- and ``[]`` otherwise.
+
+    Typed beside an address, a postcode ranks the houses that carry it (see
+    ``read_query``); typed alone it was looked for in names and found
+    nothing, or whatever had a word like it. Alone it is asked for as a
+    postcode: see ``SearchView``.
+    """
+    text = ' '.join((q or '').replace(',', ' ').split())
+    bare = COUNTRY_PREFIX.sub('', text)
+    return [text] if any(pattern.fullmatch(bare) for pattern in ALONE) else []
+
+
+def postcode_clause(postcodes):
+    """What carries any of ``postcodes``: a house as its own, a street, a place or a district as one of its houses'."""
+    forms = postcode_forms(postcodes)
+    return {'bool': {'should': [{'terms': {'postcode': forms}}, {'terms': {POSTCODES: forms}}],
+                     'minimum_should_match': 1}}
+
+
+def parse_postcode(value):
+    """``?postcode=31-019,31-006`` -> a filter clause, or None."""
+    postcodes = [' '.join(part.split()) for part in (value or '').split(',')]
+    postcodes = [code for code in postcodes if code]
+    return postcode_clause(postcodes) if postcodes else None
 
 
 def read_query(q, languages=None):
@@ -854,7 +895,8 @@ def whole_number_clause(number):
 
 
 def build_query(q=None, within=None, bbox=None, near=None, radius=None,
-                admin_level=None, strict=True, fuzzy=False, relaxed=False, languages=None):
+                admin_level=None, strict=True, fuzzy=False, relaxed=False, languages=None,
+                postcode=None, by_postcode=False):
     """
     Assemble the bool query.
 
@@ -888,8 +930,16 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
 
     ``languages``: those the query is asked in, which choose the street words
     it skips (see ``read_query``).
+
+    ``postcode``: ``?postcode=``, what carries one of them (see
+    ``postcode_clause``). ``by_postcode``: ``q`` is a postcode alone, and is
+    asked for as one, not looked for in names: see ``postcode_alone``.
     """
     must, should, filters = [], [], []
+    if q and by_postcode:
+        # every hit carries it alike: what it is and how big rank them
+        must.append({'constant_score': {'filter': postcode_clause(postcode_alone(q) or [q])}})
+        q = None
     reading = read_query(q, languages) if q else None
     if reading and relaxed and reading.relaxed:
         # Osiedle, Aleja and Plac, however typed, are no longer required:
@@ -956,6 +1006,10 @@ def build_query(q=None, within=None, bbox=None, near=None, radius=None,
     level_clause = parse_admin_level(admin_level)
     if level_clause:
         filters.append(level_clause)
+
+    postcode_filter = parse_postcode(postcode)
+    if postcode_filter:
+        filters.append(postcode_filter)
 
     if not must and not filters:
         return {'match_all': {}}
@@ -1107,7 +1161,8 @@ def small_size(size):
             / math.log(2 + SIZELESS_SLOPE * SIZELESS_PEOPLE))
 
 
-# What an address is worth when it has the postcode typed. A help and not a
+# What an address is worth when it has the postcode typed, and a street, a
+# place or a district when one of its houses has. A help and not a
 # requirement: 9.8% of Poland's addresses carry none, and one typed wrong
 # should not lose the house. With the house number it
 # may lift an address over a street, which is right -- whoever types both
@@ -1333,7 +1388,9 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
     functions.extend(number_not_the_streets_functions(q))
     postcodes = read_query(q).postcodes if q else []
     if postcodes:
-        functions.append({'filter': {'terms': {'postcode': postcode_forms(postcodes)}}, 'weight': POSTCODE_WEIGHT})
+        # the house, and its street, town and district: Floriańska in Kraków,
+        # not the one in Łódź, for "Floriańska, 31-019"
+        functions.append({'filter': postcode_clause(postcodes), 'weight': POSTCODE_WEIGHT})
     nearer = prefer_function(prefer)
     if nearer:
         functions.append(nearer)
@@ -1412,7 +1469,17 @@ def search_timeout():
     return getattr(settings, 'LOCATIONS_SEARCH_TIMEOUT', DEFAULT_SEARCH_TIMEOUT)
 
 
-def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, languages=None):
+#: After the score, for a postcode alone: the houses of one street together,
+#: in the order it is walked, and the rest by name.
+POSTCODE_TIES = [
+    {'street_name': {'order': 'asc', 'missing': '_last', 'unmapped_type': 'keyword'}},
+] + NUMBER_SORT + [
+    {'name.keyword': {'order': 'asc', 'unmapped_type': 'keyword'}},
+]
+
+
+def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, languages=None,
+               by_postcode=False):
     """
     Turn a request's query parameters into a full search body.
 
@@ -1420,7 +1487,8 @@ def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, lang
     than re-parsed from ``?type=`` because a view pinned to one type -- the
     ``/api/addresses/`` endpoint -- carries no such parameter. ``languages``
     are those the query is asked in, from the request: see
-    ``street_words.asked_languages``.
+    ``street_words.asked_languages``. ``by_postcode``: ``q`` is asked for as
+    the postcode it is, alone (see ``postcode_alone``).
     """
     q = params.get('q') or None
     page, page_size = parse_page(params.get('page'), params.get('page_size'))
@@ -1437,6 +1505,8 @@ def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, lang
         fuzzy=fuzzy,
         relaxed=relaxed,
         languages=languages,
+        postcode=params.get('postcode'),
+        by_postcode=by_postcode,
     )
     if q and (types is None or 'place-subareas' in types):
         # a place drawn as a point inside the district of its name is that
@@ -1444,15 +1514,19 @@ def build_body(params, types=None, strict=True, fuzzy=False, relaxed=False, lang
         query['bool'].setdefault('must_not', []).append({'exists': {'field': TWIN_OF}})
     if q:
         # only meaningful when something is being scored; without a query the
-        # results are sorted by size anyway
-        query = apply_scoring(query, q, params.get('prefer'), languages)
+        # results are sorted by size anyway. A postcode alone is no name: it
+        # is what a hit is and how big that ranks, not the words of the query.
+        query = apply_scoring(query, None if by_postcode else q, params.get('prefer'), languages)
     else:
         # read all the same, so that a mistake in it is reported
         prefer_function(params.get('prefer'))
 
+    sort = build_sort(params.get('order'), bool(q), types)
+    if by_postcode and sort == ['_score']:
+        sort += POSTCODE_TIES
     body = {
         'query': query,
-        'sort': build_sort(params.get('order'), bool(q), types),
+        'sort': sort,
         'from': (page - 1) * page_size,
         'size': page_size,
         'track_total_hits': True,

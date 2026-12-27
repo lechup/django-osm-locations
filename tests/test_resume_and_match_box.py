@@ -29,6 +29,7 @@ EFFECTFUL = (
     'link_addresses_to_streets_in_their_place', 'place_addresses_in_their_streets_town',
     'merge_repeated_houses',
     'update_street_postal_names',
+    'update_postcodes',
     'clean_denorm_fields_after_update',
     'update_address_slugs', 'qualify_shared_address_slugs',
 )

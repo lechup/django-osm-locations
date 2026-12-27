@@ -2171,6 +2171,63 @@ class Command(BaseCommand):
                            {'houses': cls.POSTAL_NAME_HOUSES, 'most': cls.POSTAL_NAMES})
             print("  {} streets".format(cursor.rowcount))
 
+    #: How many houses have to carry a postcode for their street, place or
+    #: district to have it, unless none of its postcodes has as many: one
+    #: house of a hundred may carry a typo.
+    POSTCODE_HOUSES = 2
+
+    #: What carries the postcodes of its addresses, and the address's array
+    #: that names it.
+    POSTCODE_HOLDERS = (('street', 'street'), ('place', 'place'), ('placesubarea', 'placesubarea'))
+
+    @classmethod
+    def get_sql_for_postcodes(cls, model_name, field):
+        """
+        Give each street, place or district the postcodes its addresses carry.
+
+        Only an address carried a postcode, so "31-019" typed alone found
+        nothing: the query was looked for in names. Each of the address's
+        own -- its street, every place and every district it is in -- takes
+        the postcode, the most carried first. One in the country of the
+        address, since a slug is unique within a country, and one that is
+        carried by POSTCODE_HOUSES houses, unless none is: then all of them,
+        as a street of two houses has. Written only where it changes.
+        """
+        return """
+            WITH carried AS (
+                SELECT coalesce(a.country[1][2], '') AS country, u.slug, a.postcode, count(*) AS houses
+                FROM "locations_address" a
+                -- the slug of each: a place in a town, or a district in another
+                CROSS JOIN LATERAL unnest(a.{field}[:][2:2]) AS u(slug)
+                WHERE NOT a.is_merged AND a.postcode <> '' AND u.slug <> ''{address_scope}
+                GROUP BY 1, 2, 3
+            ), kept AS (
+                SELECT country, slug, array_agg(postcode ORDER BY houses DESC, postcode) AS codes
+                FROM (
+                    SELECT c.*, max(houses) OVER (PARTITION BY country, slug) AS most
+                    FROM carried c
+                ) counted
+                WHERE houses >= %(houses)s OR most < %(houses)s
+                GROUP BY country, slug
+            )
+            UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
+            FROM "locations_{model}" AS t2
+            LEFT JOIN kept k ON k.slug = t2.slug AND k.country = coalesce(t2.country[1][2], '')
+            WHERE t.id = t2.id AND NOT t2.is_merged{scope}
+              AND t.postcodes IS DISTINCT FROM coalesce(k.codes, ARRAY[]::varchar[])
+        """.format(model=model_name, field=field, address_scope=RecalcScope.sql('address', 'a'),
+                   scope=RecalcScope.sql(model_name, 't2'))
+
+    @classmethod
+    def update_postcodes(cls):
+        """The postcodes of the addresses of each street, place and district; see get_sql_for_postcodes."""
+        for model_name, field in cls.POSTCODE_HOLDERS:
+            print("{} - the postcodes its addresses carry...".format(model_name))
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(cls.get_sql_for_postcodes(model_name, field),
+                               {'houses': cls.POSTCODE_HOUSES})
+                print("  {} rows changed".format(cursor.rowcount))
+
     @classmethod
     @transaction.atomic
     def update_street_place_field(cls):

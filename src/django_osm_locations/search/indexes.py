@@ -213,6 +213,12 @@ PLACE_POPULATION = 'place_population'
 #: not: Buffalo for a road in Cheektowaga, as America addresses by post
 #: office. Searched as the ancestry is, below it; see postal_names.
 POSTAL_NAMES = 'postal_names'
+
+#: The postcodes the houses of a street, a place or a district carry, as an
+#: address carries its own as ``postcode``: what a postcode typed alone, or
+#: asked for by ``?postcode=``, finds besides the houses. See
+#: RecalculateDenormalizedFields.update_postcodes.
+POSTCODES = 'postcodes'
 POSTAL_NAMES_PROPERTY = {
     'type': 'text',
     'analyzer': 'location_prefix',
@@ -241,11 +247,13 @@ ADDRESS_PROPERTIES = {
 
 SUBAREA_PROPERTIES = dict(BORDER_PROPERTIES, **{
     PLACE_POPULATION: {'type': 'long'},
+    POSTCODES: {'type': 'keyword'},
 })
 
 PLACE_PROPERTIES = dict(BORDER_PROPERTIES, **{
     # The district a place drawn as a point is the twin of: see utils.twins.
     TWIN_OF: {'type': 'keyword'},
+    POSTCODES: {'type': 'keyword'},
 })
 
 MULTILINE_PROPERTIES = {
@@ -253,6 +261,7 @@ MULTILINE_PROPERTIES = {
     PLACE_POPULATION: {'type': 'long'},
     'geometry': {'type': 'geo_shape'},
     POSTAL_NAMES: POSTAL_NAMES_PROPERTY,
+    POSTCODES: {'type': 'keyword'},
 }
 
 
@@ -529,6 +538,8 @@ class LocationIndex:
         if POSTAL_NAMES in self.properties:
             given = obj.postal_names if hasattr(obj, 'postal_names') else [obj.settlement_name]
             doc[POSTAL_NAMES] = postal_names(given, [obj.name] + (names or []))
+        if POSTCODES in self.properties:
+            doc[POSTCODES] = list(getattr(obj, POSTCODES, None) or []) or None
         if PLACE_POPULATION in self.properties:
             # the largest, where a place lies within another
             found = [(populations or {}).get(pair[1]) for pair in (getattr(obj, 'place', None) or [])

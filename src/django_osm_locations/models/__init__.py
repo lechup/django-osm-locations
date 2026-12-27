@@ -66,6 +66,10 @@ class Place(LocationMergableBase, LocationOSMBorderBase):
     country = DenormArrayField(max_length=255)
     countrysubarea = DenormArrayField(max_length=255)
     place = DenormArrayField(max_length=255)
+    #: The postcodes its addresses carry, the most carried first: what a
+    #: postcode typed alone finds besides the houses. See
+    #: RecalculateDenormalizedFields.update_postcodes.
+    postcodes = ArrayField(models.CharField(max_length=32), blank=True, default=list)
 
     class Meta:
         ordering = ['-area']
@@ -107,6 +111,10 @@ class PlaceSubarea(LocationMergableBase, LocationOSMBorderBase):
     countrysubarea = DenormArrayField(max_length=255)
     place = DenormArrayField(max_length=255)
     placesubarea = DenormArrayField(max_length=255)
+    #: The postcodes its addresses carry, the most carried first: what a
+    #: postcode typed alone finds besides the houses. See
+    #: RecalculateDenormalizedFields.update_postcodes.
+    postcodes = ArrayField(models.CharField(max_length=32), blank=True, default=list)
 
     class Meta:
         ordering = ['-area']
@@ -128,6 +136,10 @@ class Street(LocationMergableBase, LocationOSMMultilineBase):
     #: say Buffalo. The street stays where its border puts it, and is found by
     #: these as well; see search.indexes.postal_names.
     postal_names = ArrayField(models.CharField(max_length=255), blank=True, default=list)
+    #: The postcodes its addresses carry, the most carried first: what a
+    #: postcode typed alone finds besides the houses. See
+    #: RecalculateDenormalizedFields.update_postcodes.
+    postcodes = ArrayField(models.CharField(max_length=32), blank=True, default=list)
 
     class Meta:
         ordering = ['-length']

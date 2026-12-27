@@ -339,9 +339,11 @@ class TestTheWordForAStreetByLanguage:
 
     def test_the_scoring_asks_for_every_form(self):
         query = apply_scoring({'match_all': {}}, q='Rue Pierre Thinnes 20, L-2614 Luxembourg')
-        terms = [f['filter']['terms']['postcode'] for f in query['function_score']['functions']
-                 if 'terms' in f.get('filter', {}) and 'postcode' in f['filter']['terms']]
-        assert terms and {'2614', 'L-2614'} <= set(terms[0])
+        terms = [clause['terms'][field] for f in query['function_score']['functions']
+                 for clause in f.get('filter', {}).get('bool', {}).get('should', [])
+                 for field in ('postcode', 'postcodes') if field in clause.get('terms', {})]
+        # the house's own, and its street's, town's and district's
+        assert len(terms) == 2 and all({'2614', 'L-2614'} <= set(forms) for forms in terms)
 
     @pytest.mark.parametrize('q', ['Floriańska 14 m. 3', 'Floriańska 14 m 3', 'Floriańska 14 M.3',
                                    'Floriańska 14 lok. 3', 'Floriańska 14 lokal 3'])

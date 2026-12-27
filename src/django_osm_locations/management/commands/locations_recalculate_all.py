@@ -263,6 +263,12 @@ class Command(BaseCommand):
         with self.timed('addresses in their street\'s town') as run:
             if run:
                 RecalculateDenormalizedFields.place_addresses_in_their_streets_town()
+        # Last: what a postcode typed alone finds besides its houses, read
+        # from the places and districts the addresses have once every step
+        # above has given them theirs.
+        with self.timed('streets and places by the postcodes of their addresses') as run:
+            if run:
+                RecalculateDenormalizedFields.update_postcodes()
 
         # The tsvector columns are not rebuilt here. Search moved to
         # OpenSearch, where an edge n-gram analyser does the prefix matching

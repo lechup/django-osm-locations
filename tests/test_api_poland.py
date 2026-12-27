@@ -135,12 +135,14 @@ def build_poland():
                                   admin_level=6, area=293.0, names={'en': 'Lodz'},
                                   country=[POLSKA], countrysubarea=[LODZKIE])
 
+    # the postcodes of their houses, as the recalculation gives them
     Place.objects.create(name='Kraków', border=MultiPolygon(square(19.79, 49.97, 0.3)),
                          population=804237, area=327.0, admin_level=8,
-                         names={'en': 'Cracow', 'de': 'Krakau'},
+                         names={'en': 'Cracow', 'de': 'Krakau'}, postcodes=['31-019', '31-006'],
                          country=[POLSKA], countrysubarea=[MALOPOLSKIE, KRAKOW_COUNTY])
     Place.objects.create(name='Łódź', border=MultiPolygon(square(19.32, 51.68, 0.3)),
                          population=658444, area=293.0, admin_level=8, names={'en': 'Lodz'},
+                         postcodes=['90-418'],
                          country=[POLSKA], countrysubarea=[LODZKIE, LODZ_COUNTY])
     Place.objects.create(name='Krakuszowice', border=MultiPolygon(square(20.30, 49.95, 0.02)),
                          population=400, area=4.0,
@@ -191,20 +193,23 @@ def build_poland():
     Street.objects.create(name='Kokotek', slug='kokotek-lubliniec', lines=line(18.67, 50.66),
                           length=500.0, **IN_LUBLINIEC)
 
-    for name, slug, box, ancestry in [
-        ('Stare Miasto', STARE_MIASTO[1], square(19.92, 50.05, 0.04), IN_KRAKOW),
-        ('Kazimierz', KAZIMIERZ[1], square(19.93, 50.04, 0.02), IN_KRAKOW),
-        ('Widzew', WIDZEW[1], square(19.50, 51.75, 0.10), IN_LODZ),
-        ('Bałuty', 'baluty', square(19.40, 51.79, 0.10), IN_LODZ),
+    for name, slug, box, ancestry, postcodes in [
+        ('Stare Miasto', STARE_MIASTO[1], square(19.92, 50.05, 0.04), IN_KRAKOW, ['31-019', '31-006']),
+        ('Kazimierz', KAZIMIERZ[1], square(19.93, 50.04, 0.02), IN_KRAKOW, []),
+        ('Widzew', WIDZEW[1], square(19.50, 51.75, 0.10), IN_LODZ, []),
+        ('Bałuty', 'baluty', square(19.40, 51.79, 0.10), IN_LODZ, []),
     ]:
-        PlaceSubarea.objects.create(name=name, slug=slug, border=MultiPolygon(box), **ancestry)
+        PlaceSubarea.objects.create(name=name, slug=slug, border=MultiPolygon(box), postcodes=postcodes,
+                                    **ancestry)
 
     in_stare_miasto = dict(IN_KRAKOW, placesubarea=[STARE_MIASTO])
     in_widzew = dict(IN_LODZ, placesubarea=[WIDZEW])
     florianska = Street.objects.create(name='Floriańska', slug='florianska-krakow',
-                                       lines=line(19.9380, 50.0640), length=335.0, **in_stare_miasto)
+                                       lines=line(19.9380, 50.0640), length=335.0, postcodes=['31-019'],
+                                       **in_stare_miasto)
     grodzka = Street.objects.create(name='Grodzka', slug='grodzka-krakow',
-                                    lines=line(19.9370, 50.0560), length=600.0, **in_stare_miasto)
+                                    lines=line(19.9370, 50.0560), length=600.0, postcodes=['31-006'],
+                                    **in_stare_miasto)
     trzeciego_maja = Street.objects.create(name='Aleja 3 Maja', slug='aleja-3-maja-krakow',
                                            lines=line(19.9100, 50.0580, 0.01), length=1400.0,
                                            **IN_KRAKOW)
@@ -215,7 +220,8 @@ def build_poland():
     gajcego = Street.objects.create(name='Tadeusza Gajcego', slug='tadeusza-gajcego-lodz',
                                     lines=line(19.5600, 51.7500), length=900.0, **in_widzew)
     florianska_lodz = Street.objects.create(name='Floriańska', slug='florianska-lodz',
-                                            lines=line(19.4500, 51.7600), length=420.0, **IN_LODZ)
+                                            lines=line(19.4500, 51.7600), length=420.0,
+                                            postcodes=['90-418'], **IN_LODZ)
 
     # In the order the Poland pack has them: the longer numbers first, so a
     # tie between 14 and 142 goes the wrong way, as it did there.
@@ -224,7 +230,7 @@ def build_poland():
     for i, number in enumerate(['13', '15', '12', '14a', '12a', '3', '14', '1']):
         lon, lat = FLORIANSKA_14 if number == '14' else (19.9380 + i * 0.0003, 50.0640)
         address(florianska, in_stare_miasto, number, lon, lat, postcode='31-019')
-    address(florianska_lodz, IN_LODZ, '14', 19.4510, 51.7600)
+    address(florianska_lodz, IN_LODZ, '14', 19.4510, 51.7600, postcode='90-418')
     for i, number in enumerate(['52', '52A', '5']):
         address(grodzka, in_stare_miasto, number, 19.9370 + i * 0.0004, 50.0560, postcode='31-006')
     # 50/52 is a corner of two, numbered so: "50/52" is that house, not flat 52 of 50
@@ -568,6 +574,53 @@ class TestPolishHabits:
     def test_the_flat_is_not_house_3(self, client):
         results = search(client, q='Floriańska 14 m. 3, Kraków', type='addresses')['results']
         assert 'Floriańska 3' not in names(results)
+
+
+class TestPostcodes:
+    """A postcode alone finds what carries it: the town, its district, the street, then the houses."""
+
+    FLORIANSKA = ['Floriańska {}'.format(n) for n in ('1', '3', '12', '12a', '13', '14', '14a', '15')]
+
+    def test_alone(self, client):
+        body = search(client, q='31-019')
+        assert names(body['results']) == ['Kraków', 'Stare Miasto', 'Floriańska'] + self.FLORIANSKA
+        assert [h['type'] for h in body['results'][:3]] == ['places', 'place-subareas', 'streets']
+        assert body['total'] == 11
+
+    @pytest.mark.parametrize('q', ['31019', 'PL-31-019', ' 31-019 '])
+    def test_however_it_is_typed(self, client, q):
+        assert names(search(client, q=q)['results'])[:3] == ['Kraków', 'Stare Miasto', 'Floriańska']
+
+    def test_alone_among_the_houses(self, client):
+        body = search(client, '/api/addresses/', q='31-019')
+        assert names(body['results']) == self.FLORIANSKA
+
+    def test_the_street_carries_it_and_not_the_one_of_its_name_elsewhere(self, client):
+        assert [h['slug'] for h in search(client, q='90-418', type='streets')['results']] == [
+            'florianska-lodz']
+
+    def test_nothing_carries_it(self, client):
+        assert search(client, q='99-999')['results'] == []
+
+    def test_a_filter_of_two(self, client):
+        body = search(client, '/api/streets/', postcode='31-019,31-006')
+        assert names(body['results']) == ['Grodzka', 'Floriańska']
+
+    def test_a_filter_with_a_name(self, client):
+        body = search(client, q='Floriańska', postcode='31-019', page_size=50)
+        assert body['results']
+        assert all('krakow' in h['ancestry_slugs'] for h in body['results'])
+
+    def test_a_filter_finds_no_country_or_division(self, client):
+        assert search(client, '/api/country-subareas/', postcode='31-019')['results'] == []
+
+    def test_beside_a_street_it_ranks_its_street(self, client):
+        """Kraków is bigger, and its Floriańska came first; 90-418 is Łódź's."""
+        assert first(client, 'Floriańska, 90-418', type='streets')['slug'] == 'florianska-lodz'
+        assert first(client, 'Floriańska', type='streets')['slug'] == 'florianska-krakow'
+
+    def test_its_postcodes_in_the_result(self, client):
+        assert first(client, 'Grodzka', type='streets')['postcodes'] == ['31-006']
 
 
 class TestFilters:

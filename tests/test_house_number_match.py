@@ -21,6 +21,7 @@ from django_osm_locations.api.queries import (
     division_named_functions,
     exact_name_functions,
     house_number_functions,
+    parse_postcode,
 )
 from django_osm_locations.search.indexes import INDEXES
 
@@ -311,7 +312,8 @@ class TestAFlatOrAPostcode:
 
     def test_a_postcode_weighs_the_addresses_that_have_it(self):
         functions = apply_scoring({'match_all': {}}, 'Floriańska 14, 31-019 Kraków')['function_score']['functions']
-        assert {'filter': {'terms': {'postcode': ['31-019']}}, 'weight': POSTCODE_WEIGHT} in functions
+        assert {'filter': parse_postcode('31-019'), 'weight': POSTCODE_WEIGHT} in functions
+        assert {'terms': {'postcode': ['31-019']}} in parse_postcode('31-019')['bool']['should']
 
     def test_only_addresses_have_a_postcode(self):
         for name, index in INDEXES.items():
@@ -321,6 +323,15 @@ class TestAFlatOrAPostcode:
         """Whoever types the number and the postcode means the house."""
         both = HOUSE_NUMBER_WEIGHTS['house_number'] * HOUSE_NUMBER_WEIGHTS['house_number_sort']
         assert both * POSTCODE_WEIGHT > DEFAULT_TYPE_BOOSTS['streets'] / DEFAULT_TYPE_BOOSTS['addresses']
+
+    def test_and_over_its_street_that_carries_it_too(self):
+        """The street has the postcode of its houses, and is worth half for a number not its own."""
+        from django_osm_locations.api.queries import NUMBER_NOT_THE_STREETS_WEIGHT
+
+        both = HOUSE_NUMBER_WEIGHTS['house_number'] * HOUSE_NUMBER_WEIGHTS['house_number_sort']
+        house = both * POSTCODE_WEIGHT * DEFAULT_TYPE_BOOSTS['addresses']
+        street = POSTCODE_WEIGHT * NUMBER_NOT_THE_STREETS_WEIGHT * DEFAULT_TYPE_BOOSTS['streets']
+        assert house > street
 
 
 class TestWhereTheyApply:

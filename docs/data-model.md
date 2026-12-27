@@ -336,6 +336,14 @@ address its own `addr:city`. "Lehigh Avenue Buffalo" finds it in Lackawanna,
 and "Elm Street Buffalo" the Elm Street in Buffalo first: the post town counts
 for half of what the ancestry does. The path is unchanged.
 
+A street, a place and a district carry the postcodes of their houses as
+`postcodes`, the most carried first, each carried by at least two of them
+unless none is (a street of two houses, one postcode each, keeps both). A
+postcode typed alone finds them by it: see the
+[API](api.md#postcodes). The last phase of the recalculation writes them,
+once every address has its street, place and district, and only where they
+change.
+
 An address is on the street it names: the nearest of that name within 100 m,
 or failing that the one of that name in its own place, however far — a block
 set back across a courtyard is still on its street. One name in one place is
