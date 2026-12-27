@@ -107,16 +107,23 @@ class TestWhatAnAddressInherits:
         assert ['Big', 'big'] in named
         assert ['Small', 'small'] not in named
 
-    def test_where_it_reaches_past_that_one_too(self, hierarchy):
-        """Merged for its centre on the other's border: the houses past it are that town's."""
+    def test_where_it_reaches_past_that_one_as_it_was(self, hierarchy):
+        """
+        Merged for its centre on the other's border: the houses past it are not
+        in the other's country subarea, nor its streets, so they keep the place.
+        """
         _, _, big, small = hierarchy
         small.border = square(21.5, 51.5, 1)
-        small.save(update_fields=['border'])
+        small.countrysubarea = [['Elsewhere', 'elsewhere']]
+        small.save(update_fields=['border', 'countrysubarea'])
         small.mark_as_merged(into=big)
-        address = address_at(22.2, 52.2)
+        inside, past = address_at(21.7, 51.7), address_at(22.2, 52.2)
         Denorm.inherit_address_ancestry_from_place()
-        address.refresh_from_db()
-        assert [list(pair) for pair in address.place] == [['', ''], ['Big', 'big']]
+        inside.refresh_from_db()
+        past.refresh_from_db()
+        assert ['Big', 'big'] in [list(pair) for pair in inside.place]
+        assert ['Small', 'small'] in [list(pair) for pair in past.place]
+        assert ['Elsewhere', 'elsewhere'] in [list(pair) for pair in past.countrysubarea]
 
     def test_a_smaller_place_inside_still_wins(self, hierarchy):
         """What the merged one went into does not take what it held over the others."""

@@ -1566,14 +1566,17 @@ class Command(BaseCommand):
         them happens once the table is indexed, where it sorts two integers
         rather than eleven million wide rows.
 
-        A merged place stands for the place it went into. It keeps its
-        border, and as the smaller of two -- a town drawn twice, the smaller
-        folded into the larger by _merge_places -- it was the addresses'
-        place, under a slug no indexed place carries. Its border still
-        decides, as before: it may reach past the larger one, and the houses
-        there are that town's too. One merged into nothing -- a British
-        place retired as a country subarea, a US designated place left out
-        on an update -- has nothing to stand for, and is as it was.
+        A merged place stands for the place it went into, for the houses
+        that one holds too. It keeps its border, and as the smaller of two
+        -- a town drawn twice, the smaller folded into the larger by
+        _merge_places -- it was the addresses' place, under a slug no
+        indexed place carries. Its border and size still decide, as before.
+        Where it reaches past the other -- folded for its centre on the
+        other's border -- the houses are as they were: the other's country
+        and country subarea are not theirs, and their streets do not take
+        it either. One merged into nothing -- a British place retired as a
+        country subarea, a US designated place left out on an update -- has
+        nothing to stand for, and is as it was.
         """
         return """
             DROP TABLE IF EXISTS "address_place";
@@ -1584,6 +1587,7 @@ class Command(BaseCommand):
               ON p.border IS NOT NULL AND ST_Intersects(a.center, p.border)
             LEFT JOIN "locations_place" live
               ON p.is_merged AND live.id = p.merged_into_id AND NOT live.is_merged
+             AND live.border IS NOT NULL AND ST_Intersects(a.center, live.border)
             WHERE true{scope};
             CREATE INDEX "address_place_idx" ON "address_place" (address_id, place_area);
             ANALYZE "address_place";
