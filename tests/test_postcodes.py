@@ -16,7 +16,7 @@ from rest_framework.test import APIRequestFactory
 from django_osm_locations.utils.slugify import slugify
 from django_osm_locations.api.queries import (
     AS_TYPED_POSTCODE_BOOST, LIST_EXCLUDES, POSTCODE_TIES, POSTCODE_WEIGHT, apply_scoring, build_body,
-    parse_postcode, postcode_alone, postcode_clause, postcode_forms, postcode_or_name,
+    parse_postcode, postcode_alone, postcode_clause, postcode_forms, postcode_or_name, typed_whole,
 )
 from django_osm_locations.api.views import SearchView
 from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
@@ -49,6 +49,16 @@ class TestAPostcodeAlone:
         """A road of Barcelona; an ordinal, typed so; a house in a quarter of an American town."""
         assert postcode_alone(q) == []
 
+    @pytest.mark.parametrize('q,source,whole', [
+        ('A-7052', {'name': 'A-7052'}, True), ('1905', {'name': 'Rewolucji 1905 Roku'}, True),
+        ('123 45', {'name': '45th Street 123'}, True), ('1600', {'name': 'Pennsylvania Avenue 1600'}, True),
+        ('1420', {'name': 'Main Street 14201', 'house_number': '14201'}, False),
+        ('D-10115', {'name': 'Main Street 10115'}, False), ('L-1420', {'name': 'Łącko 1420'}, False),
+        ('1420', {}, False),
+    ])
+    def test_a_name_has_them_whole_as_typed(self, q, source, whole):
+        assert typed_whole(q, source) is whole
+
     @pytest.mark.parametrize('q', ['10115', '1600', 'A-7052', 'GI-6421', 'se-3410', '123 45'])
     def test_some_may_as_well_be_a_name(self, q):
         """A house number, the start of an address, a road of Andalusia, of Girona."""
@@ -74,12 +84,16 @@ class TestItsReadings:
     def test_or_as_their_letters_country_writes_them(self, typed, read):
         assert read in postcode_forms([typed])
 
-    @pytest.mark.parametrize('typed,own,other', [('PL-10115', '10-115', '10115'),
-                                                 ('S-11151', '111 51', '11151')])
-    def test_and_only_so(self, typed, own, other):
+    def test_and_only_so_in_poland(self):
         """PL-10115 is Olsztyn's, and not Berlin's 10115: in the filter too."""
+        for forms in (postcode_forms(['PL-10115'], other_readings=False), postcode_forms(['PL-10115'])):
+            assert '10-115' in forms and '10115' not in forms
+
+    @pytest.mark.parametrize('typed,own', [('CZ-11000', '110 00'), ('S-11151', '111 51')])
+    def test_and_bare_where_its_addresses_are_tagged_so_too(self, typed, own):
+        """Czechia's from RÚIAN carry 11000, Sweden's 11151 beside 111 51."""
         for forms in (postcode_forms([typed], other_readings=False), postcode_forms([typed])):
-            assert own in forms and other not in forms
+            assert own in forms and own.replace(' ', '') in forms
 
     @pytest.mark.parametrize('typed,not_read', [('111 51', '11-151'), ('31-019', '310 19')])
     def test_typed_as_one_country_writes_them_they_are_its(self, typed, not_read):
@@ -217,8 +231,14 @@ class FakeClient:
         return self.answer()
 
     def msearch(self, body):
-        self.asked.append(('msearch', body[1::2]))
-        return {'responses': [self.answer() for _ in body[1::2]]}
+        bodies = body[1::2]
+        self.asked.append(('msearch', bodies))
+        answers = [self.answer() for _ in bodies[:2]]
+        if len(bodies) > 2:
+            # the first page's first name hit
+            hits = answers[0]['hits']['hits'][:1]
+            answers.append({'hits': {'total': {'value': len(hits)}, 'hits': hits}})
+        return {'responses': answers}
 
 
 def hit(name, kind):
@@ -229,10 +249,10 @@ def hit(name, kind):
 
 @pytest.fixture
 def view(monkeypatch):
-    def run(q, *answers):
+    def run(q, *answers, **params):
         client = FakeClient(*answers)
         monkeypatch.setattr('django_osm_locations.api.views.get_client', lambda: client)
-        request = APIRequestFactory().get('/api/search/', {'q': q})
+        request = APIRequestFactory().get('/api/search/', dict(params, q=q))
         response = SearchView().get(SearchView().initialize_request(request))
         return [result['name'] for result in response.data['results']], client.asked
     return run
@@ -259,6 +279,16 @@ class TestTheView:
         assert [kind for kind, _ in asked] == ['msearch']
         named, coded = asked[0][1]
         assert not by_postcode(named) and by_postcode(coded)
+
+    def test_nor_one_that_has_them_as_the_start_of_a_number(self, view):
+        """House 14201 is no 1420."""
+        found, _ = view('1420', [hit('Main Street 14201', 'addresses')], [hit('Luxembourg', 'places')])
+        assert found == ['Luxembourg']
+
+    def test_decided_alike_on_every_page(self, view):
+        _, asked = view('A-7052', [hit('A-7052', 'streets')], [hit('Müllendorf', 'places')], page=2)
+        probe = asked[0][1][2]
+        assert (probe['from'], probe['size']) == (0, 1) and asked[0][1][0]['from'] > 0
 
     def test_but_not_a_name_that_has_them_in_pieces(self, view):
         """D-10115 is no house numbered 10115 in Dallas, by d and 10115."""
@@ -392,6 +422,23 @@ class TestTheRecalculation:
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001', '32-099']
 
+    def test_nor_by_a_house_of_a_small_one(self, world):
+        """One house of Kraków with a village's postcode of 60 is 1.7% of it."""
+        houses(world['westland'], '32-001', 300)
+        houses(world['westland'], '32-500', 1)
+        houses(world['westland'], '32-500', 59, elsewhere=True)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    def test_its_houses_are_all_of_them(self, world):
+        """Where few carry one, three with the next town's are no 1% of the city."""
+        houses(world['westland'], '', 3000)
+        houses(world['westland'], '32-001', 40)
+        houses(world['westland'], '32-020', 3)
+        houses(world['westland'], '32-020', 300, elsewhere=True)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
     def test_but_not_the_code_of_a_streets_piece(self, world):
         """Amsterdam would carry 26,000 of 1012 LG's kind."""
         houses(world['westland'], '32-001', 400)
@@ -409,7 +456,8 @@ class TestTheRecalculation:
     def test_a_country_from_the_second_where_the_first_is_empty(self, world):
         """An older walk left ['',''] in element 1 of what it placed."""
         houses(world['westland'], '32-001', 2)
-        Address.objects.update(country=[['', ''], ['Westland', 'westland']])
+        country = world['westland']['country']
+        Address.objects.update(country=[['', ''], [country.name, country.slug]])
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001']
 

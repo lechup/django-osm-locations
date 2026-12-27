@@ -16,7 +16,8 @@ from ..utils.shared_slugs import SHARED_SLUG
 from .localize import translate
 from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
-    parse_types, parse_within, postcode_alone, postcode_or_name, read_query, without_addresses_too_early,
+    TYPED_WHOLE_SOURCE, parse_types, parse_within, postcode_alone, postcode_or_name, read_query,
+    typed_whole, without_addresses_too_early,
 )
 from .reverse import IndexFailed, TooMuchToRead, look_up, parse_radius, parse_reverse_point
 from .street_words import asked_languages
@@ -201,14 +202,22 @@ class SearchView(APIView):
             # both ways at once, and a postcode only where no name has them
             # whole: the name search finds D-10115 in a house numbered 10115
             # in Dallas, by d and 10115, and L-1420 in Łącko 1420.
-            named, coded = (client.msearch(body=[
+            asked = [
                 dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), body,
                 {'index': ','.join(aliases), 'ignore_unavailable': True}, by_postcode,
-            ]).get('responses') or [{}, {}])[:2]
+            ]
+            if body.get('from'):
+                # decided by the first name hit of the first page, so that
+                # every page decides alike
+                probe = dict(body, size=1, _source=TYPED_WHOLE_SOURCE)
+                probe['from'] = 0
+                asked += [dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), probe]
+            answers = client.msearch(body=asked).get('responses') or []
+            named, coded = (answers + [{}, {}])[:2]
+            first = answers[2] if len(answers) > 2 else named
             named = None if 'error' in named else named
-            has_them = bool(named) and total_of(named) and found_as_typed(
-                params['q'], ((named.get('hits') or {}).get('hits') or [{}])[0].get('_source') or {},
-                languages)
+            top = ((first.get('hits') or {}).get('hits') or [{}])[0].get('_source') or {}
+            has_them = named is not None and 'error' not in first and typed_whole(params['q'], top)
             if not has_them and 'error' not in coded and total_of(coded):
                 result = coded
         elif by_postcode:

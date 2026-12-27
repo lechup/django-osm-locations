@@ -486,7 +486,8 @@ def postcode_forms(postcodes, other_readings=True):
             five = bool(re.fullmatch(r'\d{5}', bare))
             # its country's own way of writing it, where that is not bare
             own = FIVE_DIGIT_READINGS.get(country) if five else None
-            for form in (code,) if own else (code, bare):
+            # and bare as well where the country's addresses are tagged both ways
+            for form in (code,) if own and country not in WRITTEN_BARE_TOO else (code, bare):
                 forms.update({form, form.replace(' ', '')})
                 squeezed = form.replace(' ', '')
                 if BRITISH.fullmatch(squeezed) or EIRCODE.fullmatch(squeezed):
@@ -514,6 +515,11 @@ def _dashed(code):
 #: 31-019; Sweden, Czechia, Slovakia and Greece 111 51.
 FIVE_DIGIT_READINGS = {'PL': _dashed, 'S': _spaced, 'SE': _spaced, 'CZ': _spaced, 'SK': _spaced,
                        'GR': _spaced}
+
+#: Those whose addresses carry them bare too: Czechia's imported from RÚIAN
+#: have 11000, Sweden's 11151 beside 111 51. Poland's have the dash, and
+#: PL-10115 is not Berlin's 10115.
+WRITTEN_BARE_TOO = frozenset({'S', 'SE', 'CZ', 'SK', 'GR'})
 
 
 #: The country's letters a postcode may be typed with: D-10115, L-2614,
@@ -589,6 +595,28 @@ def parse_postcode(value):
 #: another country's reading of it: 10115 is Berlin's, before Olsztyn's
 #: 10-115 and Stockholm's 101 15.
 AS_TYPED_POSTCODE_BOOST = 2.0
+
+
+def typed_whole(q, source):
+    """
+    Whether a hit has each word of ``q`` whole, as typed, the last of several
+    as the start of one: the road A-7052 has A-7052, and "45th Street 123"
+    the 123 45 being typed of it; house 14201 has no 1420, and Main Street
+    10115 in Dallas no D-10115.
+    """
+    words = re.findall(r'\w+', fold(q or ''))
+    texts = [source.get('name'), source.get('house_number')] + list((source.get('names') or {}).values())
+    have = {word for text in texts if text for word in re.findall(r'\w+', fold(str(text)))}
+    if not words:
+        return False
+    whole, last = (words[:-1], words[-1]) if len(words) > 1 else (words, None)
+    if any(word not in have for word in whole):
+        return False
+    return last is None or any(word.startswith(last) for word in have)
+
+
+#: What of a hit typed_whole reads.
+TYPED_WHOLE_SOURCE = ['name', 'house_number', 'names']
 
 
 def postcode_or_name(q):

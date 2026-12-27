@@ -2186,6 +2186,9 @@ class Command(BaseCommand):
     #: own -- is its street's and its houses', and not Amsterdam's, which
     #: would carry 26,000 of them.
     POSTCODE_CODE_HOUSES = 50
+    #: And the houses the row has to hold of it: one house of Kraków with a
+    #: village's postcode of 60 is 1.7% of it, and no more Kraków's.
+    POSTCODE_CODE_HELD = 10
     #: And the most any one carries, the most carried first, whatever the
     #: country's postcodes are like: each is in its document and on its
     #: detail endpoint.
@@ -2205,18 +2208,21 @@ class Command(BaseCommand):
         own -- its street, every place and every district it is in -- takes
         the postcode, the most carried first. One in the country of the
         address, since a slug is unique within a country, and one carried by
-        POSTCODE_SHARE of its houses with a postcode, or by POSTCODE_CODE_SHARE
-        of the country's houses with the postcode where it has
-        POSTCODE_CODE_HOUSES; POSTCODES_MOST at most. Written only where it
-        changes.
+        POSTCODE_SHARE of its houses, or by POSTCODE_CODE_SHARE of the
+        country's houses with the postcode and POSTCODE_CODE_HELD at least,
+        where it has POSTCODE_CODE_HOUSES; POSTCODES_MOST at most. Its houses
+        are all of them, with a postcode or not: in a city where few carry
+        one, three with the next town's are no 1% of it. Written only where
+        it changes.
         """
         return """
             WITH carried AS (
+                -- with the houses that carry none, which count among its houses
                 SELECT coalesce({country}, '') AS country, u.slug, a.postcode, count(*) AS houses
                 FROM "locations_address" a
                 -- the slug of each: a place in a town, or a district in another
                 CROSS JOIN LATERAL unnest(a.{field}[:][2:2]) AS u(slug)
-                WHERE NOT a.is_merged AND a.postcode <> '' AND u.slug <> ''{address_scope}
+                WHERE NOT a.is_merged AND u.slug <> ''{address_scope}
                 GROUP BY 1, 2, 3
             ), coded AS (
                 -- the houses of the country that carry each postcode
@@ -2233,7 +2239,8 @@ class Command(BaseCommand):
                 ) c
                 JOIN coded d ON d.country = c.country AND d.postcode = c.postcode
                 WHERE c.houses >= %(share)s * c.every
-                   OR (c.houses >= %(code_share)s * d.houses AND d.houses >= %(code_houses)s)
+                   OR (c.houses >= greatest(%(code_share)s * d.houses, %(code_held)s)
+                       AND d.houses >= %(code_houses)s)
                 GROUP BY c.country, c.slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
@@ -2254,7 +2261,8 @@ class Command(BaseCommand):
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
                                {'share': cls.POSTCODE_SHARE, 'code_share': cls.POSTCODE_CODE_SHARE,
-                                'code_houses': cls.POSTCODE_CODE_HOUSES, 'most': cls.POSTCODES_MOST})
+                                'code_houses': cls.POSTCODE_CODE_HOUSES, 'code_held': cls.POSTCODE_CODE_HELD,
+                                'most': cls.POSTCODES_MOST})
                 print("  {} rows changed".format(cursor.rowcount))
 
     @classmethod

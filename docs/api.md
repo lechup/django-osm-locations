@@ -372,10 +372,11 @@ not in the table, being street and saint both; the index reads it as either
 A house carries its postcode as OSM tags it (`postcode`). A street, a place
 and a district carry those of their houses (`postcodes`), the most carried
 first, a thousand at most: a postcode counts where 1% of its houses carry it,
-or where it has 1% of the houses of a postcode of 50 or more. A few houses of
-Kraków's thousands with Wieliczka's postcode, typos or the city's edge, are
-neither, and would put Kraków first for it; one house of a street of fifty is
-the first, where, as in Ireland, a postcode is each house's own, and
+with a postcode or without one, or where it has 1% and ten or more of the
+houses of a postcode of 50 or more. A few houses of Kraków's thousands with
+Wieliczka's postcode, typos or the city's edge, are neither, and would put
+Kraków first for it, nor is one with a village's; one house of a street of
+fifty is the first, where, as in Ireland, a postcode is each house's own, and
 Luxembourg's 1420, 230 of the city's 25,000 houses, is the second. A code of a
 street's piece — `SW1A 1AA`, `1012 LG`, an Eircode — is its street's and its
 houses', not the city's. A result leaves `postcodes` out, as a list leaves out
@@ -396,14 +397,16 @@ and the houses of a street together in walking order. Where nothing carries
 it, it is looked for in names as before.
 
 Digits alone — `31019`, `10115`, `8001` — are asked for by name as well, in
-the same request, and are a postcode only where no name has them: they are as
+the same request, and are a postcode where the first name found, that of the
+first page whatever the page asked, has them not: they are as
 often a house number asked of a street (`/api/addresses/?within=<street>&q=1234`),
 a year in a street's name (`1905`) or the start of an address being typed
 (`1600 Pennsylvania Avenue`). So are letters and digits, as a road is
 numbered — `A-7052` is a road of Andalusia, `GI-6421` of Girona — and three
 digits and two, `123 45` on the way to `123 45th Street`. A name has them
-where its words have them whole, as typed: `D-10115` is not a house numbered
-10115 in Dallas, nor `L-1420` Łącko 1420. Not three digits: Iceland's postcodes have
+where its words have them whole, as typed, the last of several as the start
+of one: house 14201 has no `1420`, nor a house numbered 10115 in Dallas
+`D-10115`, nor Łącko 1420 `L-1420`. Not three digits: Iceland's postcodes have
 three, and so do the house numbers asked of a street, and Laugavegur 101 is
 in Reykjavík 101. A country's letters before a postcode are read only where
 they are a country's (`BV-1468` is a road of Barcelona), and `1234 NE` is a
@@ -414,8 +417,9 @@ Sweden, Czechia, Slovakia and Greece do, `111 51`, and a postcode carried as
 typed ranks first: `10115` is Berlin's before Olsztyn's `10-115`. Typed as
 one of them writes them, `111 51` or `31-019`, they are that alone. A
 country's letters choose the reading: `PL-10115` is Olsztyn's `10-115` and
-not Berlin's, `CZ-11000` Prague's `110 00`, `D-10115` no other. They choose
-no country, which the index does not know: `D-10115` is any `10115`.
+not Berlin's, `CZ-11000` Prague's `110 00` and, as Czech and Swedish addresses
+carry them bare too, `11000`, `D-10115` no other. They choose no country,
+which the index does not know: `D-10115` is any `10115`.
 
 `?postcode=` is a filter, with `q` or without it: only what carries one of the
 postcodes, in any of the forms above. A country and a division carry none,

@@ -338,8 +338,9 @@ for half of what the ancestry does. The path is unchanged.
 
 A street, a place and a district carry the postcodes of their houses as
 `postcodes`, the most carried first and a thousand at most, each carried by
-1% of its houses or by 1% of a postcode's of 50 houses or more (a few houses
-of a city's thousands with the next town's postcode are neither; one of a
+1% of its houses, with a postcode or without, or by 1% and ten of a
+postcode's of 50 houses or more (a few houses of a city's thousands with the
+next town's postcode are neither, nor one with a village's; one of a
 street of two is the first, and a city whose postcodes are its streets' has
 each by the second; a code of a street's piece, a British or Dutch one, is
 its street's alone). A
