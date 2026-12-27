@@ -70,8 +70,15 @@ CENSUS = 'census'
 #: tribal_census_tract.
 CDP_BORDER_TYPES = frozenset({'census_designated_place', 'hamlet;CDP'})
 
-#: What a designated place's name may end with that a town's point does not.
-CDP_SUFFIX = ' CDP'
+#: What a designated place's name may end with that a town's point does
+#: not: a CDP, and Puerto Rico's two kinds of them, folded.
+CENSUS_SUFFIXES = (('cdp',), ('comunidad',), ('zona', 'urbana'))
+
+#: How the Census Bureau writes a name and OSM may not, or the other way
+#: round: the Hawaiian ʻokina and apostrophes left out (Ewa Beach, St.
+#: Marys), Saint, Mount and Fort shortened.
+APOSTROPHES = str.maketrans('', '', "'\u2018\u2019\u02bb\u02bc`")
+ABBREVIATIONS = {'st': 'saint', 'ste': 'sainte', 'mt': 'mount', 'ft': 'fort'}
 
 #: The Census Bureau's own list of its designated places: written by
 #: scripts/us_census_places.py from its Gazetteer, a work of the US
@@ -87,16 +94,31 @@ CENSUS_AREA_SLACK_KM2 = 5
 KM_PER_DEGREE = 111.32
 
 
+def census_name(name):
+    """
+    A designated place's name, or a town's, as both are matched: folded,
+    without " CDP" after it, the ʻokina and apostrophes left out, St. as
+    Saint. ʻEwa Beach is the Census Bureau's Ewa Beach, Saint Georges its St.
+    Georges, Kāneʻohe its Kaneohe.
+    """
+    words = fold((name or '').translate(APOSTROPHES)).split()
+    for suffix in CENSUS_SUFFIXES:
+        if len(words) > len(suffix) and tuple(words[-len(suffix):]) == suffix:
+            words = words[:-len(suffix)]
+            break
+    return ' '.join(ABBREVIATIONS.get(word, word) for word in words)
+
+
 @functools.lru_cache(maxsize=1)
 def census_places():
-    """The designated places on the Census Bureau's list, by name folded: ``[(Point, km2)]``."""
+    """The designated places on the Census Bureau's list, by census_name: ``[(Point, km2)]``."""
     places = defaultdict(list)
     with gzip.open(CENSUS_PLACES, 'rt', encoding='utf-8') as rows:
         for row in rows:
             if row.startswith(('#', 'state\t')):
                 continue
             _state, name, lat, lon, km2 = row.rstrip('\n').split('\t')
-            places[fold(name)].append((Point(float(lon), float(lat)), float(km2)))
+            places[census_name(name)].append((Point(float(lon), float(lat)), float(km2)))
     return dict(places)
 
 #: A census area tagged as a district is one: see BaseImporter._is_district.
@@ -236,7 +258,7 @@ class UnitedStatesImporter(AdminLevelImporter):
         the Pahrump CCD is twice the Pahrump CDP's size and more.
 
         What is left out here and is in the database from an earlier run --
-        an update, by locations_update -- is flagged merged in before_merge:
+        an update, by locations_update -- is flagged merged in after_import:
         nothing is deleted, and the town of its name is the place.
 
         And only where OSM has no town of its name there: the
@@ -284,14 +306,16 @@ class UnitedStatesImporter(AdminLevelImporter):
     def _census_places(self):
         return census_places()
 
-    def before_merge(self):
+    def after_import(self):
         """
         The designated places left out this run that an earlier one wrote
         are flagged merged, so the town of their name is the place and
-        _merge_places does not fold its point into them. Not undone: an
-        update never undoes a merge.
+        _merge_places does not fold its point into them. Here, not at the
+        merge: ``--import-only`` and a later ``--merge-only`` are two
+        importers, and the second has parsed nothing. Not undone: an update
+        never undoes a merge.
         """
-        super().before_merge()
+        super().after_import()
         for kind, osm_ids in getattr(self, '_left_out', {}).items():
             if osm_ids:
                 # by OSM id alone, as the import writes them: a CDP lies in one state
@@ -323,10 +347,7 @@ class UnitedStatesImporter(AdminLevelImporter):
 
     @staticmethod
     def _town_name(name):
-        name = name or ''
-        if name.endswith(CDP_SUFFIX):
-            name = name[:-len(CDP_SUFFIX)]
-        return fold(name)
+        return census_name(name)
 
     def _towns(self):
         """
@@ -397,6 +418,8 @@ class UnitedStatesImporter(AdminLevelImporter):
         for osm_id, (tags, coords) in self.ways.items():
             if self._is_way_census_designated_place(tags):
                 found[self._town_name(tags.get('name'))].append(('way', osm_id, tags, coords))
+        # only those that may be taken: one left out for the list or the
+        # state takes no other with it
         spellings = defaultdict(list)
         for name, places in found.items():
             if len({tags.get('name') for _, _, tags, _ in places}) < 2:
@@ -408,7 +431,7 @@ class UnitedStatesImporter(AdminLevelImporter):
                 else:
                     border = self._get_multipolygon_from_multiline(
                         self._get_multiline_from_coords(CoordinateView(geometry)))
-                if border:
+                if border and self._within_country(border) and self._on_the_census_list(name, border):
                     spellings[name].append(((kind != 'relation', osm_id), tags.get('name'), border))
         self._spellings_by_name = spellings
         return spellings

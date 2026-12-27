@@ -20,7 +20,7 @@ import pytest
 from django.contrib.gis.geos import MultiPolygon, Point, Polygon
 
 from django_osm_locations.management.commands.importers import get_importer
-from django_osm_locations.management.commands.importers.united_states import census_places
+from django_osm_locations.management.commands.importers.united_states import census_name, census_places
 from django_osm_locations.models import Country, Place, PlaceSubarea
 from django_osm_locations.utils.same_place import fold
 
@@ -125,8 +125,10 @@ class TestTheCensusList:
         instance = Delaware.__new__(Delaware)
         instance.nodes, instance.relations, instance.ways = {}, {}, {}
         instance.country_boundary = None
-        instance._census_places = lambda: {'pupukea': [(Point(-75.55, 39.05), 40.0)],
-                                           'south kona': [(Point(-70.0, 30.0), 40.0)]}
+        here = [(Point(-75.55, 39.05), 40.0)]
+        instance._census_places = lambda: {'pupukea': here, 'south kona': [(Point(-70.0, 30.0), 40.0)],
+                                           census_name('Ewa Beach'): here, census_name('St. Georges'): here,
+                                           census_name("St. Mary's"): here, census_name('Aceitunas'): here}
         return instance
 
     def keeps(self, importer, tags, border=None):
@@ -137,6 +139,14 @@ class TestTheCensusList:
     def test_on_it(self, importer):
         assert self.keeps(importer, census('Pupukea', **GNIS))
         assert self.keeps(importer, census('Pupukea CDP'))
+
+    def test_written_another_way(self, importer):
+        """The list is ASCII, St. for Saint; Puerto Rico's comunidades are on it without the word."""
+        assert self.keeps(importer, census('ʻEwa Beach'))
+        assert self.keeps(importer, census('Saint Georges'))
+        assert self.keeps(importer, census('St Marys'))
+        assert self.keeps(importer, census('Aceitunas Comunidad'))
+        assert self.keeps(importer, census('Aceitunas'))
 
     def test_not_on_it(self, importer):
         assert not self.keeps(importer, census('Hamakua', ref='District 1'))
@@ -160,6 +170,8 @@ class TestTheCensusList:
         assert claymont[0].distance(Point(-75.46, 39.80)) < 0.01
         assert fold('Florence-Graham') in places and fold('Rising Sun–Lebanon') in places
         assert 'hamakua' not in places
+        assert {census_name(name) for name in ('ʻEwa Beach', 'Saint Georges', 'Kāneʻohe', 'Aceitunas comunidad',
+                                               'Adjuntas zona urbana')} <= set(places)
 
 
 class TestWhereOSMHasNoTown:
@@ -237,6 +249,14 @@ class TestWhereOSMHasNoTown:
         importer.relations[5] = (census('Rising Sun–Lebanon', **GNIS), [(5, 'w', 'outer')])
         assert not self.keeps(importer, census('Rising Sun-Lebanon', **GNIS))
 
+    def test_not_for_one_left_out_for_the_list(self, importer):
+        """Kukuihaele CDP, the relation, drawn over 3 times the list's area: the way is the CDP."""
+        importer._are_all_members_cached = lambda members: True
+        importer._get_border_from_members = lambda members: box(-75.6, 39.0, 0.2) if members else None
+        importer.relations[5] = (census('Kukuihaele CDP', **GNIS), [(5, 'w', 'outer')])
+        assert not self.keeps(importer, census('Kukuihaele CDP', **GNIS), border=box(-75.6, 39.0, 0.2))
+        assert self.keeps(importer, {'boundary': 'census', 'name': 'Kukuihaele', **TIGER}, kind='way')
+
     def test_the_same_spelling_twice_is_left_to_merge_places(self, importer):
         importer._are_all_members_cached = lambda members: True
         importer._get_border_from_members = lambda members: box(-75.58, 39.02, 0.05) if members else None
@@ -273,6 +293,13 @@ class TestWhereOSMHasNoTown:
         self.town(importer, 'Kukuihaele', -75.56, 39.05)
         assert not self.keeps(importer, census('Rising Sun-Lebanon', **GNIS))
         assert not self.keeps(importer, census('Kukuihaele CDP', **GNIS))
+
+    def test_a_town_written_as_the_census_does_not(self, importer):
+        """Kāneʻohe the town in the Kaneohe CDP; St. Georges in Saint Georges."""
+        self.town(importer, 'Kāneʻohe', -75.55, 39.05, place='town')
+        self.town(importer, 'St. Georges', -75.56, 39.05)
+        assert not self.keeps(importer, census('Kaneohe', **GNIS))
+        assert not self.keeps(importer, census('Saint Georges', **GNIS))
 
     def test_a_town_of_another_name_is_not_it(self, importer):
         """Oxon Hill in Oxon Hill-Glassmanor."""
@@ -386,7 +413,8 @@ def test_an_update_leaves_out_what_a_run_before_it_took(extract):
     """
     The Claymont CDP, imported before OSM had the town's point: once it has,
     the point is the place, and the CDP is flagged merged -- not deleted, and
-    not the place the point is folded into.
+    not the place the point is folded into. Flagged by the import, so a
+    merge run on its own sees it too.
     """
     united_states()
     country = Country.objects.get(slug='united-states')
@@ -400,7 +428,9 @@ def test_an_update_leaves_out_what_a_run_before_it_took(extract):
         importer._import_ways()
         importer._import_nodes()
         importer._flush_writes()
-        importer.do_merge()
+        importer.after_import()
+        # --merge-only: another importer, which has parsed nothing
+        Delaware('united-states', extract).do_merge()
     earlier.refresh_from_db()
     assert earlier.is_merged
     town = Place.objects.get(node_osm_id=100)

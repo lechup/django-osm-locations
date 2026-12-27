@@ -241,12 +241,16 @@ as:
   `place=locality` and no `admin_level`.
 
 The list is the Census Bureau's Gazetteer of places, a work of the US
-government in the public domain: 12,523 CDPs, each with its internal point
-and area, in `data/us_census_places.tsv.gz`, written by
-`scripts/us_census_places.py` (the 2023 one; write it again after a
-census). An outline is the CDP when the list has one of its name (" CDP"
-after it or not) whose point is in or within about 50 m of it, and the
-outline is not more than three times its area and 5 km². Tags alone took
+government in the public domain: 12,523 CDPs and Puerto Rico's 292
+comunidades and zonas urbanas, each with its internal point and area, in
+`data/us_census_places.tsv.gz`, written by `scripts/us_census_places.py`
+(the 2023 one; write it again after a census). The Gazetteer has no Island
+Areas, so the Virgin Islands' census areas stay out, as before. An outline
+is the CDP when the list has one of its name whose point is in or within
+about 50 m of it, and the outline is not more than three times its area
+and 5 km². Names are matched as the Census Bureau writes them: " CDP" after
+it or not, without the ʻokina or apostrophes, St. for Saint, Mt. for Mount
+(ʻEwa Beach is its Ewa Beach). Towns are matched the same way. Tags alone took
 Hawaii's districts (Hamakua, South Kona, a sixth of an island each), a
 county division of a CDP's name, and an outline the TIGER import drew in
 2008 of a CDP a city has taken in since.
@@ -269,7 +273,8 @@ One CDP drawn twice under two spellings ("Kukuihaele" and "Kukuihaele CDP")
 is taken once, the relation over the way.
 
 An update (`locations_update`) flags a CDP an earlier run imported, and this
-one leaves out, as merged: once OSM has the town's point, the point is the
+one leaves out, as merged, at the end of the import (so a merge run on its
+own sees it too): once OSM has the town's point, the point is the
 place. It is not undone if the town goes away again; no update undoes a
 merge.
 
