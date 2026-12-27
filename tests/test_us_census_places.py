@@ -132,7 +132,7 @@ class TestTheCensusList:
         return instance
 
     def keeps(self, importer, tags, border=None):
-        importer._towns_by_name = importer._spellings_by_name = None
+        importer._towns_by_name = importer._drawn_twice_by_name = None
         importer.relations[999] = (tags, [])
         return importer._keeps_place('relation', 999, tags, border or box(-75.6, 39.0))
 
@@ -187,12 +187,18 @@ class TestWhereOSMHasNoTown:
         importer.nodes[len(importer.nodes) + 1] = ({'place': place, 'name': name}, (x, y))
 
     def keeps(self, importer, tags, kind='relation', border=None):
-        importer._towns_by_name = importer._spellings_by_name = None
+        importer._towns_by_name = importer._drawn_twice_by_name = None
         if kind == 'relation':
             importer.relations[999] = (tags, [])
         else:
             importer.ways[999] = (tags, array('d', [0, 0, 1, 0, 1, 1, 0, 0]))
         return importer._keeps_place(kind, 999, tags, border or box(-75.6, 39.0))
+
+    def kept_itself(self, importer, osm_id):
+        """A relation of the cache, with its own border."""
+        importer._towns_by_name = importer._drawn_twice_by_name = None
+        tags, members = importer.relations[osm_id]
+        return importer._keeps_place('relation', osm_id, tags, importer._get_border_from_members(members))
 
     def outline(self, importer, kind, tags, border):
         """A town drawn with a border, as the cache holds it."""
@@ -244,7 +250,7 @@ class TestWhereOSMHasNoTown:
         importer.relations[5] = (census('Kukuihaele', **GNIS), [(5, 'w', 'outer')])
         way = {'boundary': 'census', 'name': 'Kukuihaele CDP', **TIGER}
         assert not self.keeps(importer, way, kind='way')
-        assert self.keeps(importer, census('Kukuihaele', **GNIS))
+        assert self.kept_itself(importer, 5)
         # two relations: the first
         importer.relations[5] = (census('Rising Sun–Lebanon', **GNIS), [(5, 'w', 'outer')])
         assert not self.keeps(importer, census('Rising Sun-Lebanon', **GNIS))
@@ -257,11 +263,17 @@ class TestWhereOSMHasNoTown:
         assert not self.keeps(importer, census('Kukuihaele CDP', **GNIS), border=box(-75.6, 39.0, 0.2))
         assert self.keeps(importer, {'boundary': 'census', 'name': 'Kukuihaele', **TIGER}, kind='way')
 
-    def test_the_same_spelling_twice_is_left_to_merge_places(self, importer):
+    def test_one_spelling_twice_too(self, importer):
+        """
+        Bear, the relation redrawn and the TIGER way of 2008, shifted: the way's
+        centre may lie outside the relation, where _merge_places would leave both.
+        """
         importer._are_all_members_cached = lambda members: True
         importer._get_border_from_members = lambda members: box(-75.58, 39.02, 0.05) if members else None
         importer.relations[5] = (census('Bear', **GNIS), [(5, 'w', 'outer')])
-        assert self.keeps(importer, {'boundary': 'administrative', 'place': 'locality', 'name': 'Bear'}, kind='way')
+        way = {'boundary': 'administrative', 'place': 'locality', 'name': 'Bear'}
+        assert not self.keeps(importer, way, kind='way', border=box(-75.6, 39.0, 0.07))
+        assert self.kept_itself(importer, 5)
 
     def test_a_town_over_the_state_line_is_not_the_state_s(self, importer):
         """Its point is left out of the state's pack, so the CDP is not left out for it."""
@@ -334,12 +346,16 @@ def ring(first, lon, lat, size=0.01):
 
 @pytest.fixture
 def extract(tmp_path):
-    path = str(tmp_path / 'delaware.osm.pbf')
+    return write_extract(str(tmp_path / 'delaware.osm.pbf'))
+
+
+def write_extract(path, claymont=True):
     writer = osmium.SimpleWriter(path)
     for first in range(8):
         for node in ring(first * 10 + 1, -75.6 + first * 0.1, 39.0):
             writer.add(node)
-    writer.add(Node(id=100, location=(-75.295, 39.005), tags={'place': 'town', 'name': 'Claymont'}))
+    if claymont:
+        writer.add(Node(id=100, location=(-75.295, 39.005), tags={'place': 'town', 'name': 'Claymont'}))
     writer.add(Node(id=101, location=(-75.195, 39.005), tags={'place': 'city', 'name': 'Arlington'}))
 
     def outline(way, first, **tags):
@@ -408,19 +424,8 @@ def test_from_an_extract(extract):
     }
 
 
-@pytest.mark.django_db
-def test_an_update_leaves_out_what_a_run_before_it_took(extract):
-    """
-    The Claymont CDP, imported before OSM had the town's point: once it has,
-    the point is the place, and the CDP is flagged merged -- not deleted, and
-    not the place the point is folded into. Flagged by the import, so a
-    merge run on its own sees it too.
-    """
-    united_states()
-    country = Country.objects.get(slug='united-states')
-    earlier = Place.objects.create(country=[[country.name, country.slug]], name='Claymont', relation_osm_id=4,
-                                   border=box(-75.3, 39.0, 0.01), center=Point(-75.295, 39.005))
-    importer = Delaware('united-states', extract)
+def run_import(path):
+    importer = Delaware('united-states', path)
     on_the_list(importer)
     with contextlib.redirect_stdout(io.StringIO()):
         importer._parse_and_cache()
@@ -430,9 +435,29 @@ def test_an_update_leaves_out_what_a_run_before_it_took(extract):
         importer._flush_writes()
         importer.after_import()
         # --merge-only: another importer, which has parsed nothing
-        Delaware('united-states', extract).do_merge()
+        Delaware('united-states', path).do_merge()
+
+
+@pytest.mark.django_db
+def test_an_update_leaves_out_what_a_run_before_it_took(extract, tmp_path):
+    """
+    The Claymont CDP, imported before OSM had the town's point: once it has,
+    the point is the place, and the CDP is flagged merged -- not deleted, and
+    not the place the point is folded into. Flagged by the import, so a
+    merge run on its own sees it too; unflagged once taken again.
+    """
+    united_states()
+    country = Country.objects.get(slug='united-states')
+    earlier = Place.objects.create(country=[[country.name, country.slug]], name='Claymont', relation_osm_id=4,
+                                   border=box(-75.3, 39.0, 0.01), center=Point(-75.295, 39.005))
+    run_import(extract)
     earlier.refresh_from_db()
     assert earlier.is_merged
     town = Place.objects.get(node_osm_id=100)
     assert not town.is_merged
     assert set(Place.objects.not_merged().filter(name='Claymont').values_list('node_osm_id', flat=True)) == {100}
+    # the town's point deleted as a double: the CDP is the place again
+    Place.objects.filter(node_osm_id=100).delete()
+    run_import(write_extract(str(tmp_path / 'later.osm.pbf'), claymont=False))
+    earlier.refresh_from_db()
+    assert not earlier.is_merged

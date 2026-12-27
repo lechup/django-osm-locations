@@ -87,7 +87,7 @@ CENSUS_PLACES = Path(__file__).resolve().parents[3] / 'data' / 'us_census_places
 
 #: How much larger than the Census has it an outline in OSM may be and be
 #: that CDP: drawn in 2008, redrawn since. A county division named as the
-#: CDP in it is ten to a hundred times its size.
+#: CDP in it is the larger area around it.
 CENSUS_AREA_TIMES = 3
 CENSUS_AREA_SLACK_KM2 = 5
 
@@ -254,12 +254,12 @@ class UnitedStatesImporter(AdminLevelImporter):
         than three times its area -- the user's choice of 2026-12-27, as the
         tags alone took Hawaii's districts, a county division with a GNIS
         id, an outline the TIGER import drew in 2008 of a CDP a city has
-        since taken in. Florence-Graham is on the list, Hamakua is not, and
-        the Pahrump CCD is twice the Pahrump CDP's size and more.
+        since taken in. Florence-Graham is on the list, Hamakua is not.
 
         What is left out here and is in the database from an earlier run --
         an update, by locations_update -- is flagged merged in after_import:
-        nothing is deleted, and the town of its name is the place.
+        nothing is deleted, and the town of its name is the place. What is
+        taken again is unflagged there.
 
         And only where OSM has no town of its name there: the
         user's choice of 2026-12-26. Claymont, Delaware is a town's point
@@ -272,19 +272,20 @@ class UnitedStatesImporter(AdminLevelImporter):
         same name written any way; a town of another name -- Oxon Hill in
         Oxon Hill-Glassmanor -- does not count.
 
-        And one CDP drawn twice under two spellings -- "Kukuihaele CDP" and
-        "Kukuihaele", a dash and a hyphen -- is taken once: _merge_places
-        folds only the same name written the same. A relation is taken over
-        a way, the first over a later one.
+        And one CDP drawn twice -- the TIGER way of 2008 and a relation, under
+        one spelling or two ("Kukuihaele CDP" and "Kukuihaele", a dash and a
+        hyphen) -- is taken once: the relation over the way, the first over
+        a later one. _merge_places would fold only the same name written the
+        same, and only a centre within SAME_SPOT of the other's border.
         """
         if not self._is_designated(kind, tags):
             return True
-        if self._is_designated_place_kept(kind, osm_id, tags, border):
-            return True
+        kept = self._is_designated_place_kept(kind, osm_id, tags, border)
         if not hasattr(self, '_left_out'):
             self._left_out = {'relation': set(), 'way': set()}
-        self._left_out[kind].add(osm_id)
-        return False
+            self._kept = {'relation': set(), 'way': set()}
+        (self._kept if kept else self._left_out)[kind].add(osm_id)
+        return kept
 
     def _is_designated_place_kept(self, kind, osm_id, tags, border):
         name = self._town_name(tags.get('name'))
@@ -298,8 +299,8 @@ class UnitedStatesImporter(AdminLevelImporter):
             elif self._overlap(border, inner, geometry):
                 return False
         first = (kind != 'relation', osm_id)
-        for key, spelling, geometry in self._spellings().get(name, ()):
-            if key < first and spelling != tags.get('name') and self._overlap(border, inner, geometry):
+        for key, geometry in self._drawn_twice().get(name, ()):
+            if key < first and self._overlap(border, inner, geometry):
                 return False
         return True
 
@@ -312,13 +313,21 @@ class UnitedStatesImporter(AdminLevelImporter):
         are flagged merged, so the town of their name is the place and
         _merge_places does not fold its point into them. Here, not at the
         merge: ``--import-only`` and a later ``--merge-only`` are two
-        importers, and the second has parsed nothing. Not undone: an update
-        never undoes a merge.
+        importers, and the second has parsed nothing.
+
+        And those taken this run that this flagged before are unflagged: the
+        town's point deleted as a double, the outline redrawn to its size.
+        Only those flagged into nothing, as here; one _merge_places folded
+        into a town of its name has a row it went into, and stays.
         """
         super().after_import()
+        # by OSM id alone, as the import writes them: a CDP lies in one state
+        for kind, osm_ids in getattr(self, '_kept', {}).items():
+            if osm_ids:
+                Place.objects.filter(is_merged=True, merged_into=None,
+                                     **{kind + '_osm_id__in': osm_ids}).mark_as_not_merged()
         for kind, osm_ids in getattr(self, '_left_out', {}).items():
             if osm_ids:
-                # by OSM id alone, as the import writes them: a CDP lies in one state
                 Place.objects.filter(is_merged=False, **{kind + '_osm_id__in': osm_ids}).mark_as_merged()
 
     def _on_the_census_list(self, name, border):
@@ -404,13 +413,13 @@ class UnitedStatesImporter(AdminLevelImporter):
                 absorbed.add(center)
         return absorbed
 
-    def _spellings(self):
+    def _drawn_twice(self):
         """
-        The designated places of a name spelt more than one way, by name:
-        ``((is a way, osm id), name as written, border)``.
+        The designated places of a name drawn more than once, by name:
+        ``((is a way, osm id), border)``.
         """
-        if getattr(self, '_spellings_by_name', None) is not None:
-            return self._spellings_by_name
+        if getattr(self, '_drawn_twice_by_name', None) is not None:
+            return self._drawn_twice_by_name
         found = defaultdict(list)
         for osm_id, (tags, members) in self.relations.items():
             if self._is_relation_census_designated_place(tags):
@@ -420,9 +429,9 @@ class UnitedStatesImporter(AdminLevelImporter):
                 found[self._town_name(tags.get('name'))].append(('way', osm_id, tags, coords))
         # only those that may be taken: one left out for the list or the
         # state takes no other with it
-        spellings = defaultdict(list)
+        drawn = defaultdict(list)
         for name, places in found.items():
-            if len({tags.get('name') for _, _, tags, _ in places}) < 2:
+            if len(places) < 2:
                 continue
             for kind, osm_id, tags, geometry in places:
                 if kind == 'relation':
@@ -432,9 +441,9 @@ class UnitedStatesImporter(AdminLevelImporter):
                     border = self._get_multipolygon_from_multiline(
                         self._get_multiline_from_coords(CoordinateView(geometry)))
                 if border and self._within_country(border) and self._on_the_census_list(name, border):
-                    spellings[name].append(((kind != 'relation', osm_id), tags.get('name'), border))
-        self._spellings_by_name = spellings
-        return spellings
+                    drawn[name].append(((kind != 'relation', osm_id), border))
+        self._drawn_twice_by_name = drawn
+        return drawn
 
 #: What a state measures otherwise than by its counties. The District of
 #: Columbia has none: it is one municipality, Washington, the District itself

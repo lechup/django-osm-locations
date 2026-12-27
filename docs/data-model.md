@@ -269,14 +269,15 @@ own though it is the CDP's label. Nor does a point a boundary of another
 name takes for its label: Marlboro, the label of Marlboro Township, is never
 a place, so the Marlboro CDP is.
 
-One CDP drawn twice under two spellings ("Kukuihaele" and "Kukuihaele CDP")
-is taken once, the relation over the way.
+One CDP drawn twice (the TIGER way and a relation), under one spelling or
+two ("Kukuihaele" and "Kukuihaele CDP"), is taken once, the relation over
+the way.
 
 An update (`locations_update`) flags a CDP an earlier run imported, and this
 one leaves out, as merged, at the end of the import (so a merge run on its
 own sees it too): once OSM has the town's point, the point is the
-place. It is not undone if the town goes away again; no update undoes a
-merge.
+place. A later update that takes it again, the town's point deleted as a
+double, unflags it.
 
 ## Districts without a border
 
