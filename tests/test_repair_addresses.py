@@ -22,7 +22,7 @@ from django.core.management import call_command
 from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
     Command as Denorm,
 )
-from django_osm_locations.models import Address, Street
+from django_osm_locations.models import Address, Place, Street
 from django_osm_locations.search.indexer import Reindexer
 from django_osm_locations.search.indexes import INDEXES, MERGED_OSM_IDS
 
@@ -65,7 +65,14 @@ def address(number, x, y, street_name='Polna', place=WOLA, way=False, postcode='
 
 
 def build_wola():
-    """A village drawn as a point, its Polna in two pieces 300 m apart."""
+    """
+    A village drawn as a point, its Polna in two pieces 300 m apart.
+
+    The villages are places: the recalculation places the street it joins
+    again, and Wola is the nearest place to it.
+    """
+    for (name, slug), x in ((WOLA, 20.0 + 200 * EAST), (KOWALE, 21.0)):
+        Place.objects.create(name=name, slug=slug, center=Point(x, 50.0), country=[POLSKA])
     street('Polna', 'polna-wola', 20.0, 50.0)
     street('Polna', 'polna-wola-123', 20.0 + 400 * EAST, 50.0)
     street('Leśna', 'lesna-wola', 20.0, 50.0 + 2000 * NORTH)

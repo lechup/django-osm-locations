@@ -11,6 +11,7 @@ from django.contrib.gis.geos.error import GEOSException
 from django.contrib.postgres.aggregates.general import ArrayAgg
 from django.db import connection, transaction
 from django.contrib.gis.db.models.aggregates import Union
+from django.contrib.gis.db.models.functions import PointOnSurface
 from django.db.models import Count, Min
 from tqdm import tqdm
 
@@ -263,6 +264,7 @@ class BatchUpserter:
                 before = {field: getattr(obj, field) for field in written}
                 for field, value in defaults.items():
                     setattr(obj, field, value)
+                self._recentre(obj, defaults, before)
                 obj._presave()
                 if all(self._same(field, value, getattr(obj, field)) for field, value in before.items()):
                     self.unchanged += 1
@@ -279,6 +281,20 @@ class BatchUpserter:
                 self.model.objects.bulk_update(to_update, fields, batch_size=self.batch_size)
                 self.updated += len(to_update)
         self._refresh_statistics()
+
+    def _recentre(self, obj, defaults, before):
+        """
+        A centre the hook gave a line is of the line as it was: of a changed
+        line it is taken anew, as a fresh import takes it.
+
+        The hook keeps a centre already there, and the areas pass moves one
+        only off its line, so a way extended past its old centre kept it, and
+        a database brought up to date placed the street where a rebuild did
+        not.
+        """
+        if 'lines' in defaults and 'center' not in defaults and 'center' in before \
+                and not self._same('lines', before['lines'], obj.lines):
+            obj.center = None
 
     def _same(self, field, old, new):
         """
@@ -615,10 +631,12 @@ class BaseImporter(object):
         # streets (one street can be saved as more than one line in OSM)
         places = self.country.places.not_merged().exclude(border=None).iterator()
         places_count = self.country.places.not_merged().exclude(border=None).count()
+        joined = []
         for place in progress(places, total=places_count,
                 desc='Doing merge of Places...', leave=False):
             self._merge_place_subareas(place)
-            self._merge_place_streets(place)
+            joined += self._merge_place_streets(place) or []
+        self._centre_joined_streets(joined)
 
         self._merge_district_points()
 
@@ -1697,6 +1715,9 @@ class BaseImporter(object):
         One street of each name inside ``place``'s border -- and in each
         settlement of it, where the place is a municipality of villages each
         with its own: see utils.settlements.
+
+        Returns the streets joined, to be centred once every place is done:
+        see _centre_joined_streets.
         """
         from ..locations_recalculate_denormalized_fields import Command as Denorm
 
@@ -1705,6 +1726,7 @@ class BaseImporter(object):
             desc='Doing merge of Streets for {}...'.format(place),
             leave=False
         )
+        joined = []
         for name, id_min, ids_array, merged_lines in streets_to_merge:
             groups = streets_of(ids_array, Denorm.ADDRESS_MATCH_METRES, Denorm.MATCH_BOX_DEGREES)
             for group in groups:
@@ -1720,6 +1742,26 @@ class BaseImporter(object):
                     street.lines = merged_lines if len(groups) == 1 else Street.objects.filter(
                         id__in=group).aggregate(lines=MergeMultiline('lines'))['lines']
                     street.save()
+                    joined.append(keeper)
+        return joined
+
+    #: Streets centred per statement.
+    CENTRE_BATCH = 10000
+
+    @classmethod
+    def _centre_joined_streets(cls, ids):
+        """
+        A point on the whole of each street the import joined.
+
+        Its first piece's centre stays on the line, and the areas pass keeps a
+        centre on its line, so the street would be placed by one end of it.
+        Only once every place is done: each place takes its streets by their
+        centres, and one moved while the loop runs could be taken again by a
+        place after it and joined with that place's.
+        """
+        for start in range(0, len(ids), cls.CENTRE_BATCH):
+            Street.objects.filter(id__in=ids[start:start + cls.CENTRE_BATCH]).update(
+                center=PointOnSurface('lines'))
 
     @classmethod
     def _get_duplicated_place_tuples(cls):

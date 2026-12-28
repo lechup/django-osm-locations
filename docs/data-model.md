@@ -317,7 +317,10 @@ is in, so a street in Linköping is in Linköpings kommun too. The settlement
 has to be where the street is: inside the smallest place whose border holds
 the street, or that place itself. A street no border holds takes the nearest
 place of that name within 25 km. Anywhere else, the name is another town's,
-and the street stays in the place its position puts it in.
+and the street stays in the place its position puts it in. A street joined
+from pieces of one name reads the addresses along the whole of it, and keeps
+the position of the piece that stays, a point on its line: a recalculation
+run again places it where the first did.
 
 Except for a city whose body is a region. London is a point in the City of
 Westminster and the seat of Greater London, whose boroughs are the places,

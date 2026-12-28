@@ -100,6 +100,21 @@ class TestMergeHooks:
 
         assert order == ['before', 'merge', 'districts', 'after']
 
+    def test_the_streets_joined_are_centred_once_every_place_is_done(self, importer):
+        """Each place takes its streets by their centres: one moved mid-loop could be taken again."""
+        order = []
+        places = [mock.Mock(pk=1), mock.Mock(pk=2)]
+        importer.country.places.not_merged.return_value.exclude.return_value.iterator.return_value = iter(places)
+        importer.country.places.not_merged.return_value.exclude.return_value.count.return_value = 2
+        importer._merge_places = importer._merge_district_points = lambda: None
+        importer._merge_place_subareas = lambda place: None
+        importer._merge_place_streets = lambda place: order.append(place.pk) or [place.pk * 10]
+        importer._centre_joined_streets = lambda ids: order.append(('centred', ids))
+
+        importer.do_merge()
+
+        assert order == [1, 2, ('centred', [10, 20])]
+
 
 class TestPoland:
     def test_poland_uses_the_hook_rather_than_an_override(self):

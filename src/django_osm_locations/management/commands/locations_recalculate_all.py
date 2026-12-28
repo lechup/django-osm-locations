@@ -208,7 +208,7 @@ class Command(BaseCommand):
                         RecalculateDenormalizedFields.inherit_street_ancestry_from_place()
                 # Once every street's place is final, and before the place
                 # subareas are pushed onto streets by their centre, which the
-                # joined street has anew.
+                # joined street keeps from the piece that stays.
                 with self.timed('streets of one name in one place') as run:
                     if run:
                         RecalculateDenormalizedFields.merge_namesake_streets()

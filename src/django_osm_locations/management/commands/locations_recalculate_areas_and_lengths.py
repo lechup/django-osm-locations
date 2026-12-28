@@ -2,7 +2,7 @@ from django.contrib.gis.db.models import MultiLineStringField, MultiPolygonField
 from django.contrib.gis.db.models.functions import Area, Length, PointOnSurface
 from django.core.management.base import BaseCommand
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.db.models.functions import Cast
 
 from .. import Country, CountrySubarea, Place, PlaceSubarea, Street
@@ -60,9 +60,29 @@ class Command(BaseCommand):
         ).exclude(center__intersects=F('border'))
         outside.update(center=PointOnSurface('border'))
 
+    #: How near its line a centre is still on it: a tenth of a millimetre,
+    #: far above a rounding error and far below a street.
+    ON_LINE_DEGREES = 1e-9
+
     @classmethod
     def set_center_for_lines(cls, model_class):
-        RecalcScope.filter(model_class.objects.exclude(lines=None)).annotate(
+        """
+        A point on the line, for a row with none or one off its line.
+
+        A centre already on the line stays. A street joined from pieces of
+        one name keeps the centre of the piece that stays, at which its
+        country, region and place were read; moved here to a point on the
+        whole line, it left Peel Road in Union Mills on the first run and
+        put it in Douglas on the next, and every run after a scoped one.
+        The import takes a centre anew where it changes a line.
+
+        On the line within ON_LINE_DEGREES: the joined street's centre is the
+        nearest point of its line to its piece's, computed, and a rounding
+        error off the line.
+        """
+        RecalcScope.filter(model_class.objects.exclude(lines=None)).filter(
+            Q(center=None) | ~Q(center__dwithin=(F('lines'), cls.ON_LINE_DEGREES))
+        ).annotate(
             new_center=PointOnSurface('lines')
         ).update(center=F('new_center'))
 
