@@ -387,6 +387,70 @@ a file edited by hand or an Overpass export, they are left out with a warning;
 `osmium sort` makes it one. Packs built before 0.4.28 have no addresses on
 relations.
 
+### Addresses from a country's register
+
+OSM's addresses are where somebody mapped them. A country's register of
+addresses holds the houses nobody has mapped yet, and the import adds them
+once OSM's are written; so far Poland's, the address points of PRG
+(Państwowy Rejestr Granic, GUGiK). Of its 8,624,700 points of 2026-12-23,
+493,238 (5.7%) had no OSM address, 65,000 of them none within 100 m.
+
+A house is in both more often than not, under names written two ways. A
+point is OSM's house where an OSM address has its town, street and number
+within a kilometre — the street as OSM would begin it, `Floriańska` for
+`ul. Floriańska`, `Aleja Róż` for `al. Róż`, and the number as written,
+`1-3` no `13` — of the points that take one OSM house, those within 100 m
+of the nearest, so that of two villages `Nowa Wieś` 600 m apart OSM's house
+14 is one's and the other's is added. Failing that, a point is the OSM house
+of its number within 50 m under another name, not one of an OSM house paired
+already (its building and the shop in it, until the recalculation merges
+them): OSM's `Tadeusza Kościuszki` for PRG's `Kościuszki`, `Generała Józefa
+Bema` for `Bema`. Its street's first, failing that the nearest, and one point
+for one OSM house, again its street's first: `Leśna 1` at the corner of the
+`Tadeusza Kościuszki 1` OSM has is added where the register has a
+`Kościuszki 1` there too, nearer or not. Where the two name two streets, the
+last word of the register's not in OSM's, only within 25 m: of the 17,102 such
+pairs (December 2026), 87% were within 10 m, many a street renamed; of 40 of
+the 672 beyond 25 m, 27 were the house beside (`Sportowa 1`, `Chłodna 1`), 9
+a square's corner and 4 one name written otherwise (`Tysiąclecia PP`), which
+the pack has twice. Those change nothing
+OSM has but a missing postcode: an OSM house without one takes the
+register's, where the names agree or OSM's is the name it gives the
+register's street, and carries `postcode_registry`, the register's code.
+
+The rest are added, as OSM would tag them, and each street named as OSM
+names it: the name most of the street's houses OSM has carry, where it has
+the word the register's ends with (not `Leśna` for `Polna`, the corner
+house numbered 5 on both) and, for a house paired by its number alone, where
+each name ends in a word of the other (not `Polna Boczna` for `Polna`, a
+house where it branches off); where OSM has none of its houses, the OSM
+street within 100 m of them whose name and the register's are so too
+(`Generała Józefa Bema`); otherwise the register's, begun as OSM begins it.
+A house without a street hangs on its town or village, as `addr:place` does.
+Each carries `registry_id`, the register's code and its id for the point,
+`PRG:<id>`. The import writes them by it, in place, as it writes OSM's by
+their objects: what the recalculation derived of one stays until it runs
+again, its slugs of earlier packs are followed by it as an OSM house's are by
+its object (`former_slugs`). Those OSM has now are merged into OSM's house,
+which carries their ids in `osm.merged_registry_ids`, so that an old link to
+one leads to it; those the register has no longer are removed, a row merged
+into one of them a house again; and one a border clipped to the land since
+leaves out stays. The postcodes it gave OSM's houses are taken back first and
+given again, a newer register's where they changed, and its houses the
+recalculation merged are houses again, for the next one to merge with the
+postcode they give. Where the recalculation finds one house twice, OSM's row
+stands for it, where OSM puts it, and with a postcode OSM's rows carry before
+one a register gave.
+
+The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
+extract, before the extract is read, and like it again only with
+`--update`; and opened, to see its layer and its fields are there, so that
+one that cannot be read stops the import, or `locations_update`, before its
+hours and not after.
+A point with no position is left out, and counted. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
+`locations_add_registry_addresses <country>` adds a country's to a database
+already imported, before its recalculation.
+
 How addresses are searched and ordered is in the [API](api.md#addresses).
 
 ## Population
@@ -517,7 +581,9 @@ Antwerpen and the province around it are both `antwerpen`.
 Houses that shared a slug — the same number twice on a street that runs
 through two villages, or in a village numbered without streets — each have
 one of their own, the slug they shared and something that tells them apart:
-`ostergade-12-rudkobing`, `ostergade-12-bagenkop`. The index keeps the slug
+`ostergade-12-rudkobing`, `ostergade-12-bagenkop`; failing all else its OSM
+id, and a house a register added its id there, `nowa-wies-14-prg-d7329c9b`,
+which is the same in every build where a row's id is not. The index keeps the slug
 they shared as `shared_slug`, and the detail endpoint answers it with 409 and
 the houses as candidates.
 
@@ -529,7 +595,8 @@ fortnight apart 15,715 of 105,194 places changed slug (December 2026),
 `boza-wola-bramki` to `boza-wola` among them. A build given the slugs of the
 pack it replaces keeps on every document, in `former_slugs`, each slug an
 earlier pack gave the same OSM object — an address, the same object and house
-number — and carries the ones before forward, so a link is followed however
+number, or the register's id of a house a register added — and carries the
+ones before forward, so a link is followed however
 many packs ago it was made:
 
 ```bash

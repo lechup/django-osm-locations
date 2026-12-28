@@ -3,6 +3,7 @@ import os
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
+from ... import registries
 from ...utils.download import is_geofabrik
 from ...utils.extracts import SORTED, is_sorted
 from .importers import get_importer
@@ -142,6 +143,9 @@ class Command(BaseCommand):
                 if unchecked:
                     self._check_the_rebuild()
                     unchecked = False
+                # the country's registers, had and opened before the diffs:
+                # one that cannot be stops the update here, not after its import
+                self._ensure_registers(country)
 
                 # libosmium picks the output format from the extension, so the
                 # temporary name has to keep a recognisable one
@@ -215,6 +219,16 @@ class Command(BaseCommand):
         if found:
             raise CommandError(evictions_message(
                 found, 'pass --replace-all (or --no-reindex, and rebuild by country)'))
+
+    @staticmethod
+    def _ensure_registers(country):
+        if not registries.enabled():
+            return
+        for registry in get_importer(country).registries:
+            try:
+                registry.ensure()
+            except registries.RegistryError as exc:
+                raise CommandError(str(exc)) from exc
 
     def _reimport(self, country, path, show_progress=None):
         """

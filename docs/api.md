@@ -125,6 +125,7 @@ Every result also has:
 | `ancestry_latin` | the ancestors' names in Latin letters, where they are written in another script |
 | `place_names` | the names of the places among the ancestors |
 | `osm.merged_node_ids`, `merged_way_ids`, `merged_relation_ids` | the OSM ids of the rows merged into this one, where there are any |
+| `osm.merged_registry_ids` | an address's: the register's ids of its houses merged into this one, where there are any (`PRG:<id>`) |
 
 and by type:
 
@@ -135,7 +136,7 @@ and by type:
 | place-subareas, streets, addresses | `place_population`: the population of the place it is in, which it ranks by |
 | streets | `length`, `postal_names`: the post towns its houses name that its ancestry does not have |
 | places, place-subareas, streets | `postcodes`: the postcodes its houses carry, the most carried first, on the detail endpoint and where `fields` asks for it; lists leave it out, as a city has thousands (see [Postcodes](#postcodes)) |
-| addresses | `house_number`, `house_number_sort`, `street_name`, `settlement_name`, `postcode`, `postal_names`, `shared_slug` (the slug the house shared with others, where it did) |
+| addresses | `house_number`, `house_number_sort`, `street_name`, `settlement_name`, `postcode`, `postal_names`, `shared_slug` (the slug the house shared with others, where it did), `registry` (the register that added it where OSM has none, `PRG`) and `registry_id` (its id there, `PRG:<id>`; see [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)) |
 
 `geometry` comes with `?geometry=true` and on the detail endpoint. A country
 border per hit is a lot of JSON, which is why lists leave it out.

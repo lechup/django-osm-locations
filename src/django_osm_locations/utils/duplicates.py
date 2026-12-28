@@ -62,28 +62,44 @@ def clusters(points, metres=SAME_HOUSE_METRES):
     return sorted(groups.values())
 
 
-def merged_center(points, outlines):
+def merged_center(points, outlines, registered=None):
     """
     Where one house of several is: the average of its building outlines'
-    centres, or of its points where it has no outline.
+    centres, or of its points where it has no outline -- OSM's, where a
+    register's is among them.
 
     A shop or an office is a point wherever its mapper put it, often at the
     door, and pulls an average off the building; an outline is the building.
-    ``outlines`` says, for each of ``points``, whether it came from one.
+    ``outlines`` says, for each of ``points``, whether it came from one, and
+    ``registered`` whether a register added it (see registries).
     """
-    chosen = [p for p, outline in zip(points, outlines) if outline] or list(points)
+    registered = registered or [False] * len(points)
+    chosen = ([p for p, outline in zip(points, outlines) if outline]
+              or [p for p, added in zip(points, registered) if not added] or list(points))
     return (sum(p[0] for p in chosen) / len(chosen), sum(p[1] for p in chosen) / len(chosen))
 
 
-def keeper(outlines):
-    """Which of several rows stands for the house: the first outline, or the first row."""
-    return next((i for i, outline in enumerate(outlines) if outline), 0)
+def keeper(outlines, registered=None):
+    """
+    Which of several rows stands for the house: the first outline, or the
+    first of OSM's, or the first row. A register's stands for none OSM has.
+    """
+    registered = registered or [False] * len(outlines)
+    return next((i for i, outline in enumerate(outlines) if outline),
+                next((i for i, added in enumerate(registered) if not added), 0))
 
 
-def merged_postcode(postcodes):
-    """The postcode most of them carry, the first of those on a tie; '' if none does."""
-    counted = Counter(p for p in postcodes if p)
-    if not counted:
-        return ''
-    best = max(counted.values())
-    return next(p for p in postcodes if p and counted[p] == best)
+def merged_postcode(postcodes, registered=None):
+    """
+    The postcode most of them carry, the first of those on a tie; '' if none
+    does. OSM's before a register's: one gives its postcode only where OSM's
+    rows carry none.
+    """
+    registered = registered or [False] * len(postcodes)
+    osm = [p for p, added in zip(postcodes, registered) if not added]
+    for candidates in (osm, postcodes):
+        counted = Counter(p for p in candidates if p)
+        if counted:
+            best = max(counted.values())
+            return next(p for p in candidates if p and counted[p] == best)
+    return ''

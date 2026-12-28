@@ -3,6 +3,7 @@ import os
 from django.core.management.base import BaseCommand, CommandError
 
 from .. import Country
+from ... import registries
 from ...conf import get_data_dir
 from ...utils.download import download_extract, is_geofabrik, missing_at
 from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
@@ -264,6 +265,14 @@ class Command(BaseCommand):
                     self._download_osm_file(osm_repository_country)
 
                 importer_class = get_importer(osm_repository_country)
+                # with the extract, before hours of reading it: one that
+                # cannot be had stops the import here, not at its end
+                if registries.enabled() and not options['merge_only']:
+                    for registry in importer_class.registries:
+                        try:
+                            registry.ensure(update=options['update'])
+                        except registries.RegistryError as exc:
+                            raise CommandError(str(exc)) from exc
                 importer = importer_class(
                     importer_class.country_slug,
                     self._osm_file_to_read(osm_repository_country, options['update']),

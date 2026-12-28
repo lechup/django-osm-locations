@@ -20,9 +20,8 @@ class FakeIndex:
             ids = [(list(t['term'])[0], list(t['term'].values())[0]) for t in query['should']]
             for d in self.docs.get(index, []):
                 for field, value in ids:
-                    key = field.split('.', 1)[1]
                     value = value['value'] if isinstance(value, dict) else value
-                    have = (d.get('osm') or {}).get(key)
+                    have = (d.get('osm') or {}).get(field.split('.', 1)[1]) if '.' in field else d.get(field)
                     if have == value or (isinstance(have, list) and value in have):
                         return [{'_source': d}]
             return []
@@ -65,6 +64,25 @@ class TestDrawnThenAskedAgain:
         drawing.save()
         found = Samples(FakeIndex({'streets': []}), path)('streets', lambda: [])
         assert found == [dict(OLD['streets'][0], slug=GONE + 'ferhadija')]
+
+    def test_a_registers_house_by_its_id_there(self, tmp_path):
+        """PRG's: no OSM id, its own or merged into the house OSM maps it as since."""
+        path = str(tmp_path / 'samples.json')
+        houses = [{'name': 'Polna 5', 'slug': 'polna-5', 'house_number': '5', 'osm': {}, 'registry_id': 'PRG:a'},
+                  {'name': 'Polna 12A', 'slug': 'polna-12a', 'house_number': '12A', 'osm': {},
+                   'registry_id': 'PRG:b'},
+                  {'name': 'Polna 14', 'slug': 'polna-14', 'house_number': '14', 'osm': {}, 'registry_id': 'PRG:c'}]
+        drawing = Samples(FakeIndex({}), path)
+        drawing('addresses', lambda: houses)
+        drawing.save()
+        index = FakeIndex({'addresses': [
+            dict(houses[0], slug='polna-5-krakow'),
+            {'name': 'Polna 12a', 'slug': 'polna-12a', 'house_number': '12a',
+             'osm': {'node_id': 9, 'merged_registry_ids': ['PRG:b']}, 'registry_id': None}]})
+        found = Samples(index, path)('addresses', lambda: [])
+        assert [d['slug'] for d in found] == ['polna-5-krakow', 'polna-12a', GONE + 'polna-14']
+        # by its id alone: OSM's may write its number otherwise
+        assert all(not body['query']['bool']['filter'] for _, body in index.asked)
 
     def test_a_city_whose_ids_are_gone_by_its_name(self, tmp_path):
         """Praha: a node in cz-2026-11-24, relation 435514 in cz-2026-12-05."""
