@@ -1277,7 +1277,7 @@ class Command(BaseCommand):
                 ) p
             ) AS x
             WHERE s.id = x.street_id;
-        """.format(box=cls.MATCH_BOX_DEGREES, scope=RecalcScope.sql('street', 'st'),
+        """.format(box=cls.MATCH_BOX_DEGREES, scope=cls.street_scope('st'),
                    post_towns=cls.POST_TOWNS.format(address_scope=RecalcScope.sql('address', 'a')))
 
     #: A street with no place yet, in any of the shapes the array can take.
@@ -1325,7 +1325,7 @@ class Command(BaseCommand):
             JOIN "locations_country" c ON c.id = m.country_id
             WHERE s.id = m.id;
         """.format(placeless2=cls.PLACELESS.replace('s.', 's2.'),
-                   scope=RecalcScope.sql('street', 's2'), tile_order=cls.tile_order())
+                   scope=cls.street_scope('s2'), tile_order=cls.tile_order())
 
     @classmethod
     def tile_order(cls):
@@ -1408,7 +1408,7 @@ class Command(BaseCommand):
                 WHERE ST_DWithin(p.center::geography, s2.center::geography, %s)
             ) AS x
             WHERE s.id = x.id;
-        """.format(scope=RecalcScope.sql('street', 's2'))
+        """.format(scope=cls.street_scope('s2'))
 
     @classmethod
     def get_sql_for_address_slugs(cls):
@@ -1737,7 +1737,7 @@ class Command(BaseCommand):
                 ) pl
             ) AS m
             WHERE s.id = m.id;
-        """.format(slug=slug, scope=RecalcScope.sql('street', 's2'))
+        """.format(slug=slug, scope=cls.street_scope('s2'))
 
     @classmethod
     @transaction.atomic
@@ -1811,6 +1811,18 @@ class Command(BaseCommand):
             )
             print("  {} linked".format(cursor.rowcount))
 
+    #: A table of street ids the street steps are held to while the streets
+    #: joined in this run are placed again; None otherwise.
+    streets_only = None
+
+    @classmethod
+    def street_scope(cls, alias):
+        """RecalcScope's clause for streets, and the joined ones alone while they are placed again."""
+        scope = RecalcScope.sql('street', alias)
+        if cls.streets_only:
+            scope += ' AND {}.id IN (SELECT id FROM "{}")'.format(alias, cls.streets_only)
+        return scope
+
     #: The pieces of one street: a name in a place more than once.
     SQL_FOR_NAMESAKE_STREETS = """
         CREATE TEMPORARY TABLE "namesake_streets" ON COMMIT DROP AS
@@ -1837,8 +1849,13 @@ class Command(BaseCommand):
 
         The pieces keep their rows, marked as merged, as the import's own
         merge leaves them. The one that stays is measured again, as the area
-        and length pass would have: geodesic length, a point on the line, the
-        extent.
+        and length pass would have: geodesic length and the extent. Its centre
+        stays the piece's, a point on the joined line too: its country, region
+        and place were read there, and its place subareas are, next. Moved to
+        a point on the whole line, the next run read them anew there, and on
+        the Isle of Man 12 streets and 19 houses changed their place from one
+        run to the next. A joined street with a piece placed otherwise than
+        it is placed again, along its whole line: see place_joined_streets_again.
         """
         return [
             cls.SQL_FOR_NAMESAKE_STREETS.format(scope=RecalcScope.sql('street', 's')),
@@ -1852,7 +1869,7 @@ class Command(BaseCommand):
             UPDATE "locations_street" AS s SET
                 lines = g.lines,
                 length = ST_Length(g.lines::geography),
-                center = ST_PointOnSurface(g.lines),
+                center = coalesce(s.center, ST_PointOnSurface(s.lines)),
                 bbox = ARRAY[ST_XMin(g.lines), ST_YMin(g.lines),
                              ST_XMax(g.lines), ST_YMax(g.lines)]
             FROM "namesake_streets" g
@@ -1870,6 +1887,60 @@ class Command(BaseCommand):
             WHERE s.id = p.id
             """,
         ]
+
+    #: The joined streets with a piece placed otherwise than the one that
+    #: stays: the vote on their settlement read that piece's houses alone.
+    SQL_FOR_JOINED_TO_PLACE_AGAIN = """
+        CREATE TEMPORARY TABLE "namesake_again" ON COMMIT DROP AS
+        SELECT DISTINCT p.keeper AS id
+        FROM "namesake_pieces" p
+        JOIN "locations_street" piece ON piece.id = p.id
+        JOIN "locations_street" k ON k.id = p.keeper
+        WHERE piece.place IS DISTINCT FROM k.place
+    """
+
+    @classmethod
+    def get_sql_for_border_places_again(cls):
+        """
+        The places a joined street's centre is in, as the walk gave them before the vote.
+
+        Ordered and filtered as the walk pushes places down: see
+        get_sql_for_update_denorm_fields_in_one_pass.
+        """
+        return """
+            UPDATE "locations_street" AS d2 SET place = coalesce((
+                SELECT array_agg(ARRAY[anc.name, anc.slug]::varchar[]
+                                 ORDER BY anc.area DESC NULLS LAST{level}, anc.id)
+                FROM "locations_place" anc
+                WHERE anc.border IS NOT NULL
+                  AND ST_Intersects(d2.center, anc.border){not_merged}{same_level}{region}{ancestors}
+            ), ARRAY[]::varchar[])
+            WHERE d2.id IN (SELECT id FROM "namesake_again")
+        """.format(ancestors=RecalcScope.sql('place', 'anc'),
+                   **cls.one_pass_clauses('street', 'locations_place'))
+
+    @classmethod
+    def place_joined_streets_again(cls, cursor):
+        """
+        Place a joined street again, along its whole line, as the next run will.
+
+        The vote on a street's settlement reads the houses along it, and ran
+        on the pieces before they were joined: the street that stays kept its
+        own piece's. Douglas Road on the Isle of Man stayed in Malew alone,
+        its piece having no houses near it, while the houses along the rest
+        of it say Ballasalla; the next run read them all and put it in
+        Ballasalla, and its houses with it. So a joined street with a piece
+        placed otherwise goes back to the places its centre is in, and
+        through the vote, the nearest place and its place's ancestry again.
+        573 of Poland's 307,247 streets.
+        """
+        cursor.execute(cls.get_sql_for_border_places_again())
+        cls.streets_only = 'namesake_again'
+        try:
+            cls.update_street_place_field()
+            cls.inherit_street_ancestry_from_place()
+        finally:
+            cls.streets_only = None
 
     @classmethod
     def split_namesakes_by_settlement(cls, cursor):
@@ -1910,6 +1981,7 @@ class Command(BaseCommand):
             # dropped at commit, which a test's transaction never reaches
             cursor.execute('DROP TABLE IF EXISTS "namesake_streets"')
             cursor.execute('DROP TABLE IF EXISTS "namesake_pieces"')
+            cursor.execute('DROP TABLE IF EXISTS "namesake_again"')
             cursor.execute(groups)
             split = cls.split_namesakes_by_settlement(cursor)
             if split:
@@ -1920,6 +1992,12 @@ class Command(BaseCommand):
             cursor.execute(onwards)
             cursor.execute(merged)
             print("  {} streets from {} more pieces".format(names, cursor.rowcount))
+            cursor.execute(cls.SQL_FOR_JOINED_TO_PLACE_AGAIN)
+            cursor.execute('SELECT count(*) FROM "namesake_again"')
+            again = cursor.fetchone()[0]
+            if again:
+                print("  {} of them placed again, along the whole street".format(again))
+                cls.place_joined_streets_again(cursor)
 
     #: An address with no street yet, in any of the shapes the array can take.
     UNLINKED = """(a2.street IS NULL

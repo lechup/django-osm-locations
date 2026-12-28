@@ -9,12 +9,14 @@ in Łagiewniki Nowe.
 import itertools
 
 import pytest
-from django.contrib.gis.geos import LineString, MultiLineString, Point
+from django.contrib.gis.geos import LineString, MultiLineString, MultiPolygon, Point
 
 from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
     Command as Denorm,
 )
-from django_osm_locations.models import Address, Street
+from django_osm_locations.models import Address, Place, Street
+
+from .conftest import square
 
 pytestmark = pytest.mark.django_db
 
@@ -72,6 +74,27 @@ class TestOneStreetOfEachName:
         assert polna.bbox == pytest.approx(list(polna.lines.extent))
         assert polna.lines.intersects(polna.center.buffer(1e-9))
 
+    def test_the_one_that_stays_keeps_its_centre(self):
+        """
+        Its place was read there. Peel Road on the Isle of Man was in Union
+        Mills by its piece's centre, and in Douglas by the whole line's.
+        """
+        first = street('Polna', WOLA, 20.0, 50.0)
+        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0)
+        Denorm.merge_namesake_streets()
+        (polna,) = live('Polna')
+        assert polna.pk == first.pk
+        assert polna.center.equals_exact(Point(20.0, 50.0), 0)
+        assert polna.lines.intersects(polna.center)
+
+    def test_one_with_no_centre_takes_the_point_its_piece_was_placed_by(self):
+        first = street('Polna', WOLA, 20.0, 50.0)
+        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0)
+        Street.objects.filter(pk=first.pk).update(center=None)
+        Denorm.merge_namesake_streets()
+        (polna,) = live('Polna')
+        assert polna.center.equals_exact(first.lines.point_on_surface, 0)
+
     def test_the_other_pieces_are_marked_not_deleted(self):
         first = street('Polna', WOLA, 20.0, 50.0)
         second = street('Polna', WOLA, 20.0 + 400 * EAST, 50.0)
@@ -103,6 +126,118 @@ class TestOneStreetOfEachName:
         Denorm.merge_namesake_streets()
         Denorm.merge_namesake_streets()
         assert len(live('Polna')) == 1
+
+
+class TestAJoinedStreetPlacedAlongItsWholeLine:
+    """
+    Douglas Road on the Isle of Man: the piece that stays has no houses near
+    it, those along the rest of it say Ballasalla, a village in Malew.
+    """
+
+    MALEW = ['Malew', 'malew']
+    BALLASALLA = ['Ballasalla', 'ballasalla']
+
+    def malew(self):
+        Place.objects.create(name='Malew', slug='malew', border=MultiPolygon(square(19.9, 49.9, 0.5)),
+                             center=Point(20.1, 50.1), area=1000)
+        Place.objects.create(name='Ballasalla', slug='ballasalla', center=Point(20.02, 50.0),
+                             place=[self.MALEW])
+
+    def douglas_road(self):
+        stays = street('Douglas Road', self.MALEW, 20.0, 50.0)
+        piece = street('Douglas Road', self.MALEW, 20.0 + 400 * EAST, 50.0)
+        for number in ('1', '2', '3'):
+            Address.objects.create(
+                name='Douglas Road {}'.format(number), house_number=number, street_name='Douglas Road',
+                settlement_name='Ballasalla', place=[self.MALEW],
+                center=Point(piece.center.x + 50 * EAST, 50.0 + 20 * NORTH), node_osm_id=next(OSM_IDS))
+        return stays, piece
+
+    def test_it_takes_the_settlement_its_houses_name(self):
+        self.malew()
+        stays, piece = self.douglas_road()
+        Denorm.update_street_place_field()
+        assert Street.objects.get(pk=stays.pk).place == [self.MALEW]
+        assert Street.objects.get(pk=piece.pk).place == [self.MALEW, self.BALLASALLA]
+
+        Denorm.merge_namesake_streets()
+
+        (road,) = live('Douglas Road')
+        assert road.pk == stays.pk
+        assert road.place == [self.MALEW, self.BALLASALLA]
+
+    def test_as_a_second_run_would(self):
+        """From the places its centre is in: the piece's settlement is not carried over."""
+        self.malew()
+        stays, piece = self.douglas_road()
+        Denorm.update_street_place_field()
+        Street.objects.filter(pk=stays.pk).update(place=[self.MALEW, ['Grenaby', 'grenaby']])
+        Denorm.merge_namesake_streets()
+        assert Street.objects.get(pk=stays.pk).place == [self.MALEW, self.BALLASALLA]
+
+    def test_its_country_from_its_place_again(self, country):
+        self.malew()
+        Place.objects.filter(slug='malew').update(country=[[country.name, country.slug]])
+        stays, piece = self.douglas_road()
+        Denorm.update_street_place_field()
+        Denorm.merge_namesake_streets()
+        assert Street.objects.get(pk=stays.pk).country == [[country.name, country.slug]]
+
+    def test_pieces_placed_alike_keep_their_place(self):
+        """Wola has no border: placed again, by its centre, the street would be in nothing."""
+        street('Polna', WOLA, 20.0, 50.0)
+        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0)
+        Denorm.merge_namesake_streets()
+        (polna,) = live('Polna')
+        assert polna.place == [WOLA]
+
+    def test_only_they_are_placed_again(self):
+        self.malew()
+        self.douglas_road()
+        Denorm.update_street_place_field()
+        other = street('Castletown Road', self.MALEW, 20.3, 50.0)
+        Street.objects.filter(pk=other.pk).update(place=[['Elsewhere', 'elsewhere']])
+        Denorm.merge_namesake_streets()
+        assert Street.objects.get(pk=other.pk).place == [['Elsewhere', 'elsewhere']]
+
+
+class TestACentreOnItsLine:
+    """The areas pass moves a street's centre only to put one on its line."""
+
+    def centre_after_the_pass(self, polna):
+        from django_osm_locations.management.commands.locations_recalculate_areas_and_lengths import (
+            Command as Areas,
+        )
+
+        Areas.set_center_for_lines(Street)
+        return Street.objects.get(pk=polna.pk).center
+
+    def test_one_on_its_line_stays(self):
+        polna = street('Polna', WOLA, 20.0, 50.0)
+        Street.objects.filter(pk=polna.pk).update(lines=MultiLineString(LineString(
+            (20.0, 50.0), (20.0 + 50 * EAST, 50.0), (20.0 + 100 * EAST, 50.0))))
+        polna.refresh_from_db()
+        assert not polna.lines.point_on_surface.equals(polna.center)
+        assert self.centre_after_the_pass(polna).equals_exact(Point(20.0, 50.0), 0)
+
+    def test_one_off_its_line_is_put_on_it(self):
+        polna = street('Polna', WOLA, 20.0, 50.0)
+        Street.objects.filter(pk=polna.pk).update(center=Point(20.0, 50.1))
+        assert self.centre_after_the_pass(polna).equals_exact(polna.lines.point_on_surface, 0)
+
+    def test_a_street_with_none_gets_one(self):
+        polna = street('Polna', WOLA, 20.0, 50.0)
+        Street.objects.filter(pk=polna.pk).update(center=None)
+        assert self.centre_after_the_pass(polna).equals_exact(polna.lines.point_on_surface, 0)
+
+    def test_a_joined_street_keeps_its_piece_centre(self):
+        """So a second run reads its place where the first did."""
+        first = street('Polna', WOLA, 20.0, 50.0)
+        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0, metres=1000)
+        Denorm.merge_namesake_streets()
+        (polna,) = live('Polna')
+        assert not polna.lines.point_on_surface.equals(polna.center)
+        assert self.centre_after_the_pass(first).equals_exact(Point(20.0, 50.0), 0)
 
 
 class TestTheStreetInItsPlace:
