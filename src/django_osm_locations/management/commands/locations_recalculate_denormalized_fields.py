@@ -14,6 +14,7 @@ from ...utils.recalc_scope import (
 )
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street
+from ...registries import registry_token_sql
 from .locations_clip_borders_to_land import SIMPLIFY_DEGREES, Command as Clip, land_polygons_table
 
 
@@ -1478,7 +1479,10 @@ class Command(BaseCommand):
                                              AND {scope_b} IS NOT DISTINCT FROM {scope_a})
                              ORDER BY i DESC LIMIT 1),
                             a.place[array_length(a.place, 1)][2]),
-                   coalesce(a.way_osm_id, a.node_osm_id, a.relation_osm_id, a.id),
+                   -- a register's house by its id there, as utils.shared_slugs
+                   -- reads it: a row's id is another in every database
+                   coalesce(a.way_osm_id::text, a.node_osm_id::text, a.relation_osm_id::text,
+                            {registered}, a.id::text),
                    ST_X(a.center), ST_Y(a.center)
             FROM "locations_address" a
             JOIN (
@@ -1494,7 +1498,8 @@ class Command(BaseCommand):
                    scope_b=cls.ADDRESS_SCOPE.format(a='b'),
                    scope_a2=cls.ADDRESS_SCOPE.format(a='a2'),
                    unlinked=cls.UNLINKED.replace('a2.', 'a.'),
-                   restrict=RecalcScope.sql('address', 'a2'))
+                   restrict=RecalcScope.sql('address', 'a2'),
+                   registered=registry_token_sql('a.registry_id'))
 
     #: What the query above is planned with. It groups every address by its
     #: slug and joins the groups back: on Germany's 20 million that is several
@@ -2036,12 +2041,16 @@ class Command(BaseCommand):
         Python: see utils.duplicates.
         """
         return """
-            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode, registered
+            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode, registered,
+                   postcode_from
             FROM (
                 SELECT id, {slug} AS slug,
                        CASE WHEN {unlinked} THEN street_name ELSE '' END AS named,
                        center, (way_osm_id IS NOT NULL OR relation_osm_id IS NOT NULL) AS outline,
                        postcode, registry_id <> '' AS registered,
+                       -- the register its postcode is from, '' where it is OSM's own
+                       CASE WHEN registry_id <> '' THEN split_part(registry_id, ':', 1)
+                            ELSE postcode_registry END AS postcode_from,
                        count(*) OVER (PARTITION BY {slug},
                                       CASE WHEN {unlinked} THEN street_name ELSE '' END) AS n
                 FROM "locations_address" a2
@@ -2058,7 +2067,9 @@ class Command(BaseCommand):
         ``rows`` as the query above returns them -> what to write.
 
         ``(kept, merged)``: for each house that stays, ``(id, lon, lat,
-        postcode)``, and ``(id, kept id)`` for each row it stands for.
+        postcode, the register it is from)``, and ``(id, kept id)`` for each
+        row it stands for. A postcode OSM carries comes before one a register
+        gave, on OSM's row or its own.
         """
         from itertools import groupby
 
@@ -2075,10 +2086,14 @@ class Command(BaseCommand):
                 outlines = [row[5] for row in rows_]
                 # a register's row stands for no house OSM has (registries)
                 registered = [bool(row[7]) if len(row) > 7 else False for row in rows_]
+                given = [row[8] if len(row) > 8 else '' for row in rows_]
                 stays = rows_[keeper(outlines, registered)]
                 lon, lat = merged_center([(row[3], row[4]) for row in rows_], outlines, registered)
-                kept.append((stays[0], lon, lat,
-                             merged_postcode([row[6] for row in rows_], registered)))
+                postcode = merged_postcode([row[6] for row in rows_],
+                                           [bool(code) or added for code, added in zip(given, registered)])
+                # its register's where no row carries it as OSM's own
+                sources = [code for row, code in zip(rows_, given) if postcode and row[6] == postcode]
+                kept.append((stays[0], lon, lat, postcode, '' if '' in sources else (sources or [''])[0]))
                 merged.extend((row[0], stays[0]) for row in rows_ if row is not stays)
         return kept, merged
 
@@ -2102,14 +2117,15 @@ class Command(BaseCommand):
             kept, merged = cls.resolve_repeated_houses(cursor.fetchall())
             if kept:
                 # the box around the point, as the model's own hook makes it
-                rows = [(pk, lon, lat, postcode, Address(center=Point(lon, lat)).near_bbox())
-                        for pk, lon, lat, postcode in kept]
+                rows = [(pk, lon, lat, postcode, given, Address(center=Point(lon, lat)).near_bbox())
+                        for pk, lon, lat, postcode, given in kept]
                 execute_values(cursor, """
                     UPDATE "locations_address" AS a SET
                         center = ST_SetSRID(ST_MakePoint(v.lon, v.lat), 4326),
                         postcode = v.postcode,
+                        postcode_registry = v.given,
                         bbox = v.bbox::double precision[]
-                    FROM (VALUES %s) AS v(id, lon, lat, postcode, bbox)
+                    FROM (VALUES %s) AS v(id, lon, lat, postcode, given, bbox)
                     WHERE a.id = v.id
                 """, rows, page_size=1000)
             if merged:

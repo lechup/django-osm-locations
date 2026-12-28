@@ -235,10 +235,18 @@ class Prg(Registry):
             # rewritten in place, its own keep what the recalculation derived
             # of them as OSM's do; gone, those OSM has now or the register not
             cursor.execute("""
-                DELETE FROM "locations_address" a
+                CREATE TEMP TABLE registry_gone ON COMMIT DROP AS
+                SELECT a.id FROM "locations_address" a
                 WHERE a.registry_id LIKE %s
                   AND NOT EXISTS (SELECT 1 FROM registry_added r WHERE r.registry_id = a.registry_id)
             """, [cls.code + ':%'])
+            # what was merged into one of them is a house again, for the
+            # recalculation to place: no step ever takes a merge back
+            cursor.execute("""
+                UPDATE "locations_address" a SET is_merged = false, merged_into_id = NULL
+                WHERE a.merged_into_id IN (SELECT id FROM registry_gone)
+            """)
+            cursor.execute("""DELETE FROM "locations_address" WHERE id IN (SELECT id FROM registry_gone)""")
             say('  {} of its addresses from before removed'.format(cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES))
@@ -248,7 +256,7 @@ class Prg(Registry):
 
     #: What it is worked out in, for the transaction alone.
     TABLES = ('registry_houses', 'osm_houses', 'registry_pairs', 'registry_near', 'registry_names',
-              'registry_added')
+              'registry_added', 'registry_gone')
 
     @classmethod
     def _load(cls, cursor, points):
@@ -274,6 +282,8 @@ class Prg(Registry):
                         THEN {settlement} || '|' || {street} || '|' || {number}
                         ELSE '|' || {settlement} || '|' || {number} END AS k,
                    {number} AS n,
+                   -- the word its street's name ends with, as compatible() reads it
+                   lower(coalesce(substring(r.named from '([[:alnum:]]+)[^[:alnum:]]*$'), '')) AS last,
                    ST_SetSRID(ST_MakePoint(r.x, r.y), {srid}) AS g
             FROM registry_points r
         """.format(settlement=normalized('r.settlement'), street=normalized('r.named'),
@@ -295,6 +305,7 @@ class Prg(Registry):
                         -- without a street its name is the place and the number
                         ELSE '|' || {hung_on} || '|' || {number} END AS k,
                    {number} AS n,
+                   regexp_split_to_array(lower(a.street_name), '[^[:alnum:]]+') AS words,
                    ST_Transform(a.center, {srid}) AS g
             FROM "locations_address" a
             WHERE NOT a.is_merged AND a.registry_id = '' AND a.center IS NOT NULL{within}
@@ -321,20 +332,22 @@ class Prg(Registry):
         cursor.execute("CREATE INDEX ON registry_pairs (oid)")
         cursor.execute("ANALYZE registry_pairs")
         # not paired: the nearest OSM address of the number, not paired
-        # either, and the nearest of its points to it: one house is one, and
-        # Leśna 1 beside the Kościuszki 1 OSM has is no house of OSM's
+        # either, and of its points the one of its street, failing that the
+        # nearest: one house is one, and Leśna 1 at the corner of the
+        # Tadeusza Kościuszki 1 OSM has is no house of OSM's, nearer or not
         cursor.execute("""
             CREATE TEMP TABLE registry_near ON COMMIT DROP AS
             SELECT DISTINCT ON (o.id) p.id AS pid, o.id AS oid
             FROM registry_houses p
             CROSS JOIN LATERAL (
-                SELECT o.id, o.g <-> p.g AS d FROM osm_houses o
+                SELECT o.id, o.g <-> p.g AS d, p.last <> '' AND p.last = ANY(o.words) AS alike
+                FROM osm_houses o
                 WHERE ST_DWithin(o.g, p.g, {metres}) AND o.n = p.n
                   AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.oid = o.id)
                 ORDER BY o.g <-> p.g, o.id LIMIT 1
             ) o
             WHERE p.n <> '' AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
-            ORDER BY o.id, o.d, p.id
+            ORDER BY o.id, o.alike DESC, o.d, p.id
         """.format(metres=cls.NEAR_METRES))
         cursor.execute("CREATE INDEX ON registry_near (pid)")
         cursor.execute("ANALYZE registry_near")
@@ -440,6 +453,9 @@ class Prg(Registry):
                 written = []
                 for rid, number, postcode, street, settlement, lon, lat in batch:
                     point = Point(lon, lat, srid=4326)
+                    # kept where it is already: a database imported before has
+                    # its border clipped to the land, which an import's is not
+                    written.append((rid,))
                     if not importer._within_country(point):
                         outside += 1
                         continue
@@ -447,7 +463,6 @@ class Prg(Registry):
                     defaults['center'] = point
                     # its id is what it is written by, as an OSM id is
                     importer._upsert(Address, 'registry_id', rid, defaults)
-                    written.append((rid,))
                     added += 1
                 execute_values(cursor, "INSERT INTO registry_added VALUES %s ON CONFLICT DO NOTHING",
                                written, page_size=5000)

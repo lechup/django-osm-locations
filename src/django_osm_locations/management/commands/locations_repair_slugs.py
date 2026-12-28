@@ -31,7 +31,7 @@ BATCH = 1000
 NEAREST_BATCH = 200
 
 FIELDS = ['id', 'slug', SHARED_SLUG, 'name', 'house_number', 'street_name', 'settlement_name',
-          'ancestry', 'center', 'osm']
+          'ancestry', 'center', 'osm', 'registry_id']
 
 
 def derived(source):
@@ -44,8 +44,11 @@ def derived(source):
 
 
 def osm_id(source):
+    from ...registries import registry_token
+
     osm = source.get('osm') or {}
-    return osm.get('way_id') or osm.get('node_id') or osm.get('relation_id') or source.get('id')
+    return (osm.get('way_id') or osm.get('node_id') or osm.get('relation_id')
+            or registry_token(source.get('registry_id')) or source.get('id'))
 
 
 class Command(BaseCommand):

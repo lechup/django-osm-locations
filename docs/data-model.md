@@ -399,8 +399,9 @@ within a kilometre — the street as OSM would begin it, `Floriańska` for
 `ul. Floriańska`, `Aleja Róż` for `al. Róż`, and the number as written,
 `1-3` no `13` — or, failing that, its number within 50 m under another name:
 OSM's `Tadeusza Kościuszki` for PRG's `Kościuszki`, `Generała Józefa Bema`
-for `gen. Józefa Bema`; one point for one OSM house, the nearest, so that
-`Leśna 1` beside the `Kościuszki 1` OSM has is added. Those change nothing
+for `gen. Józefa Bema`; one point for one OSM house, the one of its street,
+failing that the nearest, so that `Leśna 1` at the corner of the `Tadeusza
+Kościuszki 1` OSM has is added, nearer or not. Those change nothing
 OSM has but a missing postcode: an OSM house without one takes the
 register's, where the names agree or OSM's is the name it gives the
 register's street, and carries `postcode_registry`, the register's code.
@@ -419,15 +420,19 @@ Each carries `registry_id`, the register's code and its id for the point,
 their objects: what the recalculation derived of one stays until it runs
 again, its slugs of earlier packs are followed by it as an OSM house's are by
 its object (`former_slugs`), and those the register has no longer, or OSM
-has now, are removed. The postcodes it gave OSM's houses are taken back
-first and given again, a newer register's where they changed. Where the
+has now, are removed — a row merged into one of them a house again — and
+one a border clipped to the land since leaves out stays. The postcodes it
+gave OSM's houses are taken back first and given again, a newer register's
+where they changed; where the recalculation merges a house found twice, a
+postcode OSM's rows carry comes before one a register gave. Where the
 recalculation finds one house twice, OSM's row stands for it, where OSM puts
 it and with OSM's postcode.
 
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
 `--update`; and opened, to see its layer and its fields are there, so that
-one that cannot be read stops the import before its hours and not after.
+one that cannot be read stops the import, or `locations_update`, before its
+hours and not after.
 A point with no position is left out, and counted. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.
@@ -562,7 +567,9 @@ Antwerpen and the province around it are both `antwerpen`.
 Houses that shared a slug — the same number twice on a street that runs
 through two villages, or in a village numbered without streets — each have
 one of their own, the slug they shared and something that tells them apart:
-`ostergade-12-rudkobing`, `ostergade-12-bagenkop`. The index keeps the slug
+`ostergade-12-rudkobing`, `ostergade-12-bagenkop`; failing all else its OSM
+id, and a house a register added its id there, `nowa-wies-14-prg-d7329c9b`,
+which is the same in every build where a row's id is not. The index keeps the slug
 they shared as `shared_slug`, and the detail endpoint answers it with 409 and
 the houses as candidates.
 

@@ -99,9 +99,27 @@ class TestOsmsHouseStands:
         from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
             Command as Denorm,
         )
-        rows = [(1, 'kosciuszki-krakow-7', '', 19.94, 50.06, False, '30-999', True),
-                (2, 'kosciuszki-krakow-7', '', 19.9401, 50.06, False, '30-105', False)]
-        assert Denorm.resolve_repeated_houses(rows) == ([(2, 19.9401, 50.06, '30-105')], [(1, 2)])
+        rows = [(1, 'kosciuszki-krakow-7', '', 19.94, 50.06, False, '30-999', True, 'PRG'),
+                (2, 'kosciuszki-krakow-7', '', 19.9401, 50.06, False, '30-105', False, '')]
+        assert Denorm.resolve_repeated_houses(rows) == ([(2, 19.9401, 50.06, '30-105', '')], [(1, 2)])
+
+    def test_and_the_register_it_is_from_goes_with_it(self):
+        """OSM's row stands for the house, with the postcode its register's row had."""
+        from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
+            Command as Denorm,
+        )
+        rows = [(1, 'kosciuszki-krakow-7', '', 19.94, 50.06, False, '30-999', True, 'PRG'),
+                (2, 'kosciuszki-krakow-7', '', 19.9401, 50.06, False, '', False, '')]
+        assert Denorm.resolve_repeated_houses(rows)[0] == [(2, 19.9401, 50.06, '30-999', 'PRG')]
+
+    def test_and_osms_own_before_one_a_register_gave_osms_row(self):
+        from django_osm_locations.management.commands.locations_recalculate_denormalized_fields import (
+            Command as Denorm,
+        )
+        rows = [(1, 'kosciuszki-krakow-7', '', 19.94, 50.06, False, '30-999', False, 'PRG'),
+                (2, 'kosciuszki-krakow-7', '', 19.9401, 50.06, False, '30-105', False, '')]
+        (kept,), _ = Denorm.resolve_repeated_houses(rows)
+        assert (kept[0], kept[3], kept[4]) == (1, '30-105', '')
 
 
 def write_register(directory, points):
@@ -306,6 +324,39 @@ class TestTheImport:
         Prg.add_addresses(importer, say=lambda *a: None, points=[points])
         assert 'PRG:r5' not in registered()
 
+    def test_what_was_merged_into_one_removed_is_a_house_again(self, world, importer):
+        """No step ever takes a merge back: it would be gone from the index for good."""
+        from django_osm_locations.models import Address
+
+        _, _, points = world
+        twin = Address.objects.create(name='Tadeusza Kościuszki 7', house_number='7', registry_id='PRG:r3b',
+                                      center=Point(*east(KRAKOW, 541), srid=4326), is_merged=True,
+                                      merged_into=registered()['PRG:r3'])
+        Prg.add_addresses(importer, say=lambda *a: None, points=[[p for p in points if p[0] != 'PRG:r3']])
+        twin = Address.objects.filter(pk=twin.pk).first()
+        # gone too, as the register has it no longer; or, were it OSM's, a house
+        assert twin is None or (not twin.is_merged and twin.merged_into_id is None)
+
+    def test_an_osm_house_merged_into_one_removed_is_a_house_again(self, world, importer):
+        from django_osm_locations.models import Address
+
+        houses, _, points = world
+        Address.objects.filter(pk=houses['kosciuszki 9'].pk).update(
+            is_merged=True, merged_into=registered()['PRG:r3'])
+        Prg.add_addresses(importer, say=lambda *a: None, points=[[p for p in points if p[0] != 'PRG:r3']])
+        house = by_osm(houses, 'kosciuszki 9')
+        assert (house.is_merged, house.merged_into_id) == (False, None)
+
+    def test_one_outside_a_border_clipped_since_stays(self, world, importer):
+        """A database imported before has its border clipped to the land; the import's is not."""
+        _, _, points = world
+        importer.country_border = MultiPolygon(Polygon(((19.9, 50.0), (20.1, 50.0), (20.1, 50.1),
+                                                       (19.9, 50.1), (19.9, 50.0))))
+        importer.country_boundary = importer.country_border.prepared
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        # Zabierzów's is outside that one
+        assert 'PRG:r8' in registered()
+
     def test_its_postcodes_given_are_told_from_osms(self, world):
         houses, _, _ = world
         assert by_osm(houses, 'florianska 14').postcode_registry == 'PRG'
@@ -338,13 +389,27 @@ class TestOneHouseIsOne:
         Prg.add_addresses(importer, say=lambda *a: None, points=[points])
         return sorted(registered())
 
-    def test_of_the_same_number_nearby_only_the_nearest_is_osms(self, importer):
+    def test_of_the_same_number_nearby_only_one_is_osms(self, importer):
         """Leśna 1 beside the Tadeusza Kościuszki 1 OSM has, at the crossroads."""
         osm('b1', '1', KRAKOW, 'Tadeusza Kościuszki')
         assert self.add(importer, [
             point('k1', '1', east(KRAKOW, 5), 'Kościuszki', '05727'),
             point('l1', '1', east(KRAKOW, 30), 'Leśna', '05800'),
         ]) == ['PRG:l1']
+
+    def test_the_one_of_its_street_though_another_is_nearer(self, importer):
+        osm('b1', '1', KRAKOW, 'Tadeusza Kościuszki')
+        assert self.add(importer, [
+            point('l1', '1', east(KRAKOW, 10), 'Leśna', '05800'),
+            point('k1', '1', east(KRAKOW, 25), 'Kościuszki', '05727'),
+        ]) == ['PRG:l1']
+
+    def test_or_the_nearest_where_none_is(self, importer):
+        osm('b1', '1', KRAKOW, 'Tadeusza Kościuszki')
+        assert self.add(importer, [
+            point('l1', '1', east(KRAKOW, 10), 'Leśna', '05800'),
+            point('p1', '1', east(KRAKOW, 25), 'Polna', '16034'),
+        ]) == ['PRG:p1']
 
     def test_a_range_is_no_number(self, importer):
         """Polna 1-3 is not Polna 13, 150 m on."""
@@ -399,6 +464,47 @@ class TestTheSwitch:
         assert asked == [Prg.url]
         Prg.ensure(update=True, say=lambda *a: None)
         assert asked == [Prg.url, Prg.url]
+
+
+class TestItsHousesInASlug:
+    @pytest.mark.parametrize('rid,token', [
+        ('PRG:d7329c9b-5d6f-441c-8c97-8506b5073aa0', 'prg-d7329c9b'), ('PRG:abc', 'prg-abc'),
+        ('', None), (None, None), ('PRG:', None),
+    ])
+    def test_told_apart_by_their_id_there(self, rid, token):
+        from django_osm_locations.registries import registry_token
+        assert registry_token(rid) == token
+
+    @pytest.mark.django_db
+    def test_in_sql_alike(self):
+        from django.db import connection
+        from django_osm_locations.registries import registry_token_sql
+
+        with connection.cursor() as cursor:
+            for rid in ('PRG:d7329c9b-5d6f-441c-8c97-8506b5073aa0', 'PRG:abc', '', 'PRG:'):
+                cursor.execute('SELECT {} FROM (SELECT %s::text AS r) t'.format(registry_token_sql('t.r')), [rid])
+                from django_osm_locations.registries import registry_token
+                assert cursor.fetchone()[0] == registry_token(rid)
+
+    def test_and_so_in_the_repair(self):
+        from django_osm_locations.management.commands.locations_repair_slugs import osm_id
+        assert osm_id({'id': 7, 'osm': {}, 'registry_id': 'PRG:d7329c9b-5d6f'}) == 'prg-d7329c9b'
+        assert osm_id({'id': 7, 'osm': {'node_id': 12}, 'registry_id': ''}) == 12
+
+
+class TestAnUpdate:
+    def test_has_the_register_first(self, monkeypatch):
+        from django.core.management.base import CommandError
+        from django_osm_locations import registries
+        from django_osm_locations.management.commands.locations_update import Command
+
+        def unreadable(cls, update=False, say=print):
+            raise registries.RegistryError('PRG_PunktyAdresowe_POLSKA.shp cannot be read')
+
+        monkeypatch.setattr(Prg, 'ensure', classmethod(unreadable))
+        monkeypatch.setattr(registries, 'enabled', lambda: True)
+        with pytest.raises(CommandError, match='cannot be read'):
+            Command._ensure_registers('poland')
 
 
 class TestTheReleaseNotes:

@@ -25,6 +25,24 @@ def enabled():
     return bool(getattr(settings, 'LOCATIONS_REGISTRY_ADDRESSES', True))
 
 
+def registry_token(registry_id):
+    """
+    What tells a register's house apart in a slug where nothing else does,
+    as an OSM id tells OSM's: ``prg-d7329c9b`` of ``PRG:d7329c9b-5d6f-...``.
+    The same in every database and pack, where a row's id is not. None for
+    OSM's.
+    """
+    code, _, local = (registry_id or '').partition(':')
+    return '{}-{}'.format(code.lower(), local[:8]) if code and local else None
+
+
+def registry_token_sql(column):
+    """registry_token, as SQL of ``column``."""
+    # no LIKE: its % would be a placeholder where the SQL is run with parameters
+    return ("CASE WHEN split_part({c}, ':', 1) <> '' AND split_part({c}, ':', 2) <> '' "
+            "THEN lower(split_part({c}, ':', 1)) || '-' || left(split_part({c}, ':', 2), 8) END").format(c=column)
+
+
 class RegistryError(Exception):
     """A register that cannot be read, or not as the one it is meant to be."""
 
