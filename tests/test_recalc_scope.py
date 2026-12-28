@@ -255,42 +255,49 @@ class TestAPlaceSlugSharedAcrossCountries:
     outside Denmark labelled Danish. The nearest place bearing the slug is taken.
     """
 
-    def test_the_street_takes_the_country_of_the_nearby_namesake(self, two_countries):
-        # the near namesake first and the far one second: an arbitrary-match
-        # join on this data takes the later row, which is the far one
-        Place.objects.create(name='Centrum', slug='centrum', center=Point(19.5, 50.5),
-                             country=[['Westland', 'westland']])
-        Place.objects.create(name='Centrum', slug='centrum', center=Point(20.9, 50.5),
-                             country=[['Eastland', 'eastland']])
-        s = street('Rynek', 'rynek', 19.5, place=[['Centrum', 'centrum']])
-        s.refresh_from_db()
+    WESTLAND = [['Westland', 'westland']]
+    EASTLAND = [['Eastland', 'eastland']]
+
+    def namesakes(self, near_first=True):
+        near = dict(center=Point(19.5, 50.5), country=self.WESTLAND)
+        far = dict(center=Point(20.9, 50.5), country=self.EASTLAND)
+        for where in ((near, far) if near_first else (far, near)):
+            Place.objects.create(name='Centrum', slug='centrum', **where)
+        return street('Rynek', 'rynek', 19.5, place=[['Centrum', 'centrum']])
+
+    @pytest.mark.parametrize('near_first', [True, False])
+    def test_the_street_takes_the_country_of_the_nearby_namesake(self, two_countries, near_first):
+        """Whichever of the two the table holds first."""
+        s = self.namesakes(near_first)
 
         Denorm.inherit_street_ancestry_from_place()
 
         s.refresh_from_db()
-        assert [list(p) for p in s.country] == [['Westland', 'westland']]
+        assert [list(p) for p in s.country] == self.WESTLAND
 
-    #: The join as it was, for proving the fixture reproduces the bug.
+    #: The join as it was: every place bearing the street's slug.
     SLUG_ONLY = """
-        UPDATE "locations_street" AS s SET
-            country = p.country, countrysubarea = p.countrysubarea
-        FROM "locations_place" p
-        WHERE p.slug = coalesce(nullif(s.place[1][2], ''), s.place[2][2])
-          AND coalesce(nullif(s.place[1][2], ''), s.place[2][2]) IS NOT NULL;
+        SELECT p.country
+        FROM "locations_street" s
+        JOIN "locations_place" p
+          ON p.slug = coalesce(nullif(s.place[1][2], ''), s.place[2][2])
+        WHERE s.id = %s
+        ORDER BY p.id
     """
 
-    def test_the_slug_alone_would_have_taken_the_far_one(self, two_countries):
-        """Without this the test above could pass by luck and prove nothing."""
-        # the near namesake first and the far one second: an arbitrary-match
-        # join on this data takes the later row, which is the far one
-        Place.objects.create(name='Centrum', slug='centrum', center=Point(19.5, 50.5),
-                             country=[['Westland', 'westland']])
-        Place.objects.create(name='Centrum', slug='centrum', center=Point(20.9, 50.5),
-                             country=[['Eastland', 'eastland']])
-        s = street('Rynek', 'rynek', 19.5, place=[['Centrum', 'centrum']])
+    def test_the_slug_alone_cannot_tell_them_apart(self, two_countries):
+        """
+        Without this the test above could pass by luck and prove nothing.
+
+        The join as it was matches both namesakes, and an UPDATE ... FROM
+        matching two rows takes either. This test ran that UPDATE and expected
+        the far one, which it took most times and not every time: CI failed on
+        it three times on 2026-12-28. What it proves is the match on both.
+        """
+        s = self.namesakes()
 
         with connection.cursor() as cursor:
-            cursor.execute(self.SLUG_ONLY)
+            cursor.execute(self.SLUG_ONLY, [s.pk])
+            matched = [row[0] for row in cursor.fetchall()]
 
-        s.refresh_from_db()
-        assert [list(p) for p in s.country] == [['Eastland', 'eastland']]
+        assert matched == [self.WESTLAND, self.EASTLAND]
