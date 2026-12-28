@@ -1854,8 +1854,10 @@ class Command(BaseCommand):
         and place were read there, and its place subareas are, next. Moved to
         a point on the whole line, the next run read them anew there, and on
         the Isle of Man 12 streets and 19 houses changed their place from one
-        run to the next. A joined street with a piece placed otherwise than
-        it is placed again, along its whole line: see place_joined_streets_again.
+        run to the next. The nearest point of the joined line to it, which is
+        itself unless a union that had to snap moved the vertex. Each joined
+        street is placed again, along its whole line, at that point: see
+        place_joined_streets_again.
         """
         return [
             cls.SQL_FOR_NAMESAKE_STREETS.format(scope=RecalcScope.sql('street', 's')),
@@ -1869,7 +1871,7 @@ class Command(BaseCommand):
             UPDATE "locations_street" AS s SET
                 lines = g.lines,
                 length = ST_Length(g.lines::geography),
-                center = coalesce(s.center, ST_PointOnSurface(s.lines)),
+                center = ST_ClosestPoint(g.lines, coalesce(s.center, ST_PointOnSurface(s.lines))),
                 bbox = ARRAY[ST_XMin(g.lines), ST_YMin(g.lines),
                              ST_XMax(g.lines), ST_YMax(g.lines)]
             FROM "namesake_streets" g
@@ -1888,15 +1890,10 @@ class Command(BaseCommand):
             """,
         ]
 
-    #: The joined streets with a piece placed otherwise than the one that
-    #: stays: the vote on their settlement read that piece's houses alone.
+    #: The joined streets, each placed by the pieces it was joined from.
     SQL_FOR_JOINED_TO_PLACE_AGAIN = """
         CREATE TEMPORARY TABLE "namesake_again" ON COMMIT DROP AS
-        SELECT DISTINCT p.keeper AS id
-        FROM "namesake_pieces" p
-        JOIN "locations_street" piece ON piece.id = p.id
-        JOIN "locations_street" k ON k.id = p.keeper
-        WHERE piece.place IS DISTINCT FROM k.place
+        SELECT keeper AS id FROM "namesake_streets"
     """
 
     @classmethod
@@ -1932,10 +1929,15 @@ class Command(BaseCommand):
         own piece's. Douglas Road on the Isle of Man stayed in Malew alone,
         its piece having no houses near it, while the houses along the rest
         of it say Ballasalla; the next run read them all and put it in
-        Ballasalla, and its houses with it. So a joined street with a piece
-        placed otherwise goes back to the places its centre is in, and
-        through the vote, the nearest place and its place's ancestry again.
-        573 of Poland's 307,247 streets.
+        Ballasalla, and its houses with it. So a joined street goes back to
+        the places its centre is in, and through the vote, the nearest place
+        and its place's ancestry again.
+
+        Every one of them, not only those with a piece placed otherwise: a
+        house near two pieces counts for each, and the whole line counts it
+        once, so pieces that agreed can make a street the whole of it ties
+        on, which the next run gives the name first in the alphabet. Poland
+        joins about 22,000 streets of 64,647 pieces in a run.
         """
         cursor.execute(cls.get_sql_for_border_places_again())
         cls.streets_only = 'namesake_again'
@@ -1999,7 +2001,7 @@ class Command(BaseCommand):
             cursor.execute('SELECT count(*) FROM "namesake_again"')
             again = cursor.fetchone()[0]
             if again:
-                print("  {} of them placed again, along the whole street".format(again))
+                print("  {} placed again, along the whole street".format(again))
                 cls.place_joined_streets_again(cursor)
 
     #: An address with no street yet, in any of the shapes the array can take.

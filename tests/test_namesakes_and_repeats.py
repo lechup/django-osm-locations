@@ -183,13 +183,43 @@ class TestAJoinedStreetPlacedAlongItsWholeLine:
         Denorm.merge_namesake_streets()
         assert Street.objects.get(pk=stays.pk).country == [[country.name, country.slug]]
 
-    def test_pieces_placed_alike_keep_their_place(self):
-        """Wola has no border: placed again, by its centre, the street would be in nothing."""
-        street('Polna', WOLA, 20.0, 50.0)
-        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0)
+    def test_pieces_placed_alike_are_placed_again_too(self):
+        """
+        Two houses at the junction count for both pieces and once for the
+        whole: each piece says Zalesie two to one, the whole street ties two
+        all, and the next run gives it the name first in the alphabet.
+        """
+        self.malew()
+        zalesie, brzozow = ['Zalesie', 'zalesie'], ['Brzozow', 'brzozow']
+        for name, slug in (zalesie, brzozow):
+            Place.objects.create(name=name, slug=slug, center=Point(20.05, 50.0), place=[self.MALEW])
+        stays = street('Polna', self.MALEW, 20.0, 50.0)
+        street('Polna', self.MALEW, 20.0 + 100 * EAST, 50.0)
+        for metres, settlement in ((100, 'Zalesie'), (101, 'Zalesie'), (-60, 'Brzozow'), (260, 'Brzozow')):
+            Address.objects.create(
+                name='Polna {}'.format(metres), house_number=str(metres), street_name='Polna',
+                settlement_name=settlement, place=[self.MALEW], node_osm_id=next(OSM_IDS),
+                center=Point(20.0 + metres * EAST, 50.0 + 20 * NORTH))
+        Denorm.update_street_place_field()
+        assert {tuple(map(tuple, s.place)) for s in live('Polna')} == {(tuple(self.MALEW), tuple(zalesie))}
+
         Denorm.merge_namesake_streets()
-        (polna,) = live('Polna')
-        assert polna.place == [WOLA]
+
+        assert Street.objects.get(pk=stays.pk).place == [self.MALEW, brzozow]
+
+    def test_a_centre_off_the_joined_line_is_put_on_it_and_placed_there(self):
+        """A union that had to snap may move the vertex the centre was."""
+        from django_osm_locations.management.commands.locations_recalculate_areas_and_lengths import (
+            Command as Areas,
+        )
+
+        self.malew()
+        stays, piece = self.douglas_road()
+        Street.objects.filter(pk=stays.pk).update(center=Point(20.0, 50.0 + 1e-6))
+        Denorm.merge_namesake_streets()
+        road = Street.objects.get(pk=stays.pk)
+        assert road.lines.distance(road.center) < Areas.ON_LINE_DEGREES
+        assert road.center.distance(Point(20.0, 50.0)) < 2e-6
 
     def test_one_left_in_no_place_keeps_nothing_of_its_piece(self):
         """
@@ -205,7 +235,7 @@ class TestAJoinedStreetPlacedAlongItsWholeLine:
         road = Street.objects.get(pk=stays.pk)
         assert (road.place, road.country, road.countrysubarea) == ([], [], [])
 
-    def test_only_they_are_placed_again(self):
+    def test_a_street_not_joined_is_not_placed_again(self):
         self.malew()
         self.douglas_road()
         Denorm.update_street_place_field()
@@ -257,7 +287,13 @@ class TestACentreOnItsLine:
         wola = Place.objects.create(name='Wola', slug='wola', border=MultiPolygon(square(19.9, 49.9, 0.3)))
         first = street('Polna', WOLA, 20.0, 50.0)
         street('Polna', WOLA, 20.0 + 400 * EAST, 50.0, metres=1000)
-        BaseImporter._merge_place_streets(wola)
+
+        joined = BaseImporter._merge_place_streets(wola)
+        # not yet: the next place takes its streets by their centres
+        assert joined == [first.pk]
+        assert Street.objects.get(pk=first.pk).center.equals_exact(Point(20.0, 50.0), 0)
+
+        BaseImporter._centre_joined_streets(joined)
         polna = Street.objects.get(pk=first.pk)
         assert polna.lines.num_geom == 2
         assert polna.center.equals_exact(polna.lines.point_on_surface, 0)

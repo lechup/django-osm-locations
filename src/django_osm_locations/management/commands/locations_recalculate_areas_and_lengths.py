@@ -61,8 +61,7 @@ class Command(BaseCommand):
         outside.update(center=PointOnSurface('border'))
 
     #: How near its line a centre is still on it: a tenth of a millimetre,
-    #: above what GEOS's snapping union moves a vertex (1e-12 of the largest
-    #: coordinate, under 2e-10 degrees).
+    #: far above a rounding error and far below a street.
     ON_LINE_DEGREES = 1e-9
 
     @classmethod
@@ -77,8 +76,9 @@ class Command(BaseCommand):
         put it in Douglas on the next, and every run after a scoped one.
         The import takes a centre anew where it changes a line.
 
-        On the line within ON_LINE_DEGREES: a vertex a union of the pieces
-        had to snap may have moved by a rounding error.
+        On the line within ON_LINE_DEGREES: the joined street's centre is the
+        nearest point of its line to its piece's, computed, and a rounding
+        error off the line.
         """
         RecalcScope.filter(model_class.objects.exclude(lines=None)).filter(
             Q(center=None) | ~Q(center__dwithin=(F('lines'), cls.ON_LINE_DEGREES))
