@@ -36,7 +36,9 @@ Parsing is done by [pyosmium](https://osmcode.org/pyosmium/), which ships
 binary wheels, so there is no compiler or protobuf toolchain to set up.
 GeoDjango needs GDAL and GEOS: system packages, or the copies in the pyogrio
 and Shapely wheels, which the Makefile points `GDAL_LIBRARY_PATH` and
-`GEOS_LIBRARY_PATH` at when no system GDAL is found.
+`GEOS_LIBRARY_PATH` at when no system GDAL is found. Poland's register is read
+faster with `unzip` installed (Info-ZIP's, which unpacks Deflate64), and
+without it more slowly.
 
 Extracts are downloaded into `LOCATIONS_DATA_DIR` and the importer's node index
 is written under `LOCATIONS_CACHE_DIR`; both default to the project's
@@ -115,8 +117,9 @@ flowchart TD
    `LOCATIONS_DATA_DIR` yet — an extract already there is read as it is — and
    imports it. A country with a register of addresses has it downloaded the
    same way, into `registries/`, and its houses OSM has not added once OSM's
-   are written: Poland's PRG, 564 MB, about forty minutes, a third of them
-   reading it (see
+   are written: Poland's PRG, 564 MB, about twenty minutes reading and
+   pairing it, with `unzip` installed and 7.3 GB of disk free beside it for
+   the while (see
    [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)).
 3. `locations_clip_borders_to_land`, then `locations_check_coverage <country>`,
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing
@@ -693,7 +696,9 @@ trace beside it of the pressure, the scope's memory and swap every
 so what else is running is visible rather than deduced afterwards. It exits 75
 if it had to stop the command, so a wrapper can retry. It also sweeps orphaned
 node-index files before and after: a killed process runs no cleanup handler,
-and that file is the size of the extract's node table. The command runs behind
+and that file is the size of the extract's node table. So too a register's
+layer unpacked beside its zip (`LOCATIONS_DATA_DIR`/registries, 7.3 GB for
+Poland's) whose lock no step holds. The command runs behind
 everything else for CPU and disk (`CPU_WEIGHT` and `IO_WEIGHT` 20, `NICE` 19);
 weights only bite under contention, so alone it runs at full speed.
 

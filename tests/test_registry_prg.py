@@ -2,6 +2,7 @@
 Poland's register of addresses (PRG) beside OSM's: what is paired, named, added.
 """
 import os
+import shutil
 import zipfile
 
 import pytest
@@ -159,6 +160,256 @@ class TestItsFile:
         assert batches[0][1][2:6] == ('', '', '', '')
 
 
+THREE = [
+    ('PL.PZGIK.200_aaa_2016', '14', '31-019', 'ul. Floriańska', '05112', 'Kraków', '0950463', 566000.5, 244000.25),
+    ('PL.PZGIK.200_bbb_2016', '12', '3-091', None, None, 'Zabierzów', '0089001', 560000.0, 250000.0),
+    ('PL.PZGIK.200_ccc_2016', '7', None, 'Kościuszki', '05727', 'Kraków', '0950463', 566100.0, 244100.0),
+]
+
+
+def unpacked_beside(directory):
+    return sorted(name for name in os.listdir(directory) if name.startswith('.prg-unpacked-'))
+
+
+@pytest.fixture
+def room(monkeypatch):
+    """A disk with room for a copy, whatever the one of the tests has."""
+    usage = shutil.disk_usage('.')
+    monkeypatch.setattr(shutil, 'disk_usage', lambda where: usage._replace(free=Prg.UNPACK_SPARE * 10))
+
+
+@pytest.mark.usefixtures('room')
+class TestItsFileUnpacked:
+    """
+    GUGiK packs it with Deflate64, which GDAL unpacks slowly, and again up to
+    each batch: Poland's points took 35 to 60 s a batch from the zip, 5 to 6 s
+    from a copy unzip had unpacked.
+    """
+
+    @staticmethod
+    def sources(monkeypatch, directory):
+        """What each batch is read from, and the copies beside the zip as it is read."""
+        import pyogrio.raw
+
+        read, seen = pyogrio.raw.read, []
+
+        def spy(source, **kwargs):
+            seen.append((source, unpacked_beside(directory)))
+            return read(source, **kwargs)
+
+        monkeypatch.setattr(pyogrio.raw, 'read', spy)
+        return seen
+
+    @pytest.mark.skipif(shutil.which('unzip') is None, reason='unzip is not installed')
+    def test_read_from_a_copy_beside_the_zip_and_gone_after(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Prg, 'BATCH', 2)
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        batches = list(Prg.points(path))
+        assert [len(batch) for batch in batches] == [2, 1]
+        assert batches[0][0][0] == 'PRG:aaa'
+        (copy,) = seen[0][1]
+        assert [source for source, _ in seen] == [os.path.join(str(tmp_path), copy, Prg.layer)] * 2
+        assert unpacked_beside(str(tmp_path)) == []
+
+    def test_without_unzip_from_the_zip(self, tmp_path, monkeypatch):
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        monkeypatch.setattr(shutil, 'which', lambda name: None)
+        said = []
+        assert sum(len(batch) for batch in Prg.points(path, say=said.append)) == 3
+        assert [source for source, _ in seen] == [Prg.source(path)]
+        assert 'unzip is not installed' in said[0]
+
+    @staticmethod
+    def from_the_zip(path, said):
+        return sum(len(batch) for batch in Prg.points(path, say=said.append)) == 3
+
+    def test_an_unzip_that_fails_from_the_zip_and_its_copy_gone_first(self, tmp_path, monkeypatch):
+        import subprocess
+
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 9, b'', b'unsupported compression method 9 \xff'))
+        said = []
+        assert self.from_the_zip(path, said)
+        assert seen == [(Prg.source(path), [])]
+        assert 'unsupported compression method 9' in said[0]
+
+    def test_nor_where_it_cannot_run(self, tmp_path, monkeypatch):
+        import subprocess
+
+        def cannot(args, **kwargs):
+            raise PermissionError(13, 'Permission denied', args[0])
+
+        path = write_register(str(tmp_path), THREE)
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        monkeypatch.setattr(subprocess, 'run', cannot)
+        said = []
+        assert self.from_the_zip(path, said)
+        assert 'Permission denied' in said[0] and unpacked_beside(str(tmp_path)) == []
+
+    def test_nor_where_no_directory_can_be_made_beside_it(self, tmp_path, monkeypatch):
+        """A data directory mounted read-only, the register in it already."""
+        import tempfile
+
+        def cannot(**kwargs):
+            raise OSError(30, 'Read-only file system')
+
+        path = write_register(str(tmp_path), THREE)
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        monkeypatch.setattr(tempfile, 'mkdtemp', cannot)
+        said = []
+        assert self.from_the_zip(path, said)
+        assert 'Read-only file system' in said[0]
+
+    @pytest.mark.skipif(shutil.which('unzip') is None, reason='unzip is not installed')
+    def test_a_copy_on_a_disk_with_no_lock_to_be_had(self, tmp_path, monkeypatch):
+        """NFS without its lock service: the copy all the same, and nothing of unzip said."""
+        import errno
+
+        from django_osm_locations.registries import prg
+
+        def refused(*args):
+            raise OSError(errno.ENOLCK, 'No locks available')
+
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        monkeypatch.setattr(prg.fcntl, 'flock', refused)
+        said = []
+        assert sum(len(batch) for batch in Prg.points(path, say=said.append)) == 3
+        (copy,) = seen[0][1]
+        assert seen[0][0] == os.path.join(str(tmp_path), copy, Prg.layer)
+        assert said == [] and unpacked_beside(str(tmp_path)) == []
+
+    def test_stopped_as_it_unpacks_leaves_nothing(self, tmp_path, monkeypatch):
+        import subprocess
+
+        def stopped(args, **kwargs):
+            raise KeyboardInterrupt
+
+        path = write_register(str(tmp_path), THREE)
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        monkeypatch.setattr(subprocess, 'run', stopped)
+        with pytest.raises(KeyboardInterrupt):
+            list(Prg.points(path))
+        assert unpacked_beside(str(tmp_path)) == []
+
+    def test_nor_where_the_disk_has_no_room_for_it(self, tmp_path, monkeypatch):
+        """unzip would fill the disk the database writes to before it failed."""
+        import subprocess
+
+        path = write_register(str(tmp_path), THREE)
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        usage = shutil.disk_usage(str(tmp_path))
+        monkeypatch.setattr(shutil, 'disk_usage', lambda where: usage._replace(free=Prg.UNPACK_SPARE))
+        monkeypatch.setattr(subprocess, 'run', lambda *a, **k: pytest.fail('unzip run'))
+        said = []
+        assert self.from_the_zip(path, said)
+        assert 'GB free beside it' in said[0] and unpacked_beside(str(tmp_path)) == []
+
+
+@pytest.mark.usefixtures('room')
+class TestACopyLeftBeside:
+    """A copy is read with its lock held; one a step killed holds none."""
+
+    @staticmethod
+    def copy(directory, name, lock=True):
+        os.makedirs(os.path.join(directory, name))
+        if lock:
+            open(os.path.join(directory, name, Prg.LOCK), 'w').close()
+        return name
+
+    def test_one_no_step_reads_is_removed(self, tmp_path):
+        self.copy(str(tmp_path), '.prg-unpacked-a')
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert os.listdir(tmp_path) == []
+
+    def test_one_being_read_is_kept(self, tmp_path):
+        import fcntl
+
+        name = self.copy(str(tmp_path), '.prg-unpacked-a')
+        with open(os.path.join(str(tmp_path), name, Prg.LOCK)) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            Prg._remove_left_unpacked(str(tmp_path))
+        assert os.listdir(tmp_path) == [name]
+
+    def test_one_without_a_lock_an_hour_on(self, tmp_path):
+        import time
+
+        new = self.copy(str(tmp_path), '.prg-unpacked-new', lock=False)
+        old = self.copy(str(tmp_path), '.prg-unpacked-old', lock=False)
+        hours_ago = time.time() - 7200
+        os.utime(os.path.join(str(tmp_path), old), (hours_ago, hours_ago))
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert os.listdir(tmp_path) == [new]
+
+    def test_on_a_disk_with_no_lock_to_be_had_by_its_age(self, tmp_path, monkeypatch):
+        """NFS, where a lock is refused rather than held: one an hour on."""
+        import errno
+        import time
+
+        from django_osm_locations.registries import prg
+
+        def refused(*args):
+            raise OSError(errno.EBADF, 'Bad file descriptor')
+
+        new = self.copy(str(tmp_path), '.prg-unpacked-new')
+        old = self.copy(str(tmp_path), '.prg-unpacked-old')
+        hours_ago = time.time() - 7200
+        os.utime(os.path.join(str(tmp_path), old), (hours_ago, hours_ago))
+        monkeypatch.setattr(prg.fcntl, 'flock', refused)
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert os.listdir(tmp_path) == [new]
+
+    def test_and_nothing_else(self, tmp_path):
+        self.copy(str(tmp_path), 'kept')
+        (tmp_path / '.prg-unpacked-file').write_text('')
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert sorted(os.listdir(tmp_path)) == ['.prg-unpacked-file', 'kept']
+
+    @pytest.mark.skipif(shutil.which('unzip') is None, reason='unzip is not installed')
+    def test_a_copy_being_read_holds_its_lock(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Prg, 'BATCH', 2)
+        path = write_register(str(tmp_path), THREE)
+        batches = Prg.points(path)
+        next(batches)
+        # another step beside it, as it reads
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert len(unpacked_beside(str(tmp_path))) == 1
+        assert [len(batch) for batch in batches] == [1]
+        assert unpacked_beside(str(tmp_path)) == []
+
+
+class TestItsBuffersLetGo:
+    """A session keeps the temporary tables' buffers it took until it ends."""
+
+    @staticmethod
+    def closed(monkeypatch, inside, taken, autocommit=True):
+        import types
+
+        from django_osm_locations.registries import prg
+
+        closed = []
+        monkeypatch.setattr(prg, 'connection', types.SimpleNamespace(
+            in_atomic_block=inside, get_autocommit=lambda: autocommit, close=lambda: closed.append(True)))
+        Prg._let_go_of_buffers(taken)
+        return closed
+
+    def test_the_session_is_closed_after(self, monkeypatch):
+        assert self.closed(monkeypatch, inside=False, taken=True) == [True]
+
+    @pytest.mark.parametrize('taken,inside', [(False, False), (True, True)])
+    def test_not_where_none_were_taken_or_inside_its_callers_transaction(self, monkeypatch, taken, inside):
+        assert self.closed(monkeypatch, inside=inside, taken=taken) == []
+
+    def test_nor_where_its_caller_commits_it(self, monkeypatch):
+        """With autocommit off a transaction is open outside every atomic block."""
+        assert self.closed(monkeypatch, inside=False, taken=True, autocommit=False) == []
+
+
 def in_metres(lon, lat):
     point = Point(lon, lat, srid=4326)
     point.transform(2180)
@@ -311,6 +562,57 @@ class TestTheImport:
         assert Prg.add_addresses(importer, say=lambda *a: None, points=[points]) == 7
         assert {key: a.pk for key, a in registered().items()} == before
         assert registered()['PRG:r3'].place == [['Kraków', 'krakow']]
+
+    def test_a_step_that_fails_lets_go_of_its_file_as_it_stops(self, world, importer):
+        """Its copy of 7.3 GB goes then, not when the traceback lets go of it."""
+        import psycopg2
+
+        stopped = []
+
+        def points():
+            try:
+                yield [('PRG:bad',)]
+            finally:
+                stopped.append(True)
+
+        reading = points()
+        with pytest.raises(psycopg2.DataError):
+            Prg.add_addresses(importer, say=lambda *a: None, points=reading)
+        assert stopped == [True]
+
+    def test_again_in_a_session_that_has_had_temporary_tables(self, world, importer):
+        """Its temporary tables' gigabyte only before a session's first one."""
+        from django.db import connection
+
+        _, _, points = world
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE TEMP TABLE before_it (id int) ON COMMIT DROP")
+        assert Prg.add_addresses(importer, say=lambda *a: None, points=[points]) == 7
+
+    def test_its_joins_by_the_key_without_nested_loops(self, world, importer):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        _, _, points = world
+        with CaptureQueriesContext(connection) as queries:
+            Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        sql = [' '.join(q['sql'].split()) for q in queries]
+        for table in ('registry_pairs', 'osm_paired'):
+            at = next(i for i, q in enumerate(sql) if q.startswith('CREATE TEMP TABLE {} '.format(table)))
+            assert sql[at - 1] == "SELECT set_config('enable_nestloop', 'off', true)"
+            assert sql[at + 1].startswith("SELECT set_config('enable_nestloop', ")
+
+    @pytest.mark.parametrize('setting', ['on', 'off'])
+    def test_and_the_planner_as_it_was_after(self, world, importer, setting):
+        from django.db import connection
+
+        _, _, points = world
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL enable_nestloop = " + setting)
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('enable_nestloop')")
+            assert cursor.fetchone()[0] == setting
 
     def test_and_removes_what_the_register_has_no_longer(self, world, importer):
         _, _, points = world

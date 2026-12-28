@@ -18,13 +18,26 @@ it where OSM has none of its houses.
 """
 import csv
 import io
+import os
 import re
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 
 from django.contrib.gis.geos import Point
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 
 from ..utils.duplicates import SAME_HOUSE_METRES
+
+try:
+    import fcntl
+except ImportError:
+    # not POSIX: no copy is told apart as left, and none is removed
+    fcntl = None
 from . import Registry, RegistryError
 
 #: The key a house is paired by: the text lower-cased, with no spaces, dots,
@@ -182,30 +195,150 @@ class Prg(Registry):
         import pyogrio
         import shapely
 
-        source = cls.source(path)
-        total = pyogrio.read_info(source, encoding='UTF-8')['features']
         unplaced = 0
-        for skip in range(0, total, cls.BATCH):
-            meta, _, geometry, values = pyogrio.raw.read(
-                source, encoding='UTF-8', columns=list(cls.FIELDS),
-                skip_features=skip, max_features=cls.BATCH)
-            index = {name: i for i, name in enumerate(meta['fields'])}
-            columns = [values[index[name]] for name in cls.FIELDS]
-            points = shapely.from_wkb(geometry)
-            xs, ys = shapely.get_x(points), shapely.get_y(points)
-            rows = []
-            for i in range(len(geometry)):
-                if numpy.isnan(xs[i]) or numpy.isnan(ys[i]):
-                    unplaced += 1
-                    continue
-                rid, number, postcode, street, street_id, settlement, settlement_id = (
-                    '' if column[i] is None else str(column[i]).strip() for column in columns)
-                rows.append((registry_id(rid), number, postcode if POSTCODE.match(postcode) else '',
-                             street, street_name(street), street_id, settlement, settlement_id,
-                             xs[i], ys[i]))
-            yield rows
+        with cls._unpacked(path, say=say) as source:
+            total = pyogrio.read_info(source, encoding='UTF-8')['features']
+            for skip in range(0, total, cls.BATCH):
+                meta, _, geometry, values = pyogrio.raw.read(
+                    source, encoding='UTF-8', columns=list(cls.FIELDS),
+                    skip_features=skip, max_features=cls.BATCH)
+                index = {name: i for i, name in enumerate(meta['fields'])}
+                columns = [values[index[name]] for name in cls.FIELDS]
+                points = shapely.from_wkb(geometry)
+                xs, ys = shapely.get_x(points), shapely.get_y(points)
+                rows = []
+                for i in range(len(geometry)):
+                    if numpy.isnan(xs[i]) or numpy.isnan(ys[i]):
+                        unplaced += 1
+                        continue
+                    rid, number, postcode, street, street_id, settlement, settlement_id = (
+                        '' if column[i] is None else str(column[i]).strip() for column in columns)
+                    rows.append((registry_id(rid), number, postcode if POSTCODE.match(postcode) else '',
+                                 street, street_name(street), street_id, settlement, settlement_id,
+                                 xs[i], ys[i]))
+                yield rows
         if unplaced:
             say('  {} points with no position left out'.format(unplaced))
+
+    #: What a copy unpacked beside the zip is called; each holds a lock file
+    #: while it is read, so that one a step killed left is known.
+    UNPACKED = '.{}-unpacked-'
+    LOCK = '.lock'
+    #: Room the disk keeps beside a copy, for the database and the rest.
+    UNPACK_SPARE = 5 * 1024 ** 3
+
+    @classmethod
+    @contextmanager
+    def _unpacked(cls, path, say=print):
+        """
+        Where its layer is read from: a copy unpacked beside the zip for the
+        while, where unzip is installed. GUGiK packs it with Deflate64, which
+        GDAL unpacks slowly, and again up to each batch: Poland's 8.6 million
+        points took 35 to 60 s a batch of 500,000 from the zip, 5 to 6 s from
+        a copy, which unzip writes in a minute (7.3 GB). Without unzip, room
+        for the copy, or where it fails, the zip itself.
+        """
+        copy = cls._unpack(path, say)
+        if copy is None:
+            yield cls.source(path)
+            return
+        try:
+            yield os.path.join(copy[0], cls.layer)
+        finally:
+            cls._remove_copy(*copy)
+
+    @classmethod
+    def _unpack(cls, path, say):
+        """A copy of the layer beside the zip, and its lock held: ``(directory, lock)``; or None, and why said."""
+        slower = ': {} is read from the zip, which takes longer'.format(cls.layer)
+        unzip = shutil.which('unzip')
+        if unzip is None:
+            say('  unzip is not installed' + slower)
+            return None
+        here = os.path.dirname(os.path.abspath(path))
+        stem = os.path.splitext(cls.layer)[0]
+        try:
+            with zipfile.ZipFile(path) as archive:
+                size = sum(entry.file_size for entry in archive.infolist()
+                           if os.path.splitext(entry.filename)[0] == stem)
+            cls._remove_left_unpacked(here)
+            free = shutil.disk_usage(here).free
+        except (OSError, zipfile.BadZipFile) as exc:
+            say('  {}{}'.format(exc, slower))
+            return None
+        if free < size + cls.UNPACK_SPARE:
+            # unzip would fill the disk the database writes to before it failed
+            say('  {:.1f} GB free beside it, and a copy takes {:.1f} GB and leaves {:.0f}{}'.format(
+                free / 1024 ** 3, size / 1024 ** 3, cls.UNPACK_SPARE / 1024 ** 3, slower))
+            return None
+        directory = lock = None
+        try:
+            directory = tempfile.mkdtemp(prefix=cls.UNPACKED.format(cls.code.lower()), dir=here)
+            lock = open(os.path.join(directory, cls.LOCK), 'w')
+            if fcntl is not None:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    # a disk with no lock to be had (NFS without its lock
+                    # service): the copy is read all the same, and one left
+                    # told by its age
+                    pass
+            done = subprocess.run(
+                [unzip, '-q', '-o', '-j', os.path.abspath(path), stem + '.*', '-d', directory],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if done.returncode == 0 and os.path.exists(os.path.join(directory, cls.layer)):
+                return directory, lock
+            # a disk filled meanwhile, an unzip too old for Deflate64
+            why = (' '.join(done.stderr.decode('utf-8', 'replace').split())[-200:]
+                   or 'exit {}'.format(done.returncode))
+        except OSError as exc:
+            why = str(exc)
+        except BaseException:
+            # stopped as it unpacks: nothing of it left behind
+            cls._remove_copy(directory, lock)
+            raise
+        cls._remove_copy(directory, lock)
+        say('  unzip could not unpack it ({}){}'.format(why, slower))
+        return None
+
+    @staticmethod
+    def _remove_copy(directory, lock):
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        if lock is not None:
+            lock.close()
+
+    @classmethod
+    def _remove_left_unpacked(cls, directory):
+        """
+        The copies no step reads, of a step killed: 7.3 GB each. One is read
+        while its lock is held; one without a lock, or on a disk with none to
+        be had, an hour on: it is being made, or was left before its lock was
+        taken, and a step reads its copy for minutes.
+        """
+        if fcntl is None:
+            return
+        prefix = cls.UNPACKED.format(cls.code.lower())
+        for name in os.listdir(directory):
+            copy = os.path.join(directory, name)
+            if not (name.startswith(prefix) and os.path.isdir(copy)):
+                continue
+            try:
+                # for writing, as NFS takes an exclusive lock only of a file so
+                # open, and not made where there is none
+                with open(os.path.join(copy, cls.LOCK), 'r+') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(copy, ignore_errors=True)
+            except BlockingIOError:
+                # being read
+                pass
+            except OSError:
+                # no lock, or none to be had on this disk: by its age
+                try:
+                    if time.time() - os.path.getmtime(copy) > 3600:
+                        shutil.rmtree(copy, ignore_errors=True)
+                except OSError:
+                    pass
 
     @classmethod
     def add_addresses(cls, importer, say=print, points=None):
@@ -223,6 +356,17 @@ class Prg(Registry):
             # container's /dev/shm holds no shared hash of millions anyway
             cursor.execute("SET LOCAL max_parallel_workers_per_gather = 0")
             cursor.execute("SET LOCAL work_mem = '256MB'")
+            # its temporary tables, of millions of rows each, in a gigabyte of
+            # memory rather than PostgreSQL's 8 MB: Poland's pairing took
+            # 810 s with it, 1,048 s without. Only before a session's first
+            # temporary table: one that has had one keeps what it has. The
+            # session keeps it to its end, and is closed after (_let_go_of_buffers)
+            try:
+                with transaction.atomic():
+                    cursor.execute("SET LOCAL temp_buffers = '1GB'")
+                buffers = True
+            except DatabaseError:
+                buffers = False
             # its postcodes of before, given anew below: an import has put
             # OSM's own back already, and a newer register's may differ
             cursor.execute("""UPDATE "locations_address" SET postcode = '', postcode_registry = ''
@@ -296,6 +440,7 @@ class Prg(Registry):
                 osms, cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES))
+        cls._let_go_of_buffers(buffers)
         end = datetime.now()
         say('Addresses of {} added: {}, took: {}\n'.format(cls.attribution, end, end - start))
         return added
@@ -314,12 +459,17 @@ class Prg(Registry):
             ) ON COMMIT DROP
         """)
         loaded = 0
-        for rows in points:
-            buffer = io.StringIO()
-            csv.writer(buffer).writerows(rows)
-            buffer.seek(0)
-            cursor.copy_expert("COPY registry_points FROM STDIN WITH (FORMAT csv)", buffer)
-            loaded += len(rows)
+        try:
+            for rows in points:
+                buffer = io.StringIO()
+                csv.writer(buffer).writerows(rows)
+                buffer.seek(0)
+                cursor.copy_expert("COPY registry_points FROM STDIN WITH (FORMAT csv)", buffer)
+                loaded += len(rows)
+        finally:
+            # the file's copy goes as its reading stops, and not when the
+            # traceback that keeps it lets go
+            getattr(points, 'close', lambda: None)()
         cursor.execute("""
             CREATE TEMP TABLE registry_houses ON COMMIT DROP AS
             SELECT row_number() OVER () AS id, r.*,
@@ -341,6 +491,34 @@ class Prg(Registry):
         cursor.execute("CREATE INDEX ON registry_houses USING gist (g)")
         cursor.execute("ANALYZE registry_houses")
         return loaded
+
+    @staticmethod
+    def _let_go_of_buffers(taken):
+        """
+        A session keeps the temporary tables' buffers it took until it ends,
+        whatever the setting says after: the step's session is closed, and the
+        next query opens another. Not where it is inside its caller's
+        transaction, nor where the caller commits it (autocommit off).
+        """
+        if taken and not connection.in_atomic_block and connection.get_autocommit():
+            connection.close()
+
+    @staticmethod
+    @contextmanager
+    def _without_nested_loops(cursor):
+        """
+        A join of the same key within a distance, planned without a nested
+        loop. The planner takes the distance to leave a few thousand rows of
+        it, and Poland's leave 7.7 million: it looked each of 8.4 million up
+        in the key's index, where without the loop it merges the two in the
+        key's order. registry_pairs took 268 s with the loop, 136 s without;
+        osm_paired 173 s and 49 s.
+        """
+        cursor.execute("SELECT current_setting('enable_nestloop')")
+        was = cursor.fetchone()[0]
+        cursor.execute("SELECT set_config('enable_nestloop', 'off', true)")
+        yield
+        cursor.execute("SELECT set_config('enable_nestloop', %s, true)", [was])
 
     @classmethod
     def _pair(cls, cursor, border, country=None):
@@ -374,30 +552,32 @@ class Prg(Registry):
         # that take one OSM house, those of one house with the nearest: of two
         # villages Nowa Wieś 600 m apart, numbered without streets, OSM may
         # have the house 14 of one, and the other's is added
-        cursor.execute("""
-            CREATE TEMP TABLE registry_pairs ON COMMIT DROP AS
-            SELECT pid, oid, d FROM (
-                SELECT c.*, min(c.d) OVER (PARTITION BY c.oid) AS nearest
-                FROM (
-                    SELECT DISTINCT ON (p.id) p.id AS pid, o.id AS oid, ST_Distance(p.g, o.g) AS d
-                    FROM registry_houses p
-                    JOIN osm_houses o ON o.k = p.k AND ST_DWithin(p.g, o.g, {metres})
-                    ORDER BY p.id, ST_Distance(p.g, o.g), o.id
+        with cls._without_nested_loops(cursor):
+            cursor.execute("""
+                CREATE TEMP TABLE registry_pairs ON COMMIT DROP AS
+                SELECT pid, oid, d FROM (
+                    SELECT c.*, min(c.d) OVER (PARTITION BY c.oid) AS nearest
+                    FROM (
+                        SELECT DISTINCT ON (p.id) p.id AS pid, o.id AS oid, ST_Distance(p.g, o.g) AS d
+                        FROM registry_houses p
+                        JOIN osm_houses o ON o.k = p.k AND ST_DWithin(p.g, o.g, {metres})
+                        ORDER BY p.id, ST_Distance(p.g, o.g), o.id
+                    ) c
                 ) c
-            ) c
-            WHERE d <= nearest + {house}
-        """.format(metres=cls.PAIR_METRES, house=cls.HOUSE_METRES))
+                WHERE d <= nearest + {house}
+            """.format(metres=cls.PAIR_METRES, house=cls.HOUSE_METRES))
         cursor.execute("CREATE INDEX ON registry_pairs (pid)")
         cursor.execute("CREATE INDEX ON registry_pairs (oid)")
         cursor.execute("ANALYZE registry_pairs")
         # OSM's rows of a house paired, a building and the shop in it with its
         # address, until the recalculation merges them: none is another's
-        cursor.execute("""
-            CREATE TEMP TABLE osm_paired ON COMMIT DROP AS
-            SELECT DISTINCT o.id FROM registry_pairs x
-            JOIN osm_houses t ON t.id = x.oid
-            JOIN osm_houses o ON o.k = t.k AND ST_DWithin(o.g, t.g, {house})
-        """.format(house=cls.HOUSE_METRES))
+        with cls._without_nested_loops(cursor):
+            cursor.execute("""
+                CREATE TEMP TABLE osm_paired ON COMMIT DROP AS
+                SELECT DISTINCT o.id FROM registry_pairs x
+                JOIN osm_houses t ON t.id = x.oid
+                JOIN osm_houses o ON o.k = t.k AND ST_DWithin(o.g, t.g, {house})
+            """.format(house=cls.HOUSE_METRES))
         cursor.execute("CREATE INDEX ON osm_paired (id)")
         cursor.execute("ANALYZE osm_paired")
         # not paired: the OSM address of the number nearby, not paired
