@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from django.conf import settings
-from django.contrib.gis.geos import MultiLineString, LineString, Polygon, Point, MultiPolygon
+from django.contrib.gis.geos import GEOSGeometry, MultiLineString, LineString, Polygon, Point, MultiPolygon
 from django.contrib.gis.geos.error import GEOSException
 from django.contrib.postgres.aggregates.general import ArrayAgg
 from django.db import connection, transaction
@@ -199,6 +199,12 @@ class BatchUpserter:
     names also say which fields they derive -- ``_presave_bbox`` produces
     ``bbox`` -- so the update field list stays correct without a second list to
     maintain.
+
+    A row whose every field it would write holds the same value already is not
+    written at all. An import run again over a database that has its rows --
+    ``locations_update``, or a register's addresses added a second time --
+    rewrote every one: Poland's 492,200 register houses, unchanged, took 36
+    minutes, 3 to 4.4 s for each 1,000.
     """
 
     #: Rows created before the table's statistics are first refreshed; after
@@ -212,6 +218,7 @@ class BatchUpserter:
         self._pending = {}
         self.created = 0
         self.updated = 0
+        self.unchanged = 0
         self._analyzed_at = 0
 
     @property
@@ -241,6 +248,7 @@ class BatchUpserter:
             for obj in self.model.objects.filter(**{'%s__in' % lookup: list(pending)})
         }
 
+        derived = self.derived_fields
         to_create, to_update, changed_fields = [], [], set()
         for lookup_value, defaults in pending.items():
             obj = existing.get(lookup_value)
@@ -249,21 +257,64 @@ class BatchUpserter:
                 obj._presave()
                 to_create.append(obj)
             else:
+                # what the update would write, as it is now: the hooks assign
+                # their fields anew rather than change them in place
+                written = set(defaults) | derived
+                before = {field: getattr(obj, field) for field in written}
                 for field, value in defaults.items():
                     setattr(obj, field, value)
                 obj._presave()
+                if all(self._same(field, value, getattr(obj, field)) for field, value in before.items()):
+                    self.unchanged += 1
+                    continue
                 to_update.append(obj)
                 changed_fields.update(defaults)
 
-        with transaction.atomic():
+        with transaction.atomic(), self._without_jit():
             if to_create:
                 self.model.objects.bulk_create(to_create, batch_size=self.batch_size)
                 self.created += len(to_create)
             if to_update:
-                fields = sorted(changed_fields | self.derived_fields)
+                fields = sorted(changed_fields | derived)
                 self.model.objects.bulk_update(to_update, fields, batch_size=self.batch_size)
                 self.updated += len(to_update)
         self._refresh_statistics()
+
+    def _same(self, field, old, new):
+        """
+        Whether the update would write ``field`` as it is. An import's
+        geometry has no SRID, and is written in the field's, which is what
+        the row read back has.
+        """
+        if isinstance(old, GEOSGeometry) and isinstance(new, GEOSGeometry):
+            srid = self.model._meta.get_field(field).srid
+            return (old.srid or srid) == (new.srid or srid) and old.equals_exact(new)
+        return old == new
+
+    @staticmethod
+    @contextmanager
+    def _without_jit():
+        """
+        PostgreSQL's JIT off for a batch's writes, back as it was after.
+
+        ``bulk_update`` writes a CASE of a branch per row for each field, and
+        JIT compiled it all before running it: 1,000 rows of Poland's
+        addresses took 4.4 s with it and 3 s without, 5,000 took 742 s with
+        it and 20 s without. Local to the transaction, so a write that fails
+        rolls the setting back with it.
+        """
+        if connection.vendor != 'postgresql':
+            yield
+            return
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('jit', true)")
+            was = cursor.fetchone()[0]
+            if was is not None:
+                cursor.execute("SELECT set_config('jit', 'off', true)")
+        yield
+        if was is not None:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config('jit', %s, true)", [was])
 
     def _refresh_statistics(self):
         """
