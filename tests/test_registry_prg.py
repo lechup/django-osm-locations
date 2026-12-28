@@ -265,6 +265,25 @@ class TestItsFileUnpacked:
         assert self.from_the_zip(path, said)
         assert 'Read-only file system' in said[0]
 
+    @pytest.mark.skipif(shutil.which('unzip') is None, reason='unzip is not installed')
+    def test_a_copy_on_a_disk_with_no_lock_to_be_had(self, tmp_path, monkeypatch):
+        """NFS without its lock service: the copy all the same, and nothing of unzip said."""
+        import errno
+
+        from django_osm_locations.registries import prg
+
+        def refused(*args):
+            raise OSError(errno.ENOLCK, 'No locks available')
+
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        monkeypatch.setattr(prg.fcntl, 'flock', refused)
+        said = []
+        assert sum(len(batch) for batch in Prg.points(path, say=said.append)) == 3
+        (copy,) = seen[0][1]
+        assert seen[0][0] == os.path.join(str(tmp_path), copy, Prg.layer)
+        assert said == [] and unpacked_beside(str(tmp_path)) == []
+
     def test_stopped_as_it_unpacks_leaves_nothing(self, tmp_path, monkeypatch):
         import subprocess
 

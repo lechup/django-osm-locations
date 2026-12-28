@@ -276,7 +276,13 @@ class Prg(Registry):
             directory = tempfile.mkdtemp(prefix=cls.UNPACKED.format(cls.code.lower()), dir=here)
             lock = open(os.path.join(directory, cls.LOCK), 'w')
             if fcntl is not None:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    # a disk with no lock to be had (NFS without its lock
+                    # service): the copy is read all the same, and one left
+                    # told by its age
+                    pass
             done = subprocess.run(
                 [unzip, '-q', '-o', '-j', os.path.abspath(path), stem + '.*', '-d', directory],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
