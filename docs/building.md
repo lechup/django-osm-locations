@@ -286,8 +286,11 @@ python manage.py locations_reindex --country isle-of-man
 Each step is safe to interrupt and rerun:
 
 - **Import** upserts on the OSM id, so rerunning updates rows in place rather
-  than duplicating them. It never deletes: a feature removed from OSM keeps its
-  row in PostGIS until you remove it yourself.
+  than duplicating them, and writes only the rows that changed: Poland's
+  register houses added a second time, unchanged, took 36 minutes when every
+  row was rewritten, and about 0.4 s for each 1,000 now. It never deletes: a
+  feature removed from OSM keeps its row in PostGIS until you remove it
+  yourself.
 - **Reindex** builds into a new index and only moves the alias once the document
   count matches the database. The previous index keeps serving until then, and
   is kept afterwards so the swap can be undone.

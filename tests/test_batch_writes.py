@@ -8,7 +8,7 @@ updated in place rather than duplicated, and the _presave_* hooks still run even
 though bulk_create/bulk_update bypass Model.save().
 """
 import pytest
-from django.contrib.gis.geos import LineString, MultiLineString, MultiPolygon
+from django.contrib.gis.geos import LineString, MultiLineString, MultiPolygon, Point
 
 from django_osm_locations.management.commands.importers.base import BatchUpserter
 from django_osm_locations.models import Place, Street
@@ -105,6 +105,122 @@ class TestUpdate:
 
         assert Street.objects.count() == 1
         assert Street.objects.get(way_osm_id=1).name == 'Second'
+
+
+class TestAnUnchangedRowIsNotWritten:
+    """
+    An import run again over its own rows rewrote every one: Poland's 492,200
+    register houses, unchanged, took 36 minutes of a second run.
+    """
+
+    @staticmethod
+    def updates(writer, rows):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as queries:
+            for key, defaults in rows:
+                writer.add(key, defaults)
+            writer.flush()
+        return [q['sql'] for q in queries if q['sql'].startswith('UPDATE')]
+
+    def test_the_same_values_again_write_nothing(self):
+        # the import's line has no SRID; the row read back has the field's
+        writer = BatchUpserter(Street, 'way_osm_id')
+        writer.add(1, {'name': 'Abbey Road', 'lines': line()})
+        writer.flush()
+        writer = BatchUpserter(Street, 'way_osm_id')
+        assert self.updates(writer, [(1, {'name': 'Abbey Road', 'lines': line()})]) == []
+        assert (writer.unchanged, writer.updated, writer.created) == (1, 0, 0)
+
+    def test_a_point_with_its_srid_too(self):
+        from django_osm_locations.models import Address
+
+        defaults = {'name': 'Łąkowa 5', 'house_number': '5', 'street_name': 'Łąkowa',
+                    'center': Point(19.94, 50.06, srid=4326)}
+        writer = BatchUpserter(Address, 'registry_id')
+        writer.add('PRG:1', dict(defaults))
+        writer.flush()
+        writer = BatchUpserter(Address, 'registry_id')
+        assert self.updates(writer, [('PRG:1', dict(defaults))]) == []
+        assert writer.unchanged == 1
+
+    def test_one_field_changed_writes_the_row(self):
+        Street.objects.create(way_osm_id=1, name='Abbey Road', lines=line())
+        writer = BatchUpserter(Street, 'way_osm_id')
+        assert len(self.updates(writer, [(1, {'name': 'Abbey Road', 'lines': line(0.5)})])) == 1
+        assert writer.updated == 1
+        assert Street.objects.get(way_osm_id=1).bbox == list(line(0.5).extent)
+
+    def test_a_derived_field_out_of_step_writes_the_row(self):
+        """What the update writes is the import's fields and those the hooks
+        derive: a bbox left wrong is written again, as it was before."""
+        writer = BatchUpserter(Street, 'way_osm_id')
+        writer.add(1, {'name': 'Abbey Road', 'lines': line()})
+        writer.flush()
+        Street.objects.filter(way_osm_id=1).update(bbox=[0, 0, 0, 0])
+        writer = BatchUpserter(Street, 'way_osm_id')
+        assert len(self.updates(writer, [(1, {'name': 'Abbey Road', 'lines': line()})])) == 1
+        assert Street.objects.get(way_osm_id=1).bbox == list(line().extent)
+
+    def test_in_a_batch_only_the_changed_are_written(self):
+        writer = BatchUpserter(Street, 'way_osm_id')
+        for osm_id in (1, 2, 3):
+            writer.add(osm_id, {'name': 'Road {}'.format(osm_id), 'lines': line()})
+        writer.flush()
+        writer = BatchUpserter(Street, 'way_osm_id')
+        self.updates(writer, [(1, {'name': 'Road 1', 'lines': line()}),
+                              (2, {'name': 'Road two', 'lines': line()}),
+                              (3, {'name': 'Road 3', 'lines': line()}),
+                              (4, {'name': 'Road 4', 'lines': line()})])
+        assert (writer.unchanged, writer.updated, writer.created) == (2, 1, 1)
+        assert Street.objects.get(way_osm_id=2).name == 'Road two'
+
+    def test_a_border_the_same_writes_nothing(self):
+        writer = BatchUpserter(Place, 'relation_osm_id')
+        writer.add(7, {'name': 'Douglas', 'border': MultiPolygon(square(1, 1))})
+        writer.flush()
+        writer = BatchUpserter(Place, 'relation_osm_id')
+        assert self.updates(writer, [(7, {'name': 'Douglas', 'border': MultiPolygon(square(1, 1))})]) == []
+        assert writer.unchanged == 1
+
+
+class TestTheWritesGoWithoutJit:
+    """
+    bulk_update writes a CASE of a branch per row for each field, and JIT
+    compiled it all first: 5,000 of Poland's addresses took 742 s with it and
+    20 s without.
+    """
+
+    @staticmethod
+    def jit():
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('jit')")
+            return cursor.fetchone()[0]
+
+    def test_off_while_writing_and_as_it_was_after(self):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL jit = on")
+        seen = []
+        with BatchUpserter._without_jit():
+            seen.append(self.jit())
+        assert seen == ['off']
+        assert self.jit() == 'on'
+
+    def test_a_write_that_fails_takes_the_setting_back_with_it(self):
+        from django.db import DataError, connection, transaction
+
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL jit = on")
+        with pytest.raises(DataError):
+            with transaction.atomic(), BatchUpserter._without_jit():
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1 / 0")
+        assert self.jit() == 'on'
 
 
 class TestPlaces:

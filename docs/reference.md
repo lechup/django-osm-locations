@@ -20,7 +20,7 @@ needs one, as the last column says.
 | `LOCATIONS_CACHE_DIR` | `<BASE_DIR>` | where the node index file and `wikidata-population.json` are written |
 | `LOCATIONS_LOCATION_STORAGE` | `flex_mem` | libosmium's node location index (see [Memory](building.md#memory-during-large-imports)) |
 | `LOCATIONS_DISK_CACHE` | `False` | `True` makes `sparse_file_array` the default storage |
-| `LOCATIONS_WRITE_BATCH_SIZE` | `1000` | rows per bulk write during the import |
+| `LOCATIONS_WRITE_BATCH_SIZE` | `1000` | rows per bulk write during the import; an update costs more per row the more rows a batch has (Django's `bulk_update`: 5,000 of Poland's addresses took 20–32 s at once, 15–23 s in batches of 1,000) |
 | `LOCATIONS_SHOW_PROGRESS` | `None`: when stderr is a terminal | draw progress bars always (`True`) or never (`False`) |
 | `LOCATIONS_LAND_POLYGONS_TABLE` | `None` | the table of land polygons the clip reads and `locations_load_land_polygons` writes; needed to clip borders |
 | `LOCATIONS_WIKIDATA_POPULATION` | `True` | `False` turns off the Wikidata population step of `locations_recalculate_all` |
