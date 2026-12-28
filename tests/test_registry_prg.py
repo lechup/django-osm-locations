@@ -472,6 +472,49 @@ class TestOneHouseIsOne:
             point('p1', '1', east(KRAKOW, 25), 'Polna', '16034'),
         ]) == ['PRG:p1']
 
+    def test_of_two_streets_names_only_within_25_m(self, importer):
+        """Sportowa 1, 45 m from the Chłodna 1 OSM has, is the house beside it."""
+        osm('b1', '1', KRAKOW, 'Chłodna')
+        assert self.add(importer, [point('s1', '1', east(KRAKOW, 45), 'Sportowa', '05900')]) == ['PRG:s1']
+
+    def test_but_within_50_m_where_one_names_no_street(self, importer):
+        osm('b1', '12', ZABIERZOW, settlement='Zabierzów')
+        assert self.add(importer, [point('z12', '12', east(ZABIERZOW, 40), 'Polna', '16034',
+                                         settlement='Zabierzów', settlement_id='0089001')]) == []
+
+    def test_each_takes_the_one_of_its_street_at_a_crossroads(self, importer):
+        """Bema 1 is OSM's Generała Józefa Bema 1, though the Tadeusza Kościuszki 1 is nearer."""
+        osm('b1', '1', KRAKOW, 'Tadeusza Kościuszki')
+        osm('b2', '1', east(KRAKOW, 30), 'Generała Józefa Bema')
+        assert self.add(importer, [
+            point('k1', '1', east(KRAKOW, 5), 'Kościuszki', '05727'),
+            point('g1', '1', east(KRAKOW, 12), 'Bema', '70001'),
+        ]) == []
+
+    def test_osms_other_row_of_a_house_paired_is_no_other_house(self, importer):
+        """Its building and the shop in it, until the recalculation merges them."""
+        osm('b1', '14', KRAKOW, 'Floriańska')
+        osm('b2', '14', east(KRAKOW, 8), 'Floriańska')
+        assert self.add(importer, [
+            point('f14', '14', east(KRAKOW, 9), 'ul. Floriańska', '05112'),
+            point('s14', '14', east(KRAKOW, 20), 'Szpitalna', '05950'),
+        ]) == ['PRG:s14']
+
+    def test_a_villages_namesake_beside_is_another(self, importer):
+        """Two villages Nowa Wieś 600 m apart, numbered without streets; OSM has one's 14."""
+        osm('b1', '14', ZABIERZOW, settlement='Nowa Wieś')
+        assert self.add(importer, [
+            point('n1', '14', east(ZABIERZOW, 3), settlement='Nowa Wieś', settlement_id='0089101'),
+            point('n2', '14', east(ZABIERZOW, 600), settlement='Nowa Wieś', settlement_id='0089102'),
+        ]) == ['PRG:n2']
+
+    def test_a_street_without_its_town_is_no_village(self, importer):
+        """OSM's Zawada 5 with no town is not the village Zawada's house 5, 700 m off."""
+        osm('b1', '5', KRAKOW, 'Zawada', settlement='')
+        assert self.add(importer, [
+            point('z5', '5', east(KRAKOW, 700), settlement='Zawada', settlement_id='0089201'),
+        ]) == ['PRG:z5']
+
     def test_a_range_is_no_number(self, importer):
         """Polna 1-3 is not Polna 13, 150 m on."""
         osm('b2', '1-3', KRAKOW, 'Polna')
@@ -525,6 +568,38 @@ class TestTheSwitch:
         assert asked == [Prg.url]
         Prg.ensure(update=True, say=lambda *a: None)
         assert asked == [Prg.url, Prg.url]
+
+
+    def test_a_download_that_cannot_be_read_keeps_the_one_before(self, settings, tmp_path, monkeypatch):
+        from django_osm_locations.registries import RegistryError
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(tmp_path / 'registries')
+        (tmp_path / 'registries' / Prg.file_name).write_bytes(b'good')
+
+        def check(cls, path):
+            with open(path, 'rb') as f:
+                if f.read() != b'good':
+                    raise RegistryError('{} has no layer'.format(path))
+
+        monkeypatch.setattr(Prg, 'check', classmethod(check))
+        monkeypatch.setattr('django_osm_locations.utils.download.download_extract',
+                            lambda url, path, **kwargs: open(path, 'wb').write(b'<html>'))
+        with pytest.raises(RegistryError, match='kept'):
+            Prg.ensure(update=True, say=lambda *a: None)
+        assert os.listdir(tmp_path / 'registries') == [Prg.file_name]
+        assert (tmp_path / 'registries' / Prg.file_name).read_bytes() == b'good'
+
+    def test_and_one_that_can_replaces_it(self, settings, tmp_path, monkeypatch):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(tmp_path / 'registries')
+        (tmp_path / 'registries' / Prg.file_name).write_bytes(b'old')
+        monkeypatch.setattr(Prg, 'check', classmethod(lambda cls, path: None))
+        monkeypatch.setattr('django_osm_locations.utils.download.download_extract',
+                            lambda url, path, **kwargs: open(path, 'wb').write(b'new'))
+        Prg.ensure(update=True, say=lambda *a: None)
+        assert os.listdir(tmp_path / 'registries') == [Prg.file_name]
+        assert (tmp_path / 'registries' / Prg.file_name).read_bytes() == b'new'
 
 
 class TestItsHousesInASlug:

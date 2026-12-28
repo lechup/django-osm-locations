@@ -66,14 +66,25 @@ class Registry:
         The register's file, downloaded where it is not in the data directory,
         or again with ``update``: as an extract is, whole or not at all. And
         read far enough to know it can be (``check``), before the import of
-        hours it is added after.
+        hours it is added after. A download is checked beside the file it
+        would replace, and replaces it only once it can be read: a layer
+        renamed or an error page served whole leaves the one that worked.
         """
-        from ..utils.download import download_extract
+        from ..utils.download import download_extract, sync_directory
 
         path = cls.path()
         if update or not os.path.exists(path):
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            download_extract(cls.url, path, say=say, data_dir=get_data_dir())
+            new = path + '.new'
+            download_extract(cls.url, new, say=say, data_dir=get_data_dir())
+            try:
+                cls.check(new)
+            except RegistryError as error:
+                os.remove(new)
+                raise RegistryError('{}{}'.format(error, ', and the one downloaded before is kept'
+                                                  if os.path.exists(path) else '')) from error
+            os.replace(new, path)
+            sync_directory(path)
         cls.check(path)
         return path
 

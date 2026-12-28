@@ -24,6 +24,7 @@ from datetime import datetime
 from django.contrib.gis.geos import Point
 from django.db import connection, transaction
 
+from ..utils.duplicates import SAME_HOUSE_METRES
 from . import Registry, RegistryError
 
 #: The key a house is paired by: the text lower-cased, with no spaces, dots,
@@ -138,6 +139,13 @@ class Prg(Registry):
     PAIR_METRES = 1000
     #: And by its number alone, under other names.
     NEAR_METRES = 50
+    #: Where the two name two streets, the last word of the register's not
+    #: in OSM's: a house of the street beside beyond it. See _pair.
+    OTHER_STREET_METRES = 25
+    #: OSM's rows of one house -- a building, the shop in it -- and the
+    #: register's points that take one OSM house and are one house: one
+    #: number on one street within this, as the recalculation merges them.
+    HOUSE_METRES = SAME_HOUSE_METRES
 
     @classmethod
     def source(cls, path):
@@ -293,7 +301,7 @@ class Prg(Registry):
         return added
 
     #: What it is worked out in, for the transaction alone.
-    TABLES = ('registry_houses', 'osm_houses', 'registry_pairs', 'registry_near', 'registry_names',
+    TABLES = ('registry_houses', 'osm_houses', 'registry_pairs', 'osm_paired', 'registry_near', 'registry_names',
               'registry_added', 'registry_gone')
 
     @classmethod
@@ -318,7 +326,9 @@ class Prg(Registry):
                    -- by its street as OSM would begin it: Floriańska, not ul. Floriańska
                    CASE WHEN r.named <> ''
                         THEN {settlement} || '|' || {street} || '|' || {number}
-                        ELSE '|' || {settlement} || '|' || {number} END AS k,
+                        -- without a street: begun so that no street's key of a house
+                        -- without its town is the same, Zawada 5 of a town and of a village
+                        ELSE '#' || {settlement} || '|' || {number} END AS k,
                    {number} AS n,
                    -- the word its street's name ends with, as compatible() reads it
                    lower(coalesce(substring(r.named from '([[:alnum:]]+)[^[:alnum:]]*$'), '')) AS last,
@@ -341,9 +351,10 @@ class Prg(Registry):
                    CASE WHEN a.street_name <> ''
                         THEN {settlement} || '|' || {street} || '|' || {number}
                         -- without a street its name is the place and the number
-                        ELSE '|' || {hung_on} || '|' || {number} END AS k,
+                        ELSE '#' || {hung_on} || '|' || {number} END AS k,
                    {number} AS n,
                    regexp_split_to_array(lower(a.street_name), '[^[:alnum:]]+') AS words,
+                   a.street_name <> '' AS named,
                    ST_Transform(a.center, {srid}) AS g
             FROM "locations_address" a
             WHERE NOT a.is_merged AND a.registry_id = '' AND a.center IS NOT NULL{within}
@@ -359,24 +370,48 @@ class Prg(Registry):
         cursor.execute("CREATE INDEX ON osm_houses (k)")
         cursor.execute("CREATE INDEX ON osm_houses USING gist (g)")
         cursor.execute("ANALYZE osm_houses")
-        # the same town, street and number: the nearest
+        # the same town, street and number: the nearest. And of the points
+        # that take one OSM house, those of one house with the nearest: of two
+        # villages Nowa Wieś 600 m apart, numbered without streets, OSM may
+        # have the house 14 of one, and the other's is added
         cursor.execute("""
             CREATE TEMP TABLE registry_pairs ON COMMIT DROP AS
-            SELECT DISTINCT ON (p.id) p.id AS pid, o.id AS oid, ST_Distance(p.g, o.g) AS d
-            FROM registry_houses p
-            JOIN osm_houses o ON o.k = p.k AND ST_DWithin(p.g, o.g, {metres})
-            ORDER BY p.id, ST_Distance(p.g, o.g), o.id
-        """.format(metres=cls.PAIR_METRES))
+            SELECT pid, oid, d FROM (
+                SELECT c.*, min(c.d) OVER (PARTITION BY c.oid) AS nearest
+                FROM (
+                    SELECT DISTINCT ON (p.id) p.id AS pid, o.id AS oid, ST_Distance(p.g, o.g) AS d
+                    FROM registry_houses p
+                    JOIN osm_houses o ON o.k = p.k AND ST_DWithin(p.g, o.g, {metres})
+                    ORDER BY p.id, ST_Distance(p.g, o.g), o.id
+                ) c
+            ) c
+            WHERE d <= nearest + {house}
+        """.format(metres=cls.PAIR_METRES, house=cls.HOUSE_METRES))
         cursor.execute("CREATE INDEX ON registry_pairs (pid)")
         cursor.execute("CREATE INDEX ON registry_pairs (oid)")
         cursor.execute("ANALYZE registry_pairs")
-        # not paired: the nearest OSM address of the number, not paired
-        # either, and of its points the one of its street, failing that the
-        # nearest: one house is one. Leśna 1 at the corner of the Tadeusza
-        # Kościuszki 1 OSM has is added where the register has a Kościuszki 1
-        # there too, nearer or not. Where it has none, OSM's names the house
-        # otherwise: of the 17,624 pairs of two names in December 2026, 84%
-        # were within 10 m, many a street renamed (Wiązowa, Grabowa)
+        # OSM's rows of a house paired, a building and the shop in it with its
+        # address, until the recalculation merges them: none is another's
+        cursor.execute("""
+            CREATE TEMP TABLE osm_paired ON COMMIT DROP AS
+            SELECT DISTINCT o.id FROM registry_pairs x
+            JOIN osm_houses t ON t.id = x.oid
+            JOIN osm_houses o ON o.k = t.k AND ST_DWithin(o.g, t.g, {house})
+        """.format(house=cls.HOUSE_METRES))
+        cursor.execute("CREATE INDEX ON osm_paired (id)")
+        cursor.execute("ANALYZE osm_paired")
+        # not paired: the OSM address of the number nearby, not paired
+        # either, of its street first and failing that the nearest, and of
+        # the points that take one OSM address the one of its street, failing
+        # that the nearest: one house is one. Gen. Józefa Bema 1 takes the
+        # Generała Józefa Bema 1 OSM has at the corner, and not the Tadeusza
+        # Kościuszki 1 nearer that the register's Kościuszki 1 takes; Leśna 1
+        # beside the Kościuszki 1 is added. Of two streets' names within
+        # OTHER_STREET_METRES: of the 17,102 pairs of two names in December
+        # 2026, 87% were within 10 m, many a street renamed (Wiązowa,
+        # Grabowa); of 40 of the 672 beyond 25 m, 27 were the house beside
+        # (Sportowa 1, Chłodna 1), 9 a square's corner, 4 a name spelled
+        # otherwise (Tysiąclecia PP, Tysiąclecia Państwa Polskiego)
         cursor.execute("""
             CREATE TEMP TABLE registry_near ON COMMIT DROP AS
             SELECT DISTINCT ON (o.id) p.id AS pid, o.id AS oid
@@ -385,12 +420,13 @@ class Prg(Registry):
                 SELECT o.id, o.g <-> p.g AS d, p.last <> '' AND p.last = ANY(o.words) AS alike
                 FROM osm_houses o
                 WHERE ST_DWithin(o.g, p.g, {metres}) AND o.n = p.n
-                  AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.oid = o.id)
-                ORDER BY o.g <-> p.g, o.id LIMIT 1
+                  AND NOT EXISTS (SELECT 1 FROM osm_paired x WHERE x.id = o.id)
+                  AND (p.last = '' OR NOT o.named OR p.last = ANY(o.words) OR ST_DWithin(o.g, p.g, {other}))
+                ORDER BY p.last <> '' AND p.last = ANY(o.words) DESC, o.g <-> p.g, o.id LIMIT 1
             ) o
             WHERE p.n <> '' AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
             ORDER BY o.id, o.alike DESC, o.d, p.id
-        """.format(metres=cls.NEAR_METRES))
+        """.format(metres=cls.NEAR_METRES, other=cls.OTHER_STREET_METRES))
         cursor.execute("CREATE INDEX ON registry_near (pid)")
         cursor.execute("ANALYZE registry_near")
 
