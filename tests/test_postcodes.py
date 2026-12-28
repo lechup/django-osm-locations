@@ -468,6 +468,57 @@ class TestTheRecalculation:
         """Amsterdam would carry 26,000 of 1012 LG's kind."""
         houses(world['westland'], '32-001', 400)
         houses(world['westland'], '1012 LG', 3)
+        houses(world['westland'], 'D02 X285', 3)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    @pytest.mark.parametrize('most, code', [
+        ('32-001', '31-019'), ('32-001', 'PL-31-019'), ('10115', '00950'), ('113 30', '111 51'),
+        ('1210', 'L-1420'), ('1210', '1420'),
+    ])
+    def test_unless_it_is_of_digits_as_the_countrys_are(self, world, most, code):
+        """Kraków's 31-019 is 27 houses of Floriańska and św. Tomasza, of the city's thousands."""
+        houses(world['westland'], most, 6000)
+        houses(world['westland'], code, 13)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == [most, code]
+
+    def test_a_building_of_its_own(self, world):
+        """Warsaw has codes of one building each."""
+        houses(world['westland'], '32-001', 6000)
+        houses(world['westland'], '00-950', 1)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001', '00-950']
+
+    @pytest.mark.parametrize('typo', ['2024', '31-91', '310-19', '31019'])
+    def test_but_not_a_typo_in_another_form(self, world, typo):
+        """A house of Kraków tagged 2024, which no other house carries, is half of its postcode's."""
+        houses(world['westland'], '32-001', 6000)
+        houses(world['westland'], typo, 1)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    @pytest.mark.parametrize('most, code', [('62701', '62701-1234'), ('1000-001', '1100-148')])
+    def test_nor_a_blocks_of_digits_not_read_alone(self, world, most, code):
+        """America's ZIP+4 and Portugal's codes are a block's or a street piece's: Lisbon has thousands."""
+        houses(world['westland'], most, 6000)
+        houses(world['westland'], code, 13)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == [most]
+
+    def test_and_a_country_of_two_forms_has_both(self, world):
+        """Czech addresses carry 110 00 and 11000."""
+        houses(world['westland'], '113 30', 3000)
+        houses(world['westland'], '11330', 2900)
+        houses(world['westland'], '110 00', 13)
+        houses(world['westland'], '11000', 12)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['113 30', '11330', '110 00', '11000']
+
+    def test_and_of_half_of_its_houses_still(self, world):
+        houses(world['westland'], '32-001', 6000)
+        houses(world['westland'], '32-020', 12)
+        houses(world['westland'], '32-020', 13, elsewhere=True)
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001']
 
