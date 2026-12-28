@@ -2191,13 +2191,21 @@ class Command(BaseCommand):
     #: own -- is its street's and its houses', and not Amsterdam's, which
     #: would carry 26,000 of them.
     POSTCODE_CODE_HOUSES = 50
-    #: A postcode of digits alone, a country's letters before them or not,
+    #: A postcode of digits as one typed alone is read (api.queries.ALONE:
+    #: 31-019, 10115, 8001, 111 51), a country's letters before them or not,
     #: needs none: Poland's are small (the median one is 13 houses in Warsaw,
     #: 27 in Kraków), and under the floor Warsaw carried 565 of its 3,749 and
     #: Kraków 322 of its 1,107, so 31-019 alone, 27 houses of Floriańska and
     #: św. Tomasza, found its streets and not Kraków. Still half of the
     #: postcode's houses: Wieliczka's twelve within Kraków's border are not.
-    POSTCODE_DIGITS = r'^([[:alpha:]]{1,2}-)?[0-9][0-9 -]*$'
+    #: Not America's ZIP+4 nor Portugal's 1000-001, a block's or a street
+    #: piece's, which are not read alone and would fill Lisbon.
+    POSTCODE_DIGITS = r'^([[:alpha:]]{1,2}-)?([0-9]{2}-[0-9]{3}|[0-9]{4,5}|[0-9]{3} [0-9]{2})$'
+    #: And in a form POSTCODE_SHAPE_SHARE of the country's houses with a
+    #: postcode have, its digits as any: a house of Kraków tagged 2024 or
+    #: 31-91, which no other house carries, has half of its postcode's houses,
+    #: and Poland's are 99-999. Czechia's addresses carry 110 00 and 11000.
+    POSTCODE_SHAPE_SHARE = 0.1
     #: And the most any one carries, the most carried first, whatever the
     #: country's postcodes are like: each is in its document and on its
     #: detail endpoint. Warsaw's 3,749 within it.
@@ -2219,8 +2227,9 @@ class Command(BaseCommand):
         address, since a slug is unique within a country, and one carried by
         POSTCODE_SHARE of its houses with a postcode and POSTCODE_ALL_SHARE of
         all of them, or by POSTCODE_CODE_SHARE of the country's houses with
-        the postcode where it has POSTCODE_CODE_HOUSES or is POSTCODE_DIGITS;
-        POSTCODES_MOST at most. Written only where it changes.
+        the postcode where it has POSTCODE_CODE_HOUSES, or is POSTCODE_DIGITS
+        in a form of POSTCODE_SHAPE_SHARE of them; POSTCODES_MOST at most.
+        Written only where it changes.
         """
         return """
             WITH carried AS (
@@ -2237,6 +2246,13 @@ class Command(BaseCommand):
                 FROM "locations_address" a
                 WHERE NOT a.is_merged AND a.postcode <> ''{address_scope}
                 GROUP BY 1, 2
+            ), forms AS (
+                -- the houses of the country that carry each form, 99-999,
+                -- its letters before it or not
+                SELECT country, {shape} AS shape, sum(houses) AS houses,
+                       sum(sum(houses)) OVER (PARTITION BY country) AS every
+                FROM coded
+                GROUP BY 1, 2
             ), kept AS (
                 SELECT c.country, c.slug,
                        (array_agg(c.postcode ORDER BY c.houses DESC, c.postcode))[1:%(most)s] AS codes
@@ -2246,9 +2262,11 @@ class Command(BaseCommand):
                     FROM carried c
                 ) c
                 JOIN coded d ON d.country = c.country AND d.postcode = c.postcode
+                JOIN forms f ON f.country = d.country AND f.shape = {shape_d}
                 WHERE (c.houses >= %(share)s * c.coded AND c.houses >= %(all_share)s * c.every)
                    OR (c.houses >= %(code_share)s * d.houses
-                       AND (d.houses >= %(code_houses)s OR d.postcode ~ %(digits)s))
+                       AND (d.houses >= %(code_houses)s
+                            OR (d.postcode ~ %(digits)s AND f.houses >= %(shape_share)s * f.every)))
                 GROUP BY c.country, c.slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
@@ -2259,7 +2277,12 @@ class Command(BaseCommand):
         """.format(model=model_name, field=field, address_scope=RecalcScope.sql('address', 'a'),
                    scope=RecalcScope.sql(model_name, 't2'),
                    # from element 2 where an older walk left ['',''] in 1
-                   country=assigned('a'), row_country=assigned('t2'))
+                   country=assigned('a'), row_country=assigned('t2'),
+                   shape=cls.POSTCODE_SHAPE_SQL.format(code='postcode'),
+                   shape_d=cls.POSTCODE_SHAPE_SQL.format(code='d.postcode'))
+
+    #: A postcode's form: its digits as 9, the country's letters before it off.
+    POSTCODE_SHAPE_SQL = r"""regexp_replace(regexp_replace({code}, '^[[:alpha:]][[:alpha:]]?-', ''), '[0-9]', '9', 'g')"""
 
     @classmethod
     def update_postcodes(cls):
@@ -2270,7 +2293,8 @@ class Command(BaseCommand):
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
                                {'share': cls.POSTCODE_SHARE, 'all_share': cls.POSTCODE_ALL_SHARE,
                                 'code_share': cls.POSTCODE_CODE_SHARE, 'code_houses': cls.POSTCODE_CODE_HOUSES,
-                                'digits': cls.POSTCODE_DIGITS, 'most': cls.POSTCODES_MOST})
+                                'digits': cls.POSTCODE_DIGITS, 'shape_share': cls.POSTCODE_SHAPE_SHARE,
+                                'most': cls.POSTCODES_MOST})
                 print("  {} rows changed".format(cursor.rowcount))
 
     @classmethod
