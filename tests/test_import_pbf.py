@@ -279,16 +279,25 @@ def test_streets_and_addresses_know_their_country(recalculated):
 
 
 def _digest():
-    """Every slug and denormalised array, per table, as one checksum each."""
+    """
+    Every slug and denormalised array, per table, as one checksum each.
+
+    Of the rows a search finds: a piece merged into another is not one. A
+    street joined from pieces of one name during a run kept the arrays the
+    walk gave it before, where a run after it finds the piece merged already;
+    nothing reads them.
+    """
     from django.db import connection
 
     out = {}
     for model in _denorm_models():
         columns = ["coalesce(slug, '')"] + [
             "coalesce({}::text, '')".format(field) for field in model.denorm_fields]
+        found = ' WHERE NOT is_merged' if any(
+            field.name == 'is_merged' for field in model._meta.get_fields()) else ''
         with connection.cursor() as cursor:
-            cursor.execute('SELECT md5(string_agg(id || \':\' || {}, \'|\' ORDER BY id)) FROM "{}"'.format(
-                " || ':' || ".join(columns), model._meta.db_table))
+            cursor.execute('SELECT md5(string_agg(id || \':\' || {}, \'|\' ORDER BY id)) FROM "{}"{}'.format(
+                " || ':' || ".join(columns), model._meta.db_table, found))
             out[model.__name__] = cursor.fetchone()[0]
     return out
 
