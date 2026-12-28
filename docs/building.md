@@ -696,7 +696,9 @@ trace beside it of the pressure, the scope's memory and swap every
 so what else is running is visible rather than deduced afterwards. It exits 75
 if it had to stop the command, so a wrapper can retry. It also sweeps orphaned
 node-index files before and after: a killed process runs no cleanup handler,
-and that file is the size of the extract's node table. The command runs behind
+and that file is the size of the extract's node table. So too a register's
+layer unpacked beside its zip (`LOCATIONS_DATA_DIR`/registries, 7.3 GB for
+Poland's) whose lock no step holds. The command runs behind
 everything else for CPU and disk (`CPU_WEIGHT` and `IO_WEIGHT` 20, `NICE` 19);
 weights only bite under contention, so alone it runs at full speed.
 

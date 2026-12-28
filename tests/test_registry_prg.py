@@ -265,6 +265,19 @@ class TestItsFileUnpacked:
         assert self.from_the_zip(path, said)
         assert 'Read-only file system' in said[0]
 
+    def test_stopped_as_it_unpacks_leaves_nothing(self, tmp_path, monkeypatch):
+        import subprocess
+
+        def stopped(args, **kwargs):
+            raise KeyboardInterrupt
+
+        path = write_register(str(tmp_path), THREE)
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        monkeypatch.setattr(subprocess, 'run', stopped)
+        with pytest.raises(KeyboardInterrupt):
+            list(Prg.points(path))
+        assert unpacked_beside(str(tmp_path)) == []
+
     def test_nor_where_the_disk_has_no_room_for_it(self, tmp_path, monkeypatch):
         """unzip would fill the disk the database writes to before it failed."""
         import subprocess
@@ -314,6 +327,24 @@ class TestACopyLeftBeside:
         Prg._remove_left_unpacked(str(tmp_path))
         assert os.listdir(tmp_path) == [new]
 
+    def test_on_a_disk_with_no_lock_to_be_had_by_its_age(self, tmp_path, monkeypatch):
+        """NFS, where a lock is refused rather than held: one an hour on."""
+        import errno
+        import time
+
+        from django_osm_locations.registries import prg
+
+        def refused(*args):
+            raise OSError(errno.EBADF, 'Bad file descriptor')
+
+        new = self.copy(str(tmp_path), '.prg-unpacked-new')
+        old = self.copy(str(tmp_path), '.prg-unpacked-old')
+        hours_ago = time.time() - 7200
+        os.utime(os.path.join(str(tmp_path), old), (hours_ago, hours_ago))
+        monkeypatch.setattr(prg.fcntl, 'flock', refused)
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert os.listdir(tmp_path) == [new]
+
     def test_and_nothing_else(self, tmp_path):
         self.copy(str(tmp_path), 'kept')
         (tmp_path / '.prg-unpacked-file').write_text('')
@@ -336,24 +367,28 @@ class TestACopyLeftBeside:
 class TestItsBuffersLetGo:
     """A session keeps the temporary tables' buffers it took until it ends."""
 
-    def test_the_session_is_closed_after(self, monkeypatch):
-        from django.db import connection
+    @staticmethod
+    def closed(monkeypatch, inside, taken, autocommit=True):
+        import types
+
+        from django_osm_locations.registries import prg
 
         closed = []
-        monkeypatch.setattr(connection, 'in_atomic_block', False)
-        monkeypatch.setattr(connection, 'close', lambda: closed.append(True))
-        Prg._let_go_of_buffers(True)
-        assert closed == [True]
+        monkeypatch.setattr(prg, 'connection', types.SimpleNamespace(
+            in_atomic_block=inside, get_autocommit=lambda: autocommit, close=lambda: closed.append(True)))
+        Prg._let_go_of_buffers(taken)
+        return closed
+
+    def test_the_session_is_closed_after(self, monkeypatch):
+        assert self.closed(monkeypatch, inside=False, taken=True) == [True]
 
     @pytest.mark.parametrize('taken,inside', [(False, False), (True, True)])
     def test_not_where_none_were_taken_or_inside_its_callers_transaction(self, monkeypatch, taken, inside):
-        from django.db import connection
+        assert self.closed(monkeypatch, inside=inside, taken=taken) == []
 
-        closed = []
-        monkeypatch.setattr(connection, 'in_atomic_block', inside)
-        monkeypatch.setattr(connection, 'close', lambda: closed.append(True))
-        Prg._let_go_of_buffers(taken)
-        assert closed == []
+    def test_nor_where_its_caller_commits_it(self, monkeypatch):
+        """With autocommit off a transaction is open outside every atomic block."""
+        assert self.closed(monkeypatch, inside=False, taken=True, autocommit=False) == []
 
 
 def in_metres(lon, lat):
@@ -508,6 +543,23 @@ class TestTheImport:
         assert Prg.add_addresses(importer, say=lambda *a: None, points=[points]) == 7
         assert {key: a.pk for key, a in registered().items()} == before
         assert registered()['PRG:r3'].place == [['Kraków', 'krakow']]
+
+    def test_a_step_that_fails_lets_go_of_its_file_as_it_stops(self, world, importer):
+        """Its copy of 7.3 GB goes then, not when the traceback lets go of it."""
+        import psycopg2
+
+        stopped = []
+
+        def points():
+            try:
+                yield [('PRG:bad',)]
+            finally:
+                stopped.append(True)
+
+        reading = points()
+        with pytest.raises(psycopg2.DataError):
+            Prg.add_addresses(importer, say=lambda *a: None, points=reading)
+        assert stopped == [True]
 
     def test_again_in_a_session_that_has_had_temporary_tables(self, world, importer):
         """Its temporary tables' gigabyte only before a session's first one."""

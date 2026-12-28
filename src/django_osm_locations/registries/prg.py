@@ -242,12 +242,10 @@ class Prg(Registry):
         if copy is None:
             yield cls.source(path)
             return
-        directory, lock = copy
         try:
-            yield os.path.join(directory, cls.layer)
+            yield os.path.join(copy[0], cls.layer)
         finally:
-            shutil.rmtree(directory, ignore_errors=True)
-            lock.close()
+            cls._remove_copy(*copy)
 
     @classmethod
     def _unpack(cls, path, say):
@@ -289,19 +287,28 @@ class Prg(Registry):
                    or 'exit {}'.format(done.returncode))
         except OSError as exc:
             why = str(exc)
+        except BaseException:
+            # stopped as it unpacks: nothing of it left behind
+            cls._remove_copy(directory, lock)
+            raise
+        cls._remove_copy(directory, lock)
+        say('  unzip could not unpack it ({}){}'.format(why, slower))
+        return None
+
+    @staticmethod
+    def _remove_copy(directory, lock):
         if directory is not None:
             shutil.rmtree(directory, ignore_errors=True)
         if lock is not None:
             lock.close()
-        say('  unzip could not unpack it ({}){}'.format(why, slower))
-        return None
 
     @classmethod
     def _remove_left_unpacked(cls, directory):
         """
         The copies no step reads, of a step killed: 7.3 GB each. One is read
-        while its lock is held; one without a lock is just being made, or was
-        left before its lock was taken, an hour on.
+        while its lock is held; one without a lock, or on a disk with none to
+        be had, an hour on: it is being made, or was left before its lock was
+        taken, and a step reads its copy for minutes.
         """
         if fcntl is None:
             return
@@ -311,18 +318,21 @@ class Prg(Registry):
             if not (name.startswith(prefix) and os.path.isdir(copy)):
                 continue
             try:
-                with open(os.path.join(copy, cls.LOCK)) as lock:
+                # for writing, as NFS takes an exclusive lock only of a file so
+                # open, and not made where there is none
+                with open(os.path.join(copy, cls.LOCK), 'r+') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     shutil.rmtree(copy, ignore_errors=True)
-            except FileNotFoundError:
+            except BlockingIOError:
+                # being read
+                pass
+            except OSError:
+                # no lock, or none to be had on this disk: by its age
                 try:
                     if time.time() - os.path.getmtime(copy) > 3600:
                         shutil.rmtree(copy, ignore_errors=True)
                 except OSError:
                     pass
-            except OSError:
-                # being read
-                pass
 
     @classmethod
     def add_addresses(cls, importer, say=print, points=None):
@@ -443,12 +453,17 @@ class Prg(Registry):
             ) ON COMMIT DROP
         """)
         loaded = 0
-        for rows in points:
-            buffer = io.StringIO()
-            csv.writer(buffer).writerows(rows)
-            buffer.seek(0)
-            cursor.copy_expert("COPY registry_points FROM STDIN WITH (FORMAT csv)", buffer)
-            loaded += len(rows)
+        try:
+            for rows in points:
+                buffer = io.StringIO()
+                csv.writer(buffer).writerows(rows)
+                buffer.seek(0)
+                cursor.copy_expert("COPY registry_points FROM STDIN WITH (FORMAT csv)", buffer)
+                loaded += len(rows)
+        finally:
+            # the file's copy goes as its reading stops, and not when the
+            # traceback that keeps it lets go
+            getattr(points, 'close', lambda: None)()
         cursor.execute("""
             CREATE TEMP TABLE registry_houses ON COMMIT DROP AS
             SELECT row_number() OVER () AS id, r.*,
@@ -477,9 +492,9 @@ class Prg(Registry):
         A session keeps the temporary tables' buffers it took until it ends,
         whatever the setting says after: the step's session is closed, and the
         next query opens another. Not where it is inside its caller's
-        transaction.
+        transaction, nor where the caller commits it (autocommit off).
         """
-        if taken and not connection.in_atomic_block:
+        if taken and not connection.in_atomic_block and connection.get_autocommit():
             connection.close()
 
     @staticmethod

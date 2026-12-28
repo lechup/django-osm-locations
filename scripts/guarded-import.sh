@@ -62,6 +62,8 @@ UNIT=${UNIT:-osm-$COMMAND}
 PYTHON=${PYTHON:-python}
 # Where the importer puts the node index; must match LOCATIONS_CACHE_DIR.
 CACHE_DIR=${CACHE_DIR:-local}
+# Where the registers are downloaded, registries/ in it; LOCATIONS_DATA_DIR.
+DATA_DIR=${LOCATIONS_DATA_DIR:-local/osm_data}
 LOG=${LOG:-local/$COMMAND-$(date +%Y%m%d-%H%M%S).log}
 TRACE=${TRACE:-${LOG%.log}.pressure}
 
@@ -118,7 +120,7 @@ mkdir -p "$(dirname "$LOG")"
 # A killed process runs no cleanup handler, so the node index -- tens of
 # gigabytes for a large country -- outlives it. Sweep before and after.
 sweep_index() {
-    local found
+    local found copy
     found=$(find "$CACHE_DIR" -maxdepth 1 -name 'osm-node-locations-*.idx' 2>/dev/null)
     if [ -n "$found" ]; then
         echo "$found" | while read -r stale; do
@@ -126,6 +128,19 @@ sweep_index() {
             rm -f "$stale"
         done
     fi
+    # A register's layer unpacked beside its zip for a step a stop killed
+    # (Prg._unpacked), 7.3 GB for Poland's: one whose lock no step holds, and
+    # one without a lock an hour on.
+    for copy in "$DATA_DIR"/registries/.*-unpacked-*; do
+        [ -d "$copy" ] || continue
+        if [ -e "$copy/.lock" ] && command -v flock >/dev/null; then
+            flock -n "$copy/.lock" true 2>/dev/null || continue
+        elif [ -z "$(find "$copy" -maxdepth 0 -mmin +60)" ]; then
+            continue
+        fi
+        echo "removing a register's copy left unpacked $copy ($(du -sh "$copy" | cut -f1))"
+        rm -rf "$copy"
+    done
 }
 trap sweep_index EXIT
 sweep_index
