@@ -337,13 +337,15 @@ and "Elm Street Buffalo" the Elm Street in Buffalo first: the post town counts
 for half of what the ancestry does. The path is unchanged.
 
 A street, a place and a district carry the postcodes of their houses as
-`postcodes`, the most carried first and a thousand at most, each carried by
+`postcodes`, the most carried first and 5,000 at most, each carried by
 1% of its houses with a postcode and a thousandth of all, or by half of a
-postcode's of 50 houses or more (a few houses of a city's thousands with the
-next town's postcode are neither, nor its houses within the city's border; one of a
-street of two is the first, and a city whose postcodes are its streets' has
-each by the second; a code of a street's piece, a British or Dutch one, is
-its street's alone). A
+postcode's houses where it has 50 or more, or is of digits as one typed alone
+is read and in a form a tenth of the country's postcodes have (a few houses
+of a city's thousands with the next town's postcode are neither, nor its
+houses within the city's border; one of a street of two is the first, and a
+city has each of its own by the second, Kraków the 27 houses of 31-019, but
+not a typo's 2024; a code of a street's piece, a British, Dutch or
+Portuguese one or a ZIP+4, is its street's alone). A
 postcode typed alone finds them by it: see the
 [API](api.md#postcodes). The last phase of the recalculation writes them,
 once every address has its street, place and district, and only where they
