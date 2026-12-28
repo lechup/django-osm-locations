@@ -187,6 +187,9 @@ class Address(LocationMergableBase, LocationBase, LocationOSMBase):
     #: register's code and its id for it, ``PRG:<id>``. Empty for OSM's. See
     #: django_osm_locations.registries.
     registry_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    #: The register whose postcode it carries, where OSM's has none: its
+    #: code. Empty where the postcode is OSM's, or there is none.
+    postcode_registry = models.CharField(max_length=16, blank=True, default="")
 
     denorm_fields = ('country', 'countrysubarea', 'place', 'placesubarea', 'street')
     country = DenormArrayField(max_length=255)

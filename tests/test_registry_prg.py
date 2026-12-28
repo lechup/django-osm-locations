@@ -283,18 +283,95 @@ class TestTheImport:
         houses, _, _ = world
         assert by_osm(houses, 'kosciuszki 5').postcode == '30-105'
 
-    def test_again_replaces_what_it_added(self, world, importer):
+    def test_again_rewrites_what_it_added_in_place(self, world, importer):
+        """Its own keep what the recalculation derived of them, as OSM's do."""
+        from django_osm_locations.models import Address
+
         _, _, points = world
-        before = set(a.pk for a in registered().values())
+        before = {key: a.pk for key, a in registered().items()}
+        Address.objects.filter(registry_id='PRG:r3').update(place=[['Kraków', 'krakow']])
         assert Prg.add_addresses(importer, say=lambda *a: None, points=[points]) == 7
-        assert sorted(registered()) == ADDED
-        assert not before & set(a.pk for a in registered().values())
+        assert {key: a.pk for key, a in registered().items()} == before
+        assert registered()['PRG:r3'].place == [['Kraków', 'krakow']]
+
+    def test_and_removes_what_the_register_has_no_longer(self, world, importer):
+        _, _, points = world
+        Prg.add_addresses(importer, say=lambda *a: None,
+                          points=[[p for p in points if p[0] != 'PRG:r3']])
+        assert 'PRG:r3' not in registered() and 'PRG:r5' in registered()
+
+    def test_or_osm_has_now(self, world, importer):
+        _, _, points = world
+        osm('a6', '9', east(KRAKOW, 1601), 'Polna')
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        assert 'PRG:r5' not in registered()
+
+    def test_its_postcodes_given_are_told_from_osms(self, world):
+        houses, _, _ = world
+        assert by_osm(houses, 'florianska 14').postcode_registry == 'PRG'
+        assert by_osm(houses, 'kosciuszki 5').postcode_registry == ''
+
+    def test_and_a_newer_registers_take_their_place(self, world, importer):
+        houses, _, points = world
+        newer = [p[:2] + ('31-020',) + p[3:] if p[0] == 'PRG:r1' else p for p in points]
+        Prg.add_addresses(importer, say=lambda *a: None, points=[newer])
+        assert by_osm(houses, 'florianska 14').postcode == '31-020'
+        assert by_osm(houses, 'kosciuszki 5').postcode == '30-105'
+
+    def test_an_import_takes_them_back(self):
+        """OSM's own, or none, until the register gives its own again."""
+        from django_osm_locations.management.commands.importers.base import BaseImporter
+
+        defaults = BaseImporter._address_defaults({'addr:housenumber': '14', 'addr:street': 'Floriańska'})
+        assert (defaults['postcode'], defaults['postcode_registry']) == ('', '')
 
     def test_never_pairs_with_its_own(self, world, importer):
         """A second run finds OSM's houses, not the ones it added the first time."""
         _, _, points = world
         Prg.add_addresses(importer, say=lambda *a: None, points=[points])
         assert registered()['PRG:r3'].street_name == 'Tadeusza Kościuszki'
+
+
+@pytest.mark.django_db
+class TestOneHouseIsOne:
+    def add(self, importer, points):
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        return sorted(registered())
+
+    def test_of_the_same_number_nearby_only_the_nearest_is_osms(self, importer):
+        """Leśna 1 beside the Tadeusza Kościuszki 1 OSM has, at the crossroads."""
+        osm('b1', '1', KRAKOW, 'Tadeusza Kościuszki')
+        assert self.add(importer, [
+            point('k1', '1', east(KRAKOW, 5), 'Kościuszki', '05727'),
+            point('l1', '1', east(KRAKOW, 30), 'Leśna', '05800'),
+        ]) == ['PRG:l1']
+
+    def test_a_range_is_no_number(self, importer):
+        """Polna 1-3 is not Polna 13, 150 m on."""
+        osm('b2', '1-3', KRAKOW, 'Polna')
+        assert self.add(importer, [point('p13', '13', east(KRAKOW, 150), 'Polna', '16034')]) == ['PRG:p13']
+
+    def test_but_one_is_itself(self, importer):
+        osm('b3', '1-3', KRAKOW, 'Polna')
+        osm('b4', '5/7', ZABIERZOW, settlement='Zabierzów')
+        assert self.add(importer, [
+            point('p1', '1-3', east(KRAKOW, 2), 'Polna', '16034'),
+            point('z5', '5/7', east(ZABIERZOW, 2), settlement='Zabierzów', settlement_id='0089001'),
+        ]) == []
+
+    def test_a_house_nearby_names_no_street_but_its_own(self, importer):
+        """Polna Boczna 2, where it branches off, does not name Polna."""
+        osm('b5', '2', east(KRAKOW, 20), 'Polna Boczna')
+        self.add(importer, [point('p2', '2', KRAKOW, 'Polna', '16034'),
+                            point('p9', '9', east(KRAKOW, 300), 'Polna', '16034')])
+        assert registered()['PRG:p9'].street_name == 'Polna'
+
+    def test_nor_gives_it_its_postcode(self, importer):
+        from django_osm_locations.models import Address
+
+        house = osm('b6', '2', east(KRAKOW, 20), 'Polna Boczna')
+        self.add(importer, [point('p2', '2', KRAKOW, 'Polna', '16034', postcode='30-001')])
+        assert Address.objects.get(pk=house.pk).postcode == ''
 
 
 class TestTheSwitch:
@@ -313,6 +390,7 @@ class TestTheSwitch:
 
     def test_downloaded_only_where_it_is_not(self, settings, tmp_path, monkeypatch):
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        monkeypatch.setattr(Prg, 'check', classmethod(lambda cls, path: None))
         asked = []
         monkeypatch.setattr('django_osm_locations.utils.download.download_extract',
                             lambda url, path, **kwargs: asked.append(url) or open(path, 'w').close())
@@ -323,12 +401,46 @@ class TestTheSwitch:
         assert asked == [Prg.url, Prg.url]
 
 
-@pytest.mark.django_db
 class TestTheReleaseNotes:
-    def test_name_it_where_its_addresses_are(self, world):
-        from django_osm_locations.registries import used
-        assert used() == 'Addresses OSM does not have from PRG, GUGiK: {}.'.format(Prg.url)
+    def test_name_it_for_its_country(self):
+        from django_osm_locations.registries import credited
+        assert credited('pl') == 'Addresses OSM does not have from PRG, GUGiK: {}.'.format(Prg.url)
 
-    def test_and_say_nothing_where_none_are(self, db):
-        from django_osm_locations.registries import used
-        assert used() == ''
+    @pytest.mark.parametrize('token', ['de', 'us-ca', 'xx'])
+    def test_and_nothing_for_another(self, token):
+        from django_osm_locations.registries import credited
+        assert credited(token) == ''
+
+
+class TestItsFileIsChecked:
+    def test_as_gugik_writes_it(self, tmp_path):
+        Prg.check(write_register(str(tmp_path), [
+            ('PL.PZGIK.200_aaa_2016', '14', '31-019', 'ul. Floriańska', '05112', 'Kraków', '0950463', 566000.5, 244000.25),
+        ]))
+
+    def test_not_a_zip_is_no_register(self, tmp_path):
+        from django_osm_locations.registries import RegistryError
+
+        path = tmp_path / 'cut.zip'
+        path.write_bytes(b'PK\x03\x04 cut off')
+        with pytest.raises(RegistryError):
+            Prg.check(str(path))
+
+    def test_nor_one_without_its_fields(self, tmp_path, monkeypatch):
+        from django_osm_locations.registries import RegistryError
+
+        path = write_register(str(tmp_path), [
+            ('PL.PZGIK.200_aaa_2016', '14', '31-019', 'ul. Floriańska', '05112', 'Kraków', '0950463', 566000.5, 244000.25),
+        ])
+        monkeypatch.setattr(Prg, 'FIELDS', Prg.FIELDS + ('NOWE_POLE',))
+        with pytest.raises(RegistryError, match='NOWE_POLE'):
+            Prg.check(path)
+
+    def test_before_the_import(self, settings, tmp_path, monkeypatch):
+        from django_osm_locations.registries import RegistryError
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(tmp_path / 'registries')
+        (tmp_path / 'registries' / Prg.file_name).write_bytes(b'nothing')
+        with pytest.raises(RegistryError):
+            Prg.ensure(say=lambda *a: None)

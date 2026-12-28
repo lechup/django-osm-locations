@@ -25,6 +25,10 @@ def enabled():
     return bool(getattr(settings, 'LOCATIONS_REGISTRY_ADDRESSES', True))
 
 
+class RegistryError(Exception):
+    """A register that cannot be read, or not as the one it is meant to be."""
+
+
 class Registry:
     #: What an address it added carries in ``registry_id`` before its own id.
     code = ''
@@ -42,7 +46,9 @@ class Registry:
     def ensure(cls, update=False, say=print):
         """
         The register's file, downloaded where it is not in the data directory,
-        or again with ``update``: as an extract is, whole or not at all.
+        or again with ``update``: as an extract is, whole or not at all. And
+        read far enough to know it can be (``check``), before the import of
+        hours it is added after.
         """
         from ..utils.download import download_extract
 
@@ -50,7 +56,12 @@ class Registry:
         if update or not os.path.exists(path):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             download_extract(cls.url, path, say=say, data_dir=get_data_dir())
+        cls.check(path)
         return path
+
+    @classmethod
+    def check(cls, path):
+        """Raise RegistryError where the file at ``path`` cannot be read as the register."""
 
     @classmethod
     def add_addresses(cls, importer, say=print):
@@ -65,14 +76,17 @@ def known():
     return {registry.code: registry for importer in importers().values() for registry in importer.registries}
 
 
-def used():
+def credited(token):
     """
-    What the release notes of a pack say of the registers its addresses came
-    from: '' where none did.
+    What the release notes of a pack of ``token`` -- pl, us-ca -- say of the
+    registers its country's import adds addresses from: '' where it adds
+    none. By the country and not by a database, which a pack is made long
+    after, or from another country's: a licence's credit is not left to
+    what happens to be there to ask.
     """
-    from ..models import Address
+    from ..management.commands.importers import registry as importers
 
-    found = [registry for code, registry in sorted(known().items())
-             if Address.objects.filter(registry_id__startswith=code + ':').exists()]
+    found = {registry.code: registry for importer in importers().values()
+             if importer.index_token_for() == token for registry in importer.registries}
     return '\n'.join('Addresses OSM does not have from {}: {}.'.format(registry.attribution, registry.url)
-                     for registry in found)
+                     for _code, registry in sorted(found.items()))

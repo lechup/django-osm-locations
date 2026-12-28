@@ -269,7 +269,10 @@ class Command(BaseCommand):
                 # cannot be had stops the import here, not at its end
                 if registries.enabled() and not options['merge_only']:
                     for registry in importer_class.registries:
-                        registry.ensure(update=options['update'])
+                        try:
+                            registry.ensure(update=options['update'])
+                        except registries.RegistryError as exc:
+                            raise CommandError(str(exc)) from exc
                 importer = importer_class(
                     importer_class.country_slug,
                     self._osm_file_to_read(osm_repository_country, options['update']),

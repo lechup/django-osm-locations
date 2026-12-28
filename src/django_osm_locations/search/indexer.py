@@ -277,7 +277,8 @@ class Reindexer:
                 'way_id': getattr(obj, 'way_osm_id', None),
                 'relation_id': getattr(obj, 'relation_osm_id', None),
             }, **(merged.get(obj.id) or {}))
-            documents.append((obj.id, osm, getattr(obj, 'house_number', None), obj.slug))
+            documents.append((obj.id, osm, getattr(obj, 'house_number', None), obj.slug,
+                              getattr(obj, 'registry_id', None) or None))
         return self.former_slugs.for_batch(self.index.name, documents)
 
     def populate(self, total=None):

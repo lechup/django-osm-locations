@@ -41,7 +41,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 | Command | What it does |
 |---|---|
 | `locations_import <country>...` | download (if missing) and import extracts; `-u/--update` downloads again, `-i/--import-only` and `-m/--merge-only` run one half, `-r/--repo` another download server |
-| `locations_add_registry_addresses <country>` | add the houses of the country's register OSM has not, and its postcodes to OSM's that have none, to a database already imported, replacing those it added before; `-u/--update` downloads it again. Before the recalculation |
+| `locations_add_registry_addresses <country>` | add the houses of the country's register OSM has not, and its postcodes to OSM's that have none, to a database already imported, in place of those it added before; `-u/--update` downloads it again. Before the recalculation |
 | `locations_update <country>...` | apply the OSM diffs since the extract, reimport, recalculate and reindex; `-n/--dry-run`, `--max-size` kB per run (102400), `--no-recalculate`, `--no-reindex`, `--replace-all` |
 | `locations_load_land_polygons <shapefile>` | load the coastline's land polygons for the clip; `--table` |
 | `locations_clip_borders_to_land [types]` | trim borders to the coastline; `--country`, `--table`, `--resubdivide`, `--dry-run` |

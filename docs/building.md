@@ -115,7 +115,8 @@ flowchart TD
    `LOCATIONS_DATA_DIR` yet — an extract already there is read as it is — and
    imports it. A country with a register of addresses has it downloaded the
    same way, into `registries/`, and its houses OSM has not added once OSM's
-   are written: Poland's PRG, 565 MB, about ten minutes (see
+   are written: Poland's PRG, 564 MB, about forty minutes, a third of them
+   reading it (see
    [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)).
 3. `locations_clip_borders_to_land`, then `locations_check_coverage <country>`,
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing

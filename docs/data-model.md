@@ -396,29 +396,39 @@ once OSM's are written; so far Poland's, the address points of PRG
 A house is in both more often than not, under names written two ways. A
 point is OSM's house where an OSM address has its town, street and number
 within a kilometre — the street as OSM would begin it, `Floriańska` for
-`ul. Floriańska`, `Aleja Róż` for `al. Róż` — or, failing that, its number
-within 50 m under another name: OSM's `Tadeusza Kościuszki` for PRG's
-`Kościuszki`, `Generała Józefa Bema` for `gen. Józefa Bema`. Those change
-nothing OSM has but a missing postcode: an OSM house without one takes the
+`ul. Floriańska`, `Aleja Róż` for `al. Róż`, and the number as written,
+`1-3` no `13` — or, failing that, its number within 50 m under another name:
+OSM's `Tadeusza Kościuszki` for PRG's `Kościuszki`, `Generała Józefa Bema`
+for `gen. Józefa Bema`; one point for one OSM house, the nearest, so that
+`Leśna 1` beside the `Kościuszki 1` OSM has is added. Those change nothing
+OSM has but a missing postcode: an OSM house without one takes the
 register's, where the names agree or OSM's is the name it gives the
-register's street.
+register's street, and carries `postcode_registry`, the register's code.
 
 The rest are added, as OSM would tag them, and each street named as OSM
 names it: the name most of the street's houses OSM has carry, where it has
 the word the register's ends with (not `Leśna` for `Polna`, the corner
-house numbered 5 on both); where OSM has none of its houses, the OSM street
-within 100 m of them whose name and the register's each end in a word of the
-other (`Generała Józefa Bema`, not `Polna Boczna` for `Polna`); otherwise
-the register's, begun as OSM begins it.
+house numbered 5 on both) and, for a house paired by its number alone, where
+each name ends in a word of the other (not `Polna Boczna` for `Polna`, a
+house where it branches off); where OSM has none of its houses, the OSM
+street within 100 m of them whose name and the register's are so too
+(`Generała Józefa Bema`); otherwise the register's, begun as OSM begins it.
 A house without a street hangs on its town or village, as `addr:place` does.
 Each carries `registry_id`, the register's code and its id for the point,
-`PRG:<id>`, and the import replaces them all each time. Where the
+`PRG:<id>`. The import writes them by it, in place, as it writes OSM's by
+their objects: what the recalculation derived of one stays until it runs
+again, its slugs of earlier packs are followed by it as an OSM house's are by
+its object (`former_slugs`), and those the register has no longer, or OSM
+has now, are removed. The postcodes it gave OSM's houses are taken back
+first and given again, a newer register's where they changed. Where the
 recalculation finds one house twice, OSM's row stands for it, where OSM puts
 it and with OSM's postcode.
 
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
-`--update`. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
+`--update`; and opened, to see its layer and its fields are there, so that
+one that cannot be read stops the import before its hours and not after.
+A point with no position is left out, and counted. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.
 
@@ -564,7 +574,8 @@ fortnight apart 15,715 of 105,194 places changed slug (December 2026),
 `boza-wola-bramki` to `boza-wola` among them. A build given the slugs of the
 pack it replaces keeps on every document, in `former_slugs`, each slug an
 earlier pack gave the same OSM object — an address, the same object and house
-number — and carries the ones before forward, so a link is followed however
+number, or the register's id of a house a register added — and carries the
+ones before forward, so a link is followed however
 many packs ago it was made:
 
 ```bash

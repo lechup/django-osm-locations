@@ -15,7 +15,7 @@ from .importers import get_importer
 
 class Command(BaseCommand):
     help = ("Add the addresses of a country's register that OSM has not, and its postcodes to "
-            "OSM's that have none, replacing those it added before. Run the recalculation after.")
+            "OSM's that have none, in place of those it added before. Run the recalculation after.")
 
     def add_arguments(self, parser):
         parser.add_argument('country')
@@ -38,5 +38,8 @@ class Command(BaseCommand):
         # what the import tells the country's addresses by
         importer.country_border, importer.country_boundary = border, border.prepared
         for registry in importer_class.registries:
-            registry.ensure(update=options['update'], say=self.stdout.write)
+            try:
+                registry.ensure(update=options['update'], say=self.stdout.write)
+            except registries.RegistryError as exc:
+                raise CommandError(str(exc)) from exc
             registry.add_addresses(importer, say=self.stdout.write)

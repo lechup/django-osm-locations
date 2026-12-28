@@ -1305,6 +1305,8 @@ class BaseImporter(object):
             'street_name': street,
             'settlement_name': settlement,
             'postcode': tags.get('addr:postcode') or '',
+            # OSM's own, or none: a register's is given after (registries)
+            'postcode_registry': '',
         })
 
     @staticmethod

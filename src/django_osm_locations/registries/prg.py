@@ -24,11 +24,14 @@ from datetime import datetime
 from django.contrib.gis.geos import Point
 from django.db import connection, transaction
 
-from . import Registry
+from . import Registry, RegistryError
 
 #: The key a house is paired by: the text lower-cased, with no spaces, dots,
 #: hyphens or quotes. As SQL, of the expression given.
 NORMALIZED = "regexp_replace(lower(coalesce({}, '')), '[[:space:].\\-\"]+', '', 'g')"
+
+#: And its number so, with its hyphens and slashes: 1-3 is no 13, nor 5/7 57.
+NUMBER = "regexp_replace(lower(coalesce({}, '')), '[[:space:].\"]+', '', 'g')"
 
 #: A postcode as Poland writes it.
 POSTCODE = re.compile(r'^\d{2}-\d{3}$')
@@ -51,6 +54,10 @@ WORD = re.compile(r'\w+')
 
 def normalized(sql):
     return NORMALIZED.format(sql)
+
+
+def number_key(sql):
+    return NUMBER.format(sql)
 
 
 def street_name(name):
@@ -126,30 +133,59 @@ class Prg(Registry):
     NEAR_METRES = 50
 
     @classmethod
-    def points(cls, path):
-        """The register's points, a list of rows at a time, as registry_points holds them."""
+    def source(cls, path):
+        return '/vsizip/{}/{}'.format(path, cls.layer)
+
+    @classmethod
+    def check(cls, path):
+        """Its layer in the zip, with the fields read from it: as GUGiK names them."""
+        try:
+            import pyogrio
+        except ImportError as exc:
+            raise RegistryError('{} is read with pyogrio, which the importers extra installs: '
+                                'pip install django-osm-locations[importers]'.format(cls.attribution)) from exc
+        try:
+            info = pyogrio.read_info(cls.source(path), encoding='UTF-8')
+        except Exception as exc:
+            raise RegistryError('{} cannot be read from {}: {}'.format(cls.layer, path, exc)) from exc
+        missing = [name for name in cls.FIELDS if name not in list(info['fields'])]
+        if missing:
+            raise RegistryError('{} in {} has no {}'.format(cls.layer, path, ', '.join(missing)))
+
+    @classmethod
+    def points(cls, path, say=print):
+        """
+        The register's points, a list of rows at a time, as registry_points
+        holds them. A point with no position is left out, and counted.
+        """
+        import numpy
         import pyogrio
         import shapely
 
-        source = '/vsizip/{}/{}'.format(path, cls.layer)
+        source = cls.source(path)
         total = pyogrio.read_info(source, encoding='UTF-8')['features']
+        unplaced = 0
         for skip in range(0, total, cls.BATCH):
             meta, _, geometry, values = pyogrio.raw.read(
                 source, encoding='UTF-8', columns=list(cls.FIELDS),
                 skip_features=skip, max_features=cls.BATCH)
             index = {name: i for i, name in enumerate(meta['fields'])}
             columns = [values[index[name]] for name in cls.FIELDS]
-            xy = shapely.get_coordinates(shapely.from_wkb(geometry))
-            if len(xy) != len(geometry):
-                raise ValueError('a point with no position in {}'.format(path))
+            points = shapely.from_wkb(geometry)
+            xs, ys = shapely.get_x(points), shapely.get_y(points)
             rows = []
             for i in range(len(geometry)):
+                if numpy.isnan(xs[i]) or numpy.isnan(ys[i]):
+                    unplaced += 1
+                    continue
                 rid, number, postcode, street, street_id, settlement, settlement_id = (
                     '' if column[i] is None else str(column[i]).strip() for column in columns)
                 rows.append((registry_id(rid), number, postcode if POSTCODE.match(postcode) else '',
                              street, street_name(street), street_id, settlement, settlement_id,
-                             xy[i][0], xy[i][1]))
+                             xs[i], ys[i]))
             yield rows
+        if unplaced:
+            say('  {} points with no position left out'.format(unplaced))
 
     @classmethod
     def add_addresses(cls, importer, say=print, points=None):
@@ -160,14 +196,15 @@ class Prg(Registry):
         start = datetime.now()
         say('Adding the addresses of {} {} ...'.format(cls.attribution, start))
         if points is None:
-            points = cls.points(cls.ensure(say=say))
+            points = cls.points(cls.ensure(say=say), say=say)
         with transaction.atomic(), connection.cursor() as cursor:
             # the container's /dev/shm holds no shared hash of millions
             cursor.execute("SET LOCAL enable_parallel_hash = off")
             cursor.execute("SET LOCAL work_mem = '256MB'")
-            cursor.execute("""DELETE FROM "locations_address" WHERE registry_id LIKE %s""",
-                           [cls.code + ':%'])
-            say('  {} of its addresses from before removed'.format(cursor.rowcount))
+            # its postcodes of before, given anew below: an import has put
+            # OSM's own back already, and a newer register's may differ
+            cursor.execute("""UPDATE "locations_address" SET postcode = '', postcode_registry = ''
+                              WHERE postcode_registry = %s""", [cls.code])
             loaded = cls._load(cursor, points)
             say('  {} points read'.format(loaded))
             cls._pair(cursor, importer.country_border)
@@ -180,16 +217,29 @@ class Prg(Registry):
             cursor.execute("CREATE TEMP TABLE registry_names "
                            "(settlement_id text, street_id text, name text) ON COMMIT DROP")
             cursor.execute(cls.LEARNED)
-            by_houses = cls._name(cursor, learned_names(cursor.fetchall()))
+            by_houses = cls._name(cursor, learned_names(
+                # a house of the number nearby may be the corner's of the street
+                # beside: its name only where it is one street's with the register's
+                [row[:5] for row in cursor.fetchall() if (compatible if row[5] else same_street)(row[2], row[3])],
+                check=lambda *names: True))
             # a street none of whose houses OSM has, by the OSM street they are on
             cursor.execute(cls.BESIDE)
             beside = cls._name(cursor, learned_names(cursor.fetchall(), check=same_street))
             say('  {} of its streets named as OSM names them by their houses, {} by the street '
                 'they are on'.format(by_houses, beside))
-            cursor.execute(cls.POSTCODES)
+            cursor.execute(cls.POSTCODES, [cls.code])
             say('  {} OSM addresses given its postcode'.format(cursor.rowcount))
-            added, outside = cls._add(importer)
-            say('  {} addresses added, {} outside the border left out'.format(added, outside))
+            cursor.execute("CREATE TEMP TABLE registry_added (registry_id text PRIMARY KEY) ON COMMIT DROP")
+            added, outside = cls._add(importer, cursor)
+            say('  {} addresses added or kept, {} outside the border left out'.format(added, outside))
+            # rewritten in place, its own keep what the recalculation derived
+            # of them as OSM's do; gone, those OSM has now or the register not
+            cursor.execute("""
+                DELETE FROM "locations_address" a
+                WHERE a.registry_id LIKE %s
+                  AND NOT EXISTS (SELECT 1 FROM registry_added r WHERE r.registry_id = a.registry_id)
+            """, [cls.code + ':%'])
+            say('  {} of its addresses from before removed'.format(cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES))
         end = datetime.now()
@@ -197,7 +247,8 @@ class Prg(Registry):
         return added
 
     #: What it is worked out in, for the transaction alone.
-    TABLES = ('registry_houses', 'osm_houses', 'registry_pairs', 'registry_near', 'registry_names')
+    TABLES = ('registry_houses', 'osm_houses', 'registry_pairs', 'registry_near', 'registry_names',
+              'registry_added')
 
     @classmethod
     def _load(cls, cursor, points):
@@ -221,12 +272,12 @@ class Prg(Registry):
                    -- by its street as OSM would begin it: Floriańska, not ul. Floriańska
                    CASE WHEN r.named <> ''
                         THEN {settlement} || '|' || {street} || '|' || {number}
-                        ELSE '|' || {settlement} || {number} END AS k,
+                        ELSE '|' || {settlement} || '|' || {number} END AS k,
                    {number} AS n,
                    ST_SetSRID(ST_MakePoint(r.x, r.y), {srid}) AS g
             FROM registry_points r
         """.format(settlement=normalized('r.settlement'), street=normalized('r.named'),
-                   number=normalized('r.number'), srid=cls.srid))
+                   number=number_key('r.number'), srid=cls.srid))
         cursor.execute("DROP TABLE registry_points")
         cursor.execute("CREATE INDEX ON registry_houses (k)")
         cursor.execute("CREATE INDEX ON registry_houses USING gist (g)")
@@ -242,13 +293,16 @@ class Prg(Registry):
                    CASE WHEN a.street_name <> ''
                         THEN {settlement} || '|' || {street} || '|' || {number}
                         -- without a street its name is the place and the number
-                        ELSE '|' || {name} END AS k,
+                        ELSE '|' || {hung_on} || '|' || {number} END AS k,
                    {number} AS n,
                    ST_Transform(a.center, {srid}) AS g
             FROM "locations_address" a
             WHERE NOT a.is_merged AND a.registry_id = '' AND a.center IS NOT NULL{within}
         """.format(settlement=normalized('a.settlement_name'), street=normalized('a.street_name'),
-                   number=normalized('a.house_number'), name=normalized('a.name'), srid=cls.srid,
+                   number=number_key('a.house_number'), srid=cls.srid,
+                   hung_on=normalized("CASE WHEN right(a.name, length(a.house_number)) = a.house_number "
+                                      "THEN left(a.name, length(a.name) - length(a.house_number)) "
+                                      "ELSE a.name END"),
                    # the country's, of a database that may hold others
                    within='' if border is None else ' AND a.center && ST_SetSRID(ST_GeomFromText(%s), 4326)'),
             [] if border is None else [border.envelope.wkt])
@@ -266,18 +320,21 @@ class Prg(Registry):
         cursor.execute("CREATE INDEX ON registry_pairs (pid)")
         cursor.execute("CREATE INDEX ON registry_pairs (oid)")
         cursor.execute("ANALYZE registry_pairs")
-        # not paired: the nearest OSM address of the number, not paired either
+        # not paired: the nearest OSM address of the number, not paired
+        # either, and the nearest of its points to it: one house is one, and
+        # Leśna 1 beside the Kościuszki 1 OSM has is no house of OSM's
         cursor.execute("""
             CREATE TEMP TABLE registry_near ON COMMIT DROP AS
-            SELECT p.id AS pid, o.id AS oid
+            SELECT DISTINCT ON (o.id) p.id AS pid, o.id AS oid
             FROM registry_houses p
             CROSS JOIN LATERAL (
-                SELECT o.id FROM osm_houses o
+                SELECT o.id, o.g <-> p.g AS d FROM osm_houses o
                 WHERE ST_DWithin(o.g, p.g, {metres}) AND o.n = p.n
                   AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.oid = o.id)
                 ORDER BY o.g <-> p.g, o.id LIMIT 1
             ) o
             WHERE p.n <> '' AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
+            ORDER BY o.id, o.d, p.id
         """.format(metres=cls.NEAR_METRES))
         cursor.execute("CREATE INDEX ON registry_near (pid)")
         cursor.execute("ANALYZE registry_near")
@@ -286,7 +343,7 @@ class Prg(Registry):
     #: with it, or of the number nearby on the street OSM names as its own;
     #: never in place of one OSM has.
     POSTCODES = """
-        UPDATE "locations_address" AS a SET postcode = v.postcode
+        UPDATE "locations_address" AS a SET postcode = v.postcode, postcode_registry = %s
         FROM (
             SELECT DISTINCT ON (x.oid) x.oid, x.postcode
             FROM (
@@ -307,10 +364,12 @@ class Prg(Registry):
         WHERE a.id = v.oid AND a.postcode = ''
     """
 
-    #: The OSM names of each of its streets, by its houses OSM has.
+    #: The OSM names of each of its streets, by its houses OSM has: and how
+    #: many of them by their town, street and number, the rest by the number.
     LEARNED = """
-        SELECT p.settlement_id, p.street_id, min(p.street), a.street_name, count(*)
-        FROM (SELECT pid, oid FROM registry_pairs UNION ALL SELECT pid, oid FROM registry_near) x
+        SELECT p.settlement_id, p.street_id, min(p.street), a.street_name, count(*), count(*) FILTER (WHERE x.exact)
+        FROM (SELECT pid, oid, true AS exact FROM registry_pairs
+              UNION ALL SELECT pid, oid, false FROM registry_near) x
         JOIN registry_houses p ON p.id = x.pid
         JOIN "locations_address" a ON a.id = x.oid
         WHERE p.street_id <> '' AND a.street_name <> ''
@@ -362,8 +421,13 @@ class Prg(Registry):
         return len(names)
 
     @classmethod
-    def _add(cls, importer):
-        """Write its houses OSM has not, as the import writes OSM's: ``(added, outside)``."""
+    def _add(cls, importer, cursor):
+        """
+        Write its houses OSM has not, as the import writes OSM's: ``(added,
+        outside)``. Each one written is in registry_added.
+        """
+        from psycopg2.extras import execute_values
+
         from ..models import Address
 
         added = outside = 0
@@ -373,6 +437,7 @@ class Prg(Registry):
                 batch = rows.fetchmany(10000)
                 if not batch:
                     break
+                written = []
                 for rid, number, postcode, street, settlement, lon, lat in batch:
                     point = Point(lon, lat, srid=4326)
                     if not importer._within_country(point):
@@ -382,7 +447,10 @@ class Prg(Registry):
                     defaults['center'] = point
                     # its id is what it is written by, as an OSM id is
                     importer._upsert(Address, 'registry_id', rid, defaults)
+                    written.append((rid,))
                     added += 1
+                execute_values(cursor, "INSERT INTO registry_added VALUES %s ON CONFLICT DO NOTHING",
+                               written, page_size=5000)
         importer._flush_writes()
         return added, outside
 
