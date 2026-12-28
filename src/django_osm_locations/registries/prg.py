@@ -23,6 +23,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -30,6 +32,12 @@ from django.contrib.gis.geos import Point
 from django.db import DatabaseError, connection, transaction
 
 from ..utils.duplicates import SAME_HOUSE_METRES
+
+try:
+    import fcntl
+except ImportError:
+    # not POSIX: no copy is told apart as left, and none is removed
+    fcntl = None
 from . import Registry, RegistryError
 
 #: The key a house is paired by: the text lower-cased, with no spaces, dots,
@@ -212,9 +220,12 @@ class Prg(Registry):
         if unplaced:
             say('  {} points with no position left out'.format(unplaced))
 
-    #: What a copy unpacked beside the zip is called: by the process that
-    #: unpacked it, so that one a process killed left is known.
+    #: What a copy unpacked beside the zip is called; each holds a lock file
+    #: while it is read, so that one a step killed left is known.
     UNPACKED = '.{}-unpacked-'
+    LOCK = '.lock'
+    #: Room the disk keeps beside a copy, for the database and the rest.
+    UNPACK_SPARE = 5 * 1024 ** 3
 
     @classmethod
     @contextmanager
@@ -224,48 +235,93 @@ class Prg(Registry):
         while, where unzip is installed. GUGiK packs it with Deflate64, which
         GDAL unpacks slowly, and again up to each batch: Poland's 8.6 million
         points took 35 to 60 s a batch of 500,000 from the zip, 5 to 6 s from
-        a copy, which unzip writes in a minute (7.3 GB). Without unzip, or
-        where it fails, the zip itself.
+        a copy, which unzip writes in a minute (7.3 GB). Without unzip, room
+        for the copy, or where it fails, the zip itself.
         """
-        unzip = shutil.which('unzip')
-        if unzip is None:
-            say('  unzip is not installed: {} is read from the zip, which takes longer'.format(cls.layer))
+        copy = cls._unpack(path, say)
+        if copy is None:
             yield cls.source(path)
             return
-        here = os.path.dirname(os.path.abspath(path))
-        cls._remove_left_unpacked(here)
-        directory = tempfile.mkdtemp(prefix='{}{}-'.format(cls.UNPACKED.format(cls.code.lower()), os.getpid()),
-                                     dir=here)
+        directory, lock = copy
         try:
-            layer = os.path.join(directory, cls.layer)
-            done = subprocess.run(
-                [unzip, '-q', '-o', '-j', os.path.abspath(path), os.path.splitext(cls.layer)[0] + '.*',
-                 '-d', directory],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-            unpacked = done.returncode == 0 and os.path.exists(layer)
-            if not unpacked:
-                # a disk too full for it, an unzip too old for Deflate64
-                shutil.rmtree(directory, ignore_errors=True)
-                say('  unzip could not unpack {} ({}): it is read from the zip, which takes longer'.format(
-                    cls.layer, ' '.join(done.stderr.split())[-200:] or 'exit {}'.format(done.returncode)))
-            yield layer if unpacked else cls.source(path)
+            yield os.path.join(directory, cls.layer)
         finally:
             shutil.rmtree(directory, ignore_errors=True)
+            lock.close()
+
+    @classmethod
+    def _unpack(cls, path, say):
+        """A copy of the layer beside the zip, and its lock held: ``(directory, lock)``; or None, and why said."""
+        slower = ': {} is read from the zip, which takes longer'.format(cls.layer)
+        unzip = shutil.which('unzip')
+        if unzip is None:
+            say('  unzip is not installed' + slower)
+            return None
+        here = os.path.dirname(os.path.abspath(path))
+        stem = os.path.splitext(cls.layer)[0]
+        try:
+            with zipfile.ZipFile(path) as archive:
+                size = sum(entry.file_size for entry in archive.infolist()
+                           if os.path.splitext(entry.filename)[0] == stem)
+            cls._remove_left_unpacked(here)
+            free = shutil.disk_usage(here).free
+        except (OSError, zipfile.BadZipFile) as exc:
+            say('  {}{}'.format(exc, slower))
+            return None
+        if free < size + cls.UNPACK_SPARE:
+            # unzip would fill the disk the database writes to before it failed
+            say('  {:.1f} GB free beside it, and a copy takes {:.1f} GB and leaves {:.0f}{}'.format(
+                free / 1024 ** 3, size / 1024 ** 3, cls.UNPACK_SPARE / 1024 ** 3, slower))
+            return None
+        directory = lock = None
+        try:
+            directory = tempfile.mkdtemp(prefix=cls.UNPACKED.format(cls.code.lower()), dir=here)
+            lock = open(os.path.join(directory, cls.LOCK), 'w')
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            done = subprocess.run(
+                [unzip, '-q', '-o', '-j', os.path.abspath(path), stem + '.*', '-d', directory],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if done.returncode == 0 and os.path.exists(os.path.join(directory, cls.layer)):
+                return directory, lock
+            # a disk filled meanwhile, an unzip too old for Deflate64
+            why = (' '.join(done.stderr.decode('utf-8', 'replace').split())[-200:]
+                   or 'exit {}'.format(done.returncode))
+        except OSError as exc:
+            why = str(exc)
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        if lock is not None:
+            lock.close()
+        say('  unzip could not unpack it ({}){}'.format(why, slower))
+        return None
 
     @classmethod
     def _remove_left_unpacked(cls, directory):
-        """The copies of processes no longer running: 7.3 GB each, of a step killed."""
+        """
+        The copies no step reads, of a step killed: 7.3 GB each. One is read
+        while its lock is held; one without a lock is just being made, or was
+        left before its lock was taken, an hour on.
+        """
+        if fcntl is None:
+            return
         prefix = cls.UNPACKED.format(cls.code.lower())
         for name in os.listdir(directory):
-            pid = name[len(prefix):].split('-', 1)[0]
-            if not (name.startswith(prefix) and pid.isdigit()):
+            copy = os.path.join(directory, name)
+            if not (name.startswith(prefix) and os.path.isdir(copy)):
                 continue
             try:
-                os.kill(int(pid), 0)
-            except ProcessLookupError:
-                shutil.rmtree(os.path.join(directory, name), ignore_errors=True)
+                with open(os.path.join(copy, cls.LOCK)) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(copy, ignore_errors=True)
+            except FileNotFoundError:
+                try:
+                    if time.time() - os.path.getmtime(copy) > 3600:
+                        shutil.rmtree(copy, ignore_errors=True)
+                except OSError:
+                    pass
             except OSError:
-                # running, as another user
+                # being read
                 pass
 
     @classmethod
@@ -287,12 +343,14 @@ class Prg(Registry):
             # its temporary tables, of millions of rows each, in a gigabyte of
             # memory rather than PostgreSQL's 8 MB: Poland's pairing took
             # 810 s with it, 1,048 s without. Only before a session's first
-            # temporary table: one that has had one keeps what it has
+            # temporary table: one that has had one keeps what it has. The
+            # session keeps it to its end, and is closed after (_let_go_of_buffers)
             try:
                 with transaction.atomic():
                     cursor.execute("SET LOCAL temp_buffers = '1GB'")
+                buffers = True
             except DatabaseError:
-                pass
+                buffers = False
             # its postcodes of before, given anew below: an import has put
             # OSM's own back already, and a newer register's may differ
             cursor.execute("""UPDATE "locations_address" SET postcode = '', postcode_registry = ''
@@ -366,6 +424,7 @@ class Prg(Registry):
                 osms, cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES))
+        cls._let_go_of_buffers(buffers)
         end = datetime.now()
         say('Addresses of {} added: {}, took: {}\n'.format(cls.attribution, end, end - start))
         return added
@@ -411,6 +470,17 @@ class Prg(Registry):
         cursor.execute("CREATE INDEX ON registry_houses USING gist (g)")
         cursor.execute("ANALYZE registry_houses")
         return loaded
+
+    @staticmethod
+    def _let_go_of_buffers(taken):
+        """
+        A session keeps the temporary tables' buffers it took until it ends,
+        whatever the setting says after: the step's session is closed, and the
+        next query opens another. Not where it is inside its caller's
+        transaction.
+        """
+        if taken and not connection.in_atomic_block:
+            connection.close()
 
     @staticmethod
     @contextmanager

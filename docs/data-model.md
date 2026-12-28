@@ -450,8 +450,12 @@ hours and not after. Its points are read from a copy `unzip` unpacks beside
 the zip for the while, and removes after: GUGiK packs Poland's with
 Deflate64, which GDAL unpacks slowly, and the 8.6 million points took about
 14 minutes from the zip and 2 from the copy, which takes a minute and 7.3 GB
-of disk. Without `unzip`, or where it fails, they are read from the zip. A
-copy a step killed leaves is removed by the next.
+of disk. Without `unzip`, where the disk would keep less than 5 GB beside
+the copy, or where it fails, they are read from the zip. A copy a step
+killed leaves, whose lock no step holds, is removed by the next. Its
+temporary tables take a gigabyte of PostgreSQL's memory where the session
+has had none before, which the session keeps to its end: the step closes
+it after, unless it runs inside its caller's transaction.
 A point with no position is left out, and counted. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.
