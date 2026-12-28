@@ -2191,10 +2191,17 @@ class Command(BaseCommand):
     #: own -- is its street's and its houses', and not Amsterdam's, which
     #: would carry 26,000 of them.
     POSTCODE_CODE_HOUSES = 50
+    #: A postcode of digits alone, a country's letters before them or not,
+    #: needs none: Poland's are small (the median one is 13 houses in Warsaw,
+    #: 27 in Kraków), and under the floor Warsaw carried 565 of its 3,749 and
+    #: Kraków 322 of its 1,107, so 31-019 alone, 27 houses of Floriańska and
+    #: św. Tomasza, found its streets and not Kraków. Still half of the
+    #: postcode's houses: Wieliczka's twelve within Kraków's border are not.
+    POSTCODE_DIGITS = r'^([[:alpha:]]{1,2}-)?[0-9][0-9 -]*$'
     #: And the most any one carries, the most carried first, whatever the
     #: country's postcodes are like: each is in its document and on its
-    #: detail endpoint.
-    POSTCODES_MOST = 1000
+    #: detail endpoint. Warsaw's 3,749 within it.
+    POSTCODES_MOST = 5000
 
     #: What carries the postcodes of its addresses, and the address's array
     #: that names it.
@@ -2212,8 +2219,8 @@ class Command(BaseCommand):
         address, since a slug is unique within a country, and one carried by
         POSTCODE_SHARE of its houses with a postcode and POSTCODE_ALL_SHARE of
         all of them, or by POSTCODE_CODE_SHARE of the country's houses with
-        the postcode where it has POSTCODE_CODE_HOUSES; POSTCODES_MOST at
-        most. Written only where it changes.
+        the postcode where it has POSTCODE_CODE_HOUSES or is POSTCODE_DIGITS;
+        POSTCODES_MOST at most. Written only where it changes.
         """
         return """
             WITH carried AS (
@@ -2240,7 +2247,8 @@ class Command(BaseCommand):
                 ) c
                 JOIN coded d ON d.country = c.country AND d.postcode = c.postcode
                 WHERE (c.houses >= %(share)s * c.coded AND c.houses >= %(all_share)s * c.every)
-                   OR (c.houses >= %(code_share)s * d.houses AND d.houses >= %(code_houses)s)
+                   OR (c.houses >= %(code_share)s * d.houses
+                       AND (d.houses >= %(code_houses)s OR d.postcode ~ %(digits)s))
                 GROUP BY c.country, c.slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
@@ -2262,7 +2270,7 @@ class Command(BaseCommand):
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
                                {'share': cls.POSTCODE_SHARE, 'all_share': cls.POSTCODE_ALL_SHARE,
                                 'code_share': cls.POSTCODE_CODE_SHARE, 'code_houses': cls.POSTCODE_CODE_HOUSES,
-                                'most': cls.POSTCODES_MOST})
+                                'digits': cls.POSTCODE_DIGITS, 'most': cls.POSTCODES_MOST})
                 print("  {} rows changed".format(cursor.rowcount))
 
     @classmethod

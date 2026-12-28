@@ -468,6 +468,22 @@ class TestTheRecalculation:
         """Amsterdam would carry 26,000 of 1012 LG's kind."""
         houses(world['westland'], '32-001', 400)
         houses(world['westland'], '1012 LG', 3)
+        houses(world['westland'], 'D02 X285', 3)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    @pytest.mark.parametrize('code', ['31-019', '00950', '111 51', 'L-1420', 'PL-31-019'])
+    def test_unless_it_is_of_digits_alone(self, world, code):
+        """Kraków's 31-019 is 27 houses of Floriańska and św. Tomasza, of the city's thousands."""
+        houses(world['westland'], '32-001', 6000)
+        houses(world['westland'], code, 13)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001', code]
+
+    def test_and_of_half_of_its_houses_still(self, world):
+        houses(world['westland'], '32-001', 6000)
+        houses(world['westland'], '32-020', 12)
+        houses(world['westland'], '32-020', 13, elsewhere=True)
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001']
 

@@ -371,9 +371,10 @@ not in the table, being street and saint both; the index reads it as either
 
 A house carries its postcode as OSM tags it (`postcode`). A street, a place
 and a district carry those of their houses (`postcodes`), the most carried
-first, a thousand at most: a postcode counts where 1% of its houses with a
+first, 5,000 at most: a postcode counts where 1% of its houses with a
 postcode carry it, and a thousandth of all of them, or where it has half the
-houses of a postcode of 50 or more. A few houses of Kraków's thousands with
+houses of a postcode of 50 or more, or of one of digits alone, whatever its
+size: Kraków has 31-019, 27 houses of Floriańska and św. Tomasza. A few houses of Kraków's thousands with
 Wieliczka's postcode, typos or the city's edge, are neither, and would put
 Kraków first for it, nor are three of a city where few carry one; one house
 of a street of fifty is the first, where, as in Ireland, a postcode is each
@@ -384,7 +385,7 @@ the geometry, with the geometry or without it: the detail endpoint has it, and
 so has a list asked for it by `fields`.
 
 ```
-GET /api/search/?q=31-019                       # Floriańska and św. Tomasza in Kraków, their houses
+GET /api/search/?q=31-019                       # Kraków, Floriańska and św. Tomasza, their houses
 GET /api/search/?q=Floriańska 14&postcode=31-019
 GET /api/streets/?postcode=31-019,31-006
 ```
