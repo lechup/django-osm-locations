@@ -148,6 +148,29 @@ class TestHousesSharingASlug:
             """, [10.0, lat, NEAREST_PLACE_METRES - 1, azimuth] + params[1:5])
             assert cursor.fetchone()[0]
 
+    @pytest.mark.parametrize('lon, lat, azimuth', [(179.98, -16.8, 90), (-179.98, -16.8, 270), (0.0, 89.9, 90)])
+    def test_and_across_the_180th_meridian_and_by_a_pole(self, lon, lat, azimuth):
+        """A village of Fiji 3 km off at -179.99, of a house at 179.98."""
+        from django.db import connection
+
+        params = Denorm.nearest_place_params('x', lon, lat, 5000)
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT ST_Project(ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, 4999, radians(%s))::geometry
+                       && ST_Expand(ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s)
+            """, [lon, lat, azimuth] + params[1:5])
+            assert cursor.fetchone()[0]
+
+    def test_a_village_across_the_180th_meridian_tells_it_apart(self):
+        town = ['Taveuni', 'taveuni']
+        Place.objects.create(name='Vuna', slug='vuna', place=[town], center=Point(-179.99, -16.8))
+        for lon in (179.98, 179.0):
+            Address.objects.create(name='Taveuni 7', house_number='7', settlement_name='Taveuni',
+                                   place=[town], center=Point(lon, -16.8), slug='taveuni-7',
+                                   node_osm_id=int(lon * 1000))
+        Denorm.qualify_shared_address_slugs()
+        assert 'taveuni-7-vuna' in set(Address.objects.values_list('slug', flat=True))
+
     def test_by_the_nearest_place_within_reach_alone(self):
         """Steinhof, 6 km off, is beyond reach of the second house, and Aigen too."""
         furth = ['Furth an der Triesting', 'furth-an-der-triesting']

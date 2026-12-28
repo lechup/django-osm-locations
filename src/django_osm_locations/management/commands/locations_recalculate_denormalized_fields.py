@@ -1541,6 +1541,10 @@ class Command(BaseCommand):
         # the box holds all that is within reach, and the test tells
         degrees = metres * 1.01 / METRES_PER_DEGREE
         across = degrees / max(math.cos(math.radians(lat)), 0.01)
+        # a box of degrees does not wrap: across the 180th meridian, or near a
+        # pole, every longitude, and the latitude still narrows it
+        if abs(lon) + across > 180 or abs(lat) + degrees > 89:
+            across = 360
         return [within, lon, lat, across, degrees, lon, lat, metres, lon, lat]
 
     @classmethod
