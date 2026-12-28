@@ -26,7 +26,7 @@ pip install 'django-osm-locations[importers,coastline,search]' psycopg2-binary  
 
 | Extra | Brings | For |
 |---|---|---|
-| `importers` | pyosmium, Shapely, requests | `locations_import`, `locations_update`, `locations_build_group_country` |
+| `importers` | pyosmium, Shapely 2, requests, pyogrio | `locations_import`, `locations_update`, `locations_build_group_country`, Poland's register of addresses |
 | `coastline` | pyogrio, with GDAL in its wheel | `locations_load_land_polygons` |
 | `search` | opensearch-py | indexing, packing and loading |
 | `api` | the `search` extra and Django REST framework | the [API](api.md) |
@@ -113,7 +113,11 @@ flowchart TD
    made from it.
 2. `locations_import <country>` downloads the extract if it is not in
    `LOCATIONS_DATA_DIR` yet — an extract already there is read as it is — and
-   imports it.
+   imports it. A country with a register of addresses has it downloaded the
+   same way, into `registries/`, and its houses OSM has not added once OSM's
+   are written: Poland's PRG, 564 MB, about forty minutes, a third of them
+   reading it (see
+   [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)).
 3. `locations_clip_borders_to_land`, then `locations_check_coverage <country>`,
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing
    here; whoever publishes reads it (see [Coverage](#coverage)).

@@ -69,6 +69,9 @@ class TestTheTable:
              'osm': {'way_id': 9}},
             {'index': 'addresses', 'slug': 'lipowa-bramki-7', 'house_number': '7',
              'osm': {'way_id': 9}},
+            # a house a register added: no OSM object, its id there
+            {'index': 'addresses', 'slug': 'boza-wola-bramki-polna-5', 'house_number': '5',
+             'osm': {}, 'registry_id': 'PRG:d7329c9b'},
             {'index': 'no-such-index', 'slug': 'x', 'osm': {'node_id': 1}},
         ])
         former = FormerSlugs([path])
@@ -76,8 +79,9 @@ class TestTheTable:
         return former
 
     def test_every_slug_of_every_document_is_read(self, loaded):
-        # two of rzeczyca's, two for polna's own node and the one merged into it
-        assert loaded.loaded == 8
+        # two of rzeczyca's, two for polna's own node and the one merged into
+        # it, and the register's house
+        assert loaded.loaded == 9
 
     def test_a_place_by_its_node(self, loaded):
         found = loaded.for_batch('places', [(10, {'node_id': 1}, None, 'boza-wola')])
@@ -111,6 +115,27 @@ class TestTheTable:
         found = loaded.for_batch('addresses', [(10, {'way_id': 9}, '5', 'lipowa-x-5'),
                                                (11, {'way_id': 9}, '7', 'lipowa-x-7')])
         assert found == {10: ['lipowa-bramki-5'], 11: ['lipowa-bramki-7']}
+
+    def test_a_registers_house_by_its_id_there(self, loaded):
+        """PRG's house, its place's slug qualified otherwise since."""
+        found = loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5', 'PRG:d7329c9b')])
+        assert found == {10: ['boza-wola-bramki-polna-5']}
+
+    def test_and_osms_house_it_went_into(self, loaded):
+        """OSM maps it later: its row is merged into OSM's, which carries its id."""
+        found = loaded.for_batch('addresses', [
+            (10, {'way_id': 77, 'merged_registry_ids': ['PRG:d7329c9b']}, '5', 'boza-wola-polna-5')])
+        assert found == {10: ['boza-wola-bramki-polna-5']}
+
+    def test_whatever_number_osm_gives_it(self, loaded):
+        """One house by its id: OSM's it went into may write 5 as 5 or its 12A as 12a."""
+        found = loaded.for_batch('addresses', [
+            (10, {'way_id': 77, 'merged_registry_ids': ['PRG:d7329c9b']}, '5a', 'boza-wola-polna-5a')])
+        assert found == {10: ['boza-wola-bramki-polna-5']}
+
+    def test_and_by_nothing_else(self, loaded):
+        assert loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5', 'PRG:other')]) == {}
+        assert loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5')]) == {}
 
     def test_several_files(self, loaded, tmp_path):
         older = write(tmp_path / 'older.jsonl.gz', [place('boza-wola-stara', node=1)])

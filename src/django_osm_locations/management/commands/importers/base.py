@@ -16,6 +16,7 @@ from tqdm import tqdm
 
 from .. import Address, Country, CountrySubarea, Place, PlaceSubarea, Street, \
     MergeMultiline, array_agg_ordered
+from .... import registries
 from ....conf import get_cache_dir
 from ....utils.extracts import is_sorted
 from ....utils.progress import progress, show_progress_default  # noqa: F401
@@ -468,6 +469,10 @@ class BaseImporter(object):
     #
     # All four are no-ops. Override what you need; there is no need to chain.
 
+    #: The country's own registers of addresses: the houses OSM has not, and
+    #: the postcodes its own lack. See django_osm_locations.registries.
+    registries = ()
+
     def before_import(self):
         """
         Run after the extract is parsed, before anything is written.
@@ -532,6 +537,11 @@ class BaseImporter(object):
         # arrives, and this pass keeps nothing to filter afterwards.
         with transaction.atomic():
             self.import_addresses()
+
+        # Once OSM's are written: a register adds what they have not.
+        if registries.enabled():
+            for registry in self.registries:
+                registry.add_addresses(self)
 
         self.after_import()
 
@@ -1295,6 +1305,8 @@ class BaseImporter(object):
             'street_name': street,
             'settlement_name': settlement,
             'postcode': tags.get('addr:postcode') or '',
+            # OSM's own, or none: a register's is given after (registries)
+            'postcode_registry': '',
         })
 
     @staticmethod

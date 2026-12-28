@@ -63,6 +63,28 @@ if len(names) > 1:
         'Snapshot one country per directory.'.format(source, len(names), ', '.join(names)))
 PY
 
+# The registers its country's import adds addresses from besides OSM
+# (registries), credited as their licence asks: by the country, and never
+# left out unsaid -- a pack that cannot tell is not packed, and
+# before the minutes of packing it.
+COUNTRY_TOKEN=${SNAPSHOT%-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]}
+if [ -z "${PYTHON:-}" ] && [ -x .venv/bin/python ]; then PYTHON=.venv/bin/python; fi
+# GeoDjango's libraries, from the wheels where the system has none: Django
+# opens them to name the importers, as repair-packs.sh does
+WHEELS=$("${PYTHON:-python3}" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])" 2>/dev/null || true)
+if [ -n "$WHEELS" ] && ! ldconfig -p 2>/dev/null | grep -q 'libgdal\.so'; then
+    export GDAL_LIBRARY_PATH=${GDAL_LIBRARY_PATH:-$(ls "$WHEELS"/pyogrio.libs/libgdal*.so* 2>/dev/null | head -1)}
+    export GEOS_LIBRARY_PATH=${GEOS_LIBRARY_PATH:-$(ls "$WHEELS"/shapely.libs/libgeos_c*.so* 2>/dev/null | head -1)}
+    export LD_LIBRARY_PATH=$WHEELS/shapely.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+fi
+REGISTERS=$(DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings} "${PYTHON:-python3}" -c 'import sys, django; django.setup()
+from django_osm_locations.registries import credited
+print(credited(sys.argv[1]))' "$COUNTRY_TOKEN") || {
+    echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, for the notes' credit:" >&2
+    echo "run it with the PYTHON of the checkout that built it" >&2
+    exit 1
+}
+
 PARENT=$(dirname "$SOURCE")
 NAME=$(basename "$SOURCE")
 
@@ -101,5 +123,6 @@ Download every part, check them, and restore:
 Countries merge: load another one afterwards and both are searched together.
 
 Derived from OpenStreetMap data and published under the Open Database
-License. © OpenStreetMap contributors.
+License. © OpenStreetMap contributors.${REGISTERS:+
+$REGISTERS}
 NOTES

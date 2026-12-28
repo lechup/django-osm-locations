@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 from django.core.management.base import BaseCommand
 
 from ...search.client import get_client, get_index_prefix
-from ...search.indexes import INDEXES, MERGED_OSM_IDS, flatten_ancestry, names_all, place_names
+from ...search.indexes import INDEXES, MERGED_OSM_IDS, MERGED_REGISTRY_IDS, flatten_ancestry, names_all, place_names
 from ...utils.duplicates import clusters, keeper, merged_center, merged_postcode
 from ...utils.settlements import nearest, settlement_key, streets
 from ...utils.shared_slugs import SHARED_SLUG, SLUG_LENGTH, qualified
@@ -87,6 +87,14 @@ def merged_osm(stays, gone):
                 ids.add(theirs[own])
         if ids:
             osm[key] = sorted(ids)
+    # a register's house that goes, by its id there
+    registered = set(osm.get(MERGED_REGISTRY_IDS) or [])
+    for source in gone:
+        registered.update((source.get('osm') or {}).get(MERGED_REGISTRY_IDS) or [])
+        if source.get('registry_id'):
+            registered.add(source['registry_id'])
+    if registered:
+        osm[MERGED_REGISTRY_IDS] = sorted(registered)
     return osm
 
 
@@ -428,7 +436,8 @@ class Command(BaseCommand):
         after = None
         while True:
             body = {'size': 5000, 'sort': [{'slug': 'asc'}, {'id': 'asc'}],
-                    '_source': ['id', 'slug', 'ancestry', 'street_name', 'center', 'osm', 'postcode'],
+                    '_source': ['id', 'slug', 'ancestry', 'street_name', 'center', 'osm', 'postcode',
+                                'registry', 'registry_id'],
                     'query': {'match_all': {}}}
             if after:
                 body['search_after'] = after
@@ -456,8 +465,10 @@ class Command(BaseCommand):
                     # an outline: a building way, or a multipolygon -- as the recalculation has it
                     outlines = [bool((h['_source'].get('osm') or {}).get('way_id')
                                      or (h['_source'].get('osm') or {}).get('relation_id')) for h in chosen]
-                    stays = chosen[keeper(outlines)]
-                    lon, lat = merged_center([points[i] for i in members], outlines)
+                    # a register's document stands for no house OSM has, as in the recalculation
+                    registered = [bool(h['_source'].get('registry')) for h in chosen]
+                    stays = chosen[keeper(outlines, registered)]
+                    lon, lat = merged_center([points[i] for i in members], outlines, registered)
                     gone = [h['_source'] for h in chosen if h is not stays]
                     actions.append({'_op_type': 'update', '_index': stays['_index'], '_id': stays['_id'],
                                     'doc': {'center': {'lon': lon, 'lat': lat},
@@ -465,7 +476,8 @@ class Command(BaseCommand):
                                             'bbox': [lon - NEAR, lat - NEAR, lon + NEAR, lat + NEAR],
                                             # as the indexer writes none: None
                                             'postcode': merged_postcode(
-                                                [h['_source'].get('postcode') or '' for h in chosen])
+                                                [h['_source'].get('postcode') or '' for h in chosen],
+                                                registered)
                                             or None}})
                     for hit in chosen:
                         if hit is not stays:

@@ -1,3 +1,4 @@
+from ....registries.prg import Prg
 from ....utils.progress import progress
 
 from .base import BaseImporter
@@ -21,6 +22,9 @@ class PolandImporter(BaseImporter):
     # gminy are divisions here; a city's gmina, merged into the city, still counts
     coverage_regions = (('countrysubarea', (4,)),)
     coverage_municipalities = (('countrysubarea', (7,)),)
+
+    #: The national register's address points: the houses OSM has not.
+    registries = (Prg,)
 
     #: What joins a name in two languages into one: "Wilamowice - Wymysoü".
     TWO_LANGUAGE_SEPARATORS = (' - ', ' – ', ' / ', '/')

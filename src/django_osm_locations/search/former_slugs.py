@@ -16,11 +16,13 @@ carried forward, so a link is followed however many packs ago it was made.
 A location is the same one from pack to pack by its OSM object: the node,
 way or relation, and those merged into it -- an object merged into another
 since brings its slugs along. An address is one by its object and its house
-number, as one building can carry several.
+number, as one building can carry several; one a country's register added,
+which has no OSM object, by its id in the register (``registry_id``).
 
 ``locations_dump_slugs`` writes a loaded pack's slugs; ``locations_reindex
 --former-slugs`` reads them. The file is JSON lines, ``index``, ``osm``,
-``slug``, and ``former_slugs`` and ``house_number`` where there are any --
+``slug``, and ``former_slugs``, ``house_number`` and ``registry_id`` where
+there are any --
 which a dump of ``locations_dump_pack`` also is, for the places and divisions
 it holds.
 """
@@ -31,7 +33,7 @@ import json
 from django.db import connection
 
 from .client import get_client, get_index_prefix
-from .indexes import INDEXES
+from .indexes import INDEXES, MERGED_REGISTRY_IDS
 
 #: The field, on every index.
 FORMER_SLUGS = 'former_slugs'
@@ -39,6 +41,8 @@ FORMER_SLUGS = 'former_slugs'
 #: What a document is told apart by, as the dump writes it.
 OSM_FIELDS = (('n', 'node_id'), ('w', 'way_id'), ('r', 'relation_id'))
 MERGED_FIELDS = (('n', 'merged_node_ids'), ('w', 'merged_way_ids'), ('r', 'merged_relation_ids'))
+#: And an address a register added, by its id there.
+REGISTRY_KIND = 'g'
 
 #: The table a build reads them from: one session's, gone with it.
 TABLE = 'locations_former_slugs'
@@ -61,7 +65,7 @@ def dump(out, client=None, prefix=None, page=5000, indexes=None):
     for name in indexes or INDEXES:
         fields = ['slug', 'osm', FORMER_SLUGS]
         if name == 'addresses':
-            fields.append('house_number')
+            fields += ['house_number', 'registry_id']
         alias = INDEXES[name].alias(prefix)
         if not client.indices.exists(index=alias):
             written[name] = 0
@@ -77,6 +81,8 @@ def dump(out, client=None, prefix=None, page=5000, indexes=None):
                     line[FORMER_SLUGS] = source[FORMER_SLUGS]
                 if source.get('house_number'):
                     line['house_number'] = source['house_number']
+                if source.get('registry_id'):
+                    line['registry_id'] = source['registry_id']
                 out.write(json.dumps(line, ensure_ascii=False) + '\n')
                 n += 1
             res = client.scroll(scroll_id=res['_scroll_id'], scroll='5m')
@@ -85,19 +91,24 @@ def dump(out, client=None, prefix=None, page=5000, indexes=None):
     return written
 
 
-def keys(index, osm, house_number=None):
+def keys(index, osm, house_number=None, registry_id=None):
     """
-    ``(index, kind, osm id, house number)`` for a location's own OSM object and
-    for those merged into it. The house number only for an address, '' else.
+    ``(index, kind, id, house number)`` for a location's own OSM object and
+    for those merged into it, and for its register's id where a register
+    added it. The id as text; the house number only for an address, '' else.
     """
     number = (house_number or '') if index == 'addresses' else ''
     osm = osm or {}
     for kind, field in OSM_FIELDS:
         if osm.get(field) is not None:
-            yield index, kind, int(osm[field]), number
+            yield index, kind, str(int(osm[field])), number
     for kind, field in MERGED_FIELDS:
         for value in osm.get(field) or ():
-            yield index, kind, int(value), number
+            yield index, kind, str(int(value)), number
+    if index == 'addresses':
+        # one house, by no number: OSM's that it went into may write it 12a for 12A
+        for value in ([registry_id] if registry_id else []) + list(osm.get(MERGED_REGISTRY_IDS) or ()):
+            yield index, REGISTRY_KIND, str(value), ''
 
 
 def rows(paths):
@@ -111,7 +122,7 @@ def rows(paths):
                     continue
                 slugs = [line.get('slug')] + list(line.get(FORMER_SLUGS) or ())
                 slugs = [slug for slug in slugs if slug]
-                for key in keys(index, line.get('osm'), line.get('house_number')):
+                for key in keys(index, line.get('osm'), line.get('house_number'), line.get('registry_id')):
                     for slug in slugs:
                         yield key + (slug,)
 
@@ -134,7 +145,7 @@ class FormerSlugs:
         with connection.cursor() as cursor:
             cursor.execute('DROP TABLE IF EXISTS {}'.format(TABLE))
             cursor.execute(
-                'CREATE TEMPORARY TABLE {} (index text, kind char(1), osm_id bigint, '
+                'CREATE TEMPORARY TABLE {} (index text, kind char(1), osm_id text, '
                 'house_number text, slug text)'.format(TABLE))
             self.loaded = self._copy(cursor, rows(self.paths))
             cursor.execute('CREATE INDEX ON {} (index, kind, osm_id)'.format(TABLE))
@@ -165,11 +176,12 @@ class FormerSlugs:
     def for_batch(self, index, documents):
         """
         ``{document id: [slug, ...]}``: what earlier packs called each of
-        ``documents``, ``(id, osm, house number, slug)``, less its slug now.
+        ``documents``, ``(id, osm, house number, slug[, registry id])``, less
+        its slug now.
         """
         wanted = {}
-        for pk, osm, house_number, _slug in documents:
-            for key in keys(index, osm, house_number):
+        for pk, osm, house_number, _slug, *registry_id in documents:
+            for key in keys(index, osm, house_number, *registry_id[:1]):
                 wanted.setdefault(key, []).append(pk)
         if not wanted:
             return {}
@@ -186,7 +198,7 @@ class FormerSlugs:
                 for osm_id, number, slug in cursor.fetchall():
                     for pk in wanted.get((index, kind, osm_id, number), ()):
                         found.setdefault(pk, set()).add(slug)
-        own = {pk: slug for pk, _osm, _number, slug in documents}
+        own = {pk: slug for pk, _osm, _number, slug, *_registry_id in documents}
         return {pk: sorted(slugs - {own[pk]}) for pk, slugs in found.items() if slugs - {own[pk]}}
 
 

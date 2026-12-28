@@ -144,6 +144,9 @@ BASE_PROPERTIES = {
             'merged_node_ids': {'type': 'long'},
             'merged_way_ids': {'type': 'long'},
             'merged_relation_ids': {'type': 'long'},
+            # and the register's ids of its houses merged into this one: an
+            # old link to one is this house's (search.former_slugs)
+            'merged_registry_ids': {'type': 'keyword', 'doc_values': False},
         }
     },
     # Which OSM admin_level this came from. Without it a constituent country, a
@@ -238,6 +241,12 @@ ADDRESS_PROPERTIES = {
     'street_name': {'type': 'keyword'},
     'settlement_name': {'type': 'keyword'},
     'postcode': {'type': 'keyword'},
+    # the register that added it, OSM having none: see registries
+    'registry': {'type': 'keyword'},
+    # and its id there, which it is the same house by from pack to pack, as
+    # an OSM address is by its object: the judge finds a house drawn from
+    # one pack in the other by it (quality.samples)
+    'registry_id': {'type': 'keyword', 'doc_values': False},
     PLACE_POPULATION: {'type': 'long'},
     # The slug the house shared with others, where it did: see
     # utils.shared_slugs. The detail endpoint names them all when asked for it.
@@ -290,6 +299,8 @@ def clean_ancestry(entries, own_level=None, own_slug=None):
 
 #: The ``osm`` keys for what was merged into a location, as node, way, relation.
 MERGED_OSM_IDS = ('merged_node_ids', 'merged_way_ids', 'merged_relation_ids')
+#: And the register's ids of those a register added, where it has any.
+MERGED_REGISTRY_IDS = 'merged_registry_ids'
 
 
 def names_all(names):
@@ -444,14 +455,19 @@ class LocationIndex:
         if not hasattr(self.model, 'merged_into'):
             return {}
         found = {}
+        registered = hasattr(self.model, 'registry_id')
+        fields = ['merged_into', 'node_osm_id', 'way_osm_id', 'relation_osm_id']
         rows = self.model.objects.filter(is_merged=True, merged_into__in=ids).values_list(
-            'merged_into', 'node_osm_id', 'way_osm_id', 'relation_osm_id')
-        for into, node, way, relation in rows:
-            ids_ = found.setdefault(into, {key: [] for key in MERGED_OSM_IDS})
+            *fields + (['registry_id'] if registered else []))
+        for into, node, way, relation, *registry_id in rows:
+            ids_ = found.setdefault(into, {key: [] for key in MERGED_OSM_IDS + (MERGED_REGISTRY_IDS,)})
             for key, value in zip(MERGED_OSM_IDS, (node, way, relation)):
                 if value is not None:
                     ids_[key].append(value)
-        return {into: {key: sorted(set(values)) for key, values in ids_.items()}
+            if registry_id and registry_id[0]:
+                ids_[MERGED_REGISTRY_IDS].append(registry_id[0])
+        return {into: {key: sorted(set(values)) for key, values in ids_.items()
+                       if values or key != MERGED_REGISTRY_IDS}
                 for into, ids_ in found.items()}
 
     def place_populations(self, batch, known=None):
@@ -551,6 +567,8 @@ class LocationIndex:
             doc['street_name'] = obj.street_name or None
             doc['settlement_name'] = obj.settlement_name or None
             doc['postcode'] = obj.postcode or None
+            doc['registry'] = (getattr(obj, 'registry_id', '') or '').partition(':')[0] or None
+            doc['registry_id'] = getattr(obj, 'registry_id', '') or None
             # told apart from others that had it: see utils.shared_slugs
             derived = obj.slugify[:255]
             doc[SHARED_SLUG] = derived if obj.slug != derived else None

@@ -54,3 +54,5 @@ LOCATIONS_OPENSEARCH_INDEX_PREFIX = os.environ.get(
 )
 # no test asks Wikidata: the ones about it answer for it (test_wikidata_population)
 LOCATIONS_WIKIDATA_POPULATION = False
+# nor downloads a register of addresses: test_registry_prg hands its points over
+LOCATIONS_REGISTRY_ADDRESSES = False

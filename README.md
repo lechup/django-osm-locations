@@ -179,3 +179,8 @@ which is ODbL for the same reason.
 
 Population that OSM does not give comes from [Wikidata](https://www.wikidata.org),
 which is CC0 and asks for no attribution.
+
+Poland's addresses that OSM does not have come from PRG, the national register
+of GUGiK (Państwowy Rejestr Granic). Its data are free of charge and of any
+licence, for any use (Prawo geodezyjne i kartograficzne, art. 40a ust. 2 pkt 1
+lit. a and art. 40c ust. 5); they are attributed as "PRG, GUGiK" all the same.
