@@ -127,6 +127,12 @@ class TestTheTable:
             (10, {'way_id': 77, 'merged_registry_ids': ['PRG:d7329c9b']}, '5', 'boza-wola-polna-5')])
         assert found == {10: ['boza-wola-bramki-polna-5']}
 
+    def test_whatever_number_osm_gives_it(self, loaded):
+        """One house by its id: OSM's it went into may write 5 as 5 or its 12A as 12a."""
+        found = loaded.for_batch('addresses', [
+            (10, {'way_id': 77, 'merged_registry_ids': ['PRG:d7329c9b']}, '5a', 'boza-wola-polna-5a')])
+        assert found == {10: ['boza-wola-bramki-polna-5']}
+
     def test_and_by_nothing_else(self, loaded):
         assert loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5', 'PRG:other')]) == {}
         assert loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5')]) == {}

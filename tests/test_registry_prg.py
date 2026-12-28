@@ -356,6 +356,25 @@ class TestTheImport:
         assert (house.is_merged, house.merged_into_id) == (False, None)
         assert (by_osm(houses, 'lesna 5').postcode, by_osm(houses, 'lesna 5').postcode_registry) == ('', '')
 
+    def test_pairs_with_no_house_another_country_has(self, world, importer):
+        """Görlitz across the river from Zgorzelec, in a database that holds both."""
+        from django_osm_locations.models import Address
+
+        _, _, points = world
+        gorlitz = osm('g1', '3', east(KRAKOW, 2510), 'Róż')
+        Address.objects.filter(pk=gorlitz.pk).update(country=[['Deutschland', 'deutschland']])
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        assert 'PRG:r9' in registered() and not registered()['PRG:r9'].is_merged
+
+    def test_but_with_one_of_its_own_placed_already(self, world, importer):
+        from django_osm_locations.models import Address
+
+        _, _, points = world
+        roz = osm('g1', '3', east(KRAKOW, 2510), 'Róż')
+        Address.objects.filter(pk=roz.pk).update(country=[['Polska', importer.country.slug]])
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        assert registered()['PRG:r9'].merged_into_id == roz.pk
+
     def test_leaves_out_a_point_with_no_id(self, importer):
         """Written by its id, one would be written over the other."""
         said = []

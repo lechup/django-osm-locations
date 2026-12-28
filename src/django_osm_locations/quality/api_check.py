@@ -265,7 +265,7 @@ def _run(iso, out_path, samples_path, strict_city, seen=(0,), own=None):
     samples = Samples(raw, samples_path)
 
     def sample(index, filters, n, fields, salt=0):
-        body = {'size': n, '_source': fields + ['osm'], 'query': {'function_score': {
+        body = {'size': n, '_source': fields + ['osm', 'registry_id'], 'query': {'function_score': {
             'query': {'bool': {'filter': filters}},
             'random_score': {'seed': SEED + salt, 'field': 'id'}, 'boost_mode': 'replace'}}}
         return samples(index, lambda: [h['_source'] for h in raw(index, body)])

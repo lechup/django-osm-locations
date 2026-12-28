@@ -80,7 +80,7 @@ def run(iso, out_path, samples_path=None, strict_city=True):
         return {'term': {'ancestry_slugs': city_slug}}
 
     def sample(index, city_slug, n, fields):
-        body = {'size': n, '_source': fields + ['osm'], 'query': {'function_score': {
+        body = {'size': n, '_source': fields + ['osm', 'registry_id'], 'query': {'function_score': {
             'query': {'bool': {'filter': [in_city(city_slug)]}},
             'random_score': {'seed': SEED, 'field': '_seq_no'}, 'boost_mode': 'replace'}}}
         return samples(index, lambda: [h['_source'] for h in search(index, body)])

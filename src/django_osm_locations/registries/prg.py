@@ -109,6 +109,13 @@ def learned_names(rows, check=compatible):
     return {key: name for key, (_, name) in best.items()}
 
 
+#: Not a row another country's recalculation placed: a database may hold the
+#: neighbours, and Poland's box takes in Görlitz and Frankfurt (Oder) across
+#: the river. A row of a fresh import is in none yet. As the recalculation
+#: scopes an address (ADDRESS_SCOPE).
+NOT_ANOTHERS = "coalesce(nullif({a}.country[1][2], ''), {a}.country[2][2], '') IN ('', %s)"
+
+
 def registry_id(value):
     found = LOCAL_ID.match(value or '')
     return 'PRG:' + (found.group(1) if found else value or '')[:60]
@@ -203,8 +210,10 @@ class Prg(Registry):
         if points is None:
             points = cls.points(cls.ensure(say=say), say=say)
         with transaction.atomic(), connection.cursor() as cursor:
-            # the container's /dev/shm holds no shared hash of millions
-            cursor.execute("SET LOCAL enable_parallel_hash = off")
+            # one process: each worker of a query over millions would take its
+            # own work_mem for each of its sorts, on a machine of 16 GB, and the
+            # container's /dev/shm holds no shared hash of millions anyway
+            cursor.execute("SET LOCAL max_parallel_workers_per_gather = 0")
             cursor.execute("SET LOCAL work_mem = '256MB'")
             # its postcodes of before, given anew below: an import has put
             # OSM's own back already, and a newer register's may differ
@@ -218,7 +227,8 @@ class Prg(Registry):
                               WHERE registry_id LIKE %s AND is_merged""", [cls.code + ':%'])
             loaded = cls._load(cursor, points)
             say('  {} points read'.format(loaded))
-            cls._pair(cursor, importer.country_border)
+            country = getattr(getattr(importer, 'country', None), 'slug', None)
+            cls._pair(cursor, importer.country_border, country)
             cursor.execute("SELECT count(*) FROM registry_pairs")
             paired = cursor.fetchone()[0]
             cursor.execute("SELECT count(*) FROM registry_near")
@@ -234,7 +244,9 @@ class Prg(Registry):
                 [row[:5] for row in cursor.fetchall() if (compatible if row[5] else same_street)(row[2], row[3])],
                 check=lambda *names: True))
             # a street none of whose houses OSM has, by the OSM street they are on
-            cursor.execute(cls.BESIDE)
+            cursor.execute(cls.BESIDE.format(theirs='' if country is None else
+                                             ' AND ' + NOT_ANOTHERS.format(a='s')),
+                           [] if country is None else [country])
             beside = cls._name(cursor, learned_names(cursor.fetchall(), check=same_street))
             say('  {} of its streets named as OSM names them by their houses, {} by the street '
                 'they are on'.format(by_houses, beside))
@@ -321,7 +333,7 @@ class Prg(Registry):
         return loaded
 
     @classmethod
-    def _pair(cls, cursor, border):
+    def _pair(cls, cursor, border, country=None):
         """registry_pairs and registry_near: which of its points OSM has, and as which address."""
         cursor.execute("""
             CREATE TEMP TABLE osm_houses ON COMMIT DROP AS
@@ -341,8 +353,9 @@ class Prg(Registry):
                                       "THEN left(a.name, length(a.name) - length(a.house_number)) "
                                       "ELSE a.name END"),
                    # the country's, of a database that may hold others
-                   within='' if border is None else ' AND a.center && ST_SetSRID(ST_GeomFromText(%s), 4326)'),
-            [] if border is None else [border.envelope.wkt])
+                   within=('' if border is None else ' AND a.center && ST_SetSRID(ST_GeomFromText(%s), 4326)')
+                   + ('' if country is None else ' AND ' + NOT_ANOTHERS.format(a='a'))),
+            ([] if border is None else [border.envelope.wkt]) + ([] if country is None else [country]))
         cursor.execute("CREATE INDEX ON osm_houses (k)")
         cursor.execute("CREATE INDEX ON osm_houses USING gist (g)")
         cursor.execute("ANALYZE osm_houses")
@@ -428,7 +441,7 @@ class Prg(Registry):
         JOIN "locations_street" s
           ON s.lines && ST_Expand(w.at, 0.002)
          AND ST_DWithin(s.lines::geography, w.at::geography, {metres})
-        WHERE p.street_id <> '' AND s.name <> '' AND NOT s.is_merged
+        WHERE p.street_id <> '' AND s.name <> '' AND NOT s.is_merged{{theirs}}
           AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
           AND NOT EXISTS (SELECT 1 FROM registry_near x WHERE x.pid = p.id)
           -- named already by its houses

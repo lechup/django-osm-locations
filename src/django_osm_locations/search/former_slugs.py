@@ -106,8 +106,9 @@ def keys(index, osm, house_number=None, registry_id=None):
         for value in osm.get(field) or ():
             yield index, kind, str(int(value)), number
     if index == 'addresses':
+        # one house, by no number: OSM's that it went into may write it 12a for 12A
         for value in ([registry_id] if registry_id else []) + list(osm.get(MERGED_REGISTRY_IDS) or ()):
-            yield index, REGISTRY_KIND, str(value), number
+            yield index, REGISTRY_KIND, str(value), ''
 
 
 def rows(paths):

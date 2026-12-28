@@ -146,7 +146,7 @@ BASE_PROPERTIES = {
             'merged_relation_ids': {'type': 'long'},
             # and the register's ids of its houses merged into this one: an
             # old link to one is this house's (search.former_slugs)
-            'merged_registry_ids': {'type': 'keyword', 'index': False, 'doc_values': False},
+            'merged_registry_ids': {'type': 'keyword', 'doc_values': False},
         }
     },
     # Which OSM admin_level this came from. Without it a constituent country, a
@@ -244,8 +244,9 @@ ADDRESS_PROPERTIES = {
     # the register that added it, OSM having none: see registries
     'registry': {'type': 'keyword'},
     # and its id there, which it is the same house by from pack to pack, as
-    # an OSM address is by its object: read back, never searched
-    'registry_id': {'type': 'keyword', 'index': False, 'doc_values': False},
+    # an OSM address is by its object: the judge finds a house drawn from
+    # one pack in the other by it (quality.samples)
+    'registry_id': {'type': 'keyword', 'doc_values': False},
     PLACE_POPULATION: {'type': 'long'},
     # The slug the house shared with others, where it did: see
     # utils.shared_slugs. The detail endpoint names them all when asked for it.

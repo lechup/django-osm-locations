@@ -10,7 +10,8 @@ queries never asked of the old one.
 Given a path, the run that finds no file there draws its sample and writes
 it; the run that finds it asks the same of its own pack. Each document drawn
 is found again by its OSM ids -- as its own, or among the ids merged into
-another -- and comes with this pack's name and slug; a city whose ids are
+another -- or a house a register added by its id there, and comes with this
+pack's name and slug; a city whose ids are
 gone, by its name. One the pack no longer has keeps the other pack's, its
 slug under GONE, so what is asked of it fails as the loss it is. Without a
 path, each run draws its own.
@@ -65,10 +66,14 @@ class Samples:
         osm = doc.get('osm') or {}
         own = [{'term': {'osm.' + key: {'value': osm[key], 'boost': 2}}} for key in OSM_IDS if osm.get(key)]
         merged = [{'term': {'osm.merged_{}s'.format(key): osm[key]}} for key in OSM_IDS if osm.get(key)]
+        # a building's numbers are each a document with the building's id
+        filters = [{'term': {'house_number': doc['house_number']}}] if own and doc.get('house_number') else []
+        if doc.get('registry_id'):
+            # one house: its own, or merged into the house OSM has now
+            own.append({'term': {'registry_id': {'value': doc['registry_id'], 'boost': 2}}})
+            merged.append({'term': {'osm.merged_registry_ids': doc['registry_id']}})
         if not own:
             return dict(doc, slug=GONE + doc['slug'])
-        # a building's numbers are each a document with the building's id
-        filters = [{'term': {'house_number': doc['house_number']}}] if doc.get('house_number') else []
         hits = self.search(index, {'size': 1, '_source': list(doc), 'query': {'bool': {
             'filter': filters, 'should': own + merged, 'minimum_should_match': 1}}})
         if not hits and index == 'places' and 'population' in doc:
