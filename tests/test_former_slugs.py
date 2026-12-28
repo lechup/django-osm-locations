@@ -121,6 +121,12 @@ class TestTheTable:
         found = loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5', 'PRG:d7329c9b')])
         assert found == {10: ['boza-wola-bramki-polna-5']}
 
+    def test_and_osms_house_it_went_into(self, loaded):
+        """OSM maps it later: its row is merged into OSM's, which carries its id."""
+        found = loaded.for_batch('addresses', [
+            (10, {'way_id': 77, 'merged_registry_ids': ['PRG:d7329c9b']}, '5', 'boza-wola-polna-5')])
+        assert found == {10: ['boza-wola-bramki-polna-5']}
+
     def test_and_by_nothing_else(self, loaded):
         assert loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5', 'PRG:other')]) == {}
         assert loaded.for_batch('addresses', [(10, {}, '5', 'boza-wola-polna-5')]) == {}

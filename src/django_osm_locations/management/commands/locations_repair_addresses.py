@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 from django.core.management.base import BaseCommand
 
 from ...search.client import get_client, get_index_prefix
-from ...search.indexes import INDEXES, MERGED_OSM_IDS, flatten_ancestry, names_all, place_names
+from ...search.indexes import INDEXES, MERGED_OSM_IDS, MERGED_REGISTRY_IDS, flatten_ancestry, names_all, place_names
 from ...utils.duplicates import clusters, keeper, merged_center, merged_postcode
 from ...utils.settlements import nearest, settlement_key, streets
 from ...utils.shared_slugs import SHARED_SLUG, SLUG_LENGTH, qualified
@@ -87,6 +87,14 @@ def merged_osm(stays, gone):
                 ids.add(theirs[own])
         if ids:
             osm[key] = sorted(ids)
+    # a register's house that goes, by its id there
+    registered = set(osm.get(MERGED_REGISTRY_IDS) or [])
+    for source in gone:
+        registered.update((source.get('osm') or {}).get(MERGED_REGISTRY_IDS) or [])
+        if source.get('registry_id'):
+            registered.add(source['registry_id'])
+    if registered:
+        osm[MERGED_REGISTRY_IDS] = sorted(registered)
     return osm
 
 
@@ -429,7 +437,7 @@ class Command(BaseCommand):
         while True:
             body = {'size': 5000, 'sort': [{'slug': 'asc'}, {'id': 'asc'}],
                     '_source': ['id', 'slug', 'ancestry', 'street_name', 'center', 'osm', 'postcode',
-                                'registry'],
+                                'registry', 'registry_id'],
                     'query': {'match_all': {}}}
             if after:
                 body['search_after'] = after

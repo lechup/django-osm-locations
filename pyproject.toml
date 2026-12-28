@@ -56,7 +56,8 @@ api = [
 # OSM import pipeline (the locations_import management command).
 importers = [
     "requests>=2.25",
-    "Shapely>=1.8",
+    # 2: its arrays, which the register's points are read with (registries.prg)
+    "Shapely>=2.0",
     "osmium>=3.6",
     # Poland's register of addresses is a shapefile (registries.prg)
     "pyogrio>=0.7",

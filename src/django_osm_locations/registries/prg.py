@@ -141,9 +141,14 @@ class Prg(Registry):
         """Its layer in the zip, with the fields read from it: as GUGiK names them."""
         try:
             import pyogrio
+            import shapely
         except ImportError as exc:
-            raise RegistryError('{} is read with pyogrio, which the importers extra installs: '
+            raise RegistryError('{} is read with pyogrio and Shapely, which the importers extra installs: '
                                 'pip install django-osm-locations[importers]'.format(cls.attribution)) from exc
+        if not hasattr(shapely, 'from_wkb'):
+            # its points are read a batch at a time, with Shapely 2's arrays
+            raise RegistryError('{} is read with Shapely 2, and {} is installed: '
+                                'pip install "Shapely>=2"'.format(cls.attribution, shapely.__version__))
         try:
             info = pyogrio.read_info(cls.source(path), encoding='UTF-8')
         except Exception as exc:
@@ -205,6 +210,12 @@ class Prg(Registry):
             # OSM's own back already, and a newer register's may differ
             cursor.execute("""UPDATE "locations_address" SET postcode = '', postcode_registry = ''
                               WHERE postcode_registry = %s""", [cls.code])
+            # and its houses merged before a house again: those OSM has, by
+            # the pairing below, merged into it again; the rest for the
+            # recalculation to merge again, with the postcode they give the
+            # house they go into -- which no step takes back once merged
+            cursor.execute("""UPDATE "locations_address" SET is_merged = false, merged_into_id = NULL
+                              WHERE registry_id LIKE %s AND is_merged""", [cls.code + ':%'])
             loaded = cls._load(cursor, points)
             say('  {} points read'.format(loaded))
             cls._pair(cursor, importer.country_border)
@@ -230,24 +241,39 @@ class Prg(Registry):
             cursor.execute(cls.POSTCODES, [cls.code])
             say('  {} OSM addresses given its postcode'.format(cursor.rowcount))
             cursor.execute("CREATE TEMP TABLE registry_added (registry_id text PRIMARY KEY) ON COMMIT DROP")
-            added, outside = cls._add(importer, cursor)
+            added, outside = cls._add(importer, cursor, say=say)
             say('  {} addresses added or kept, {} outside the border left out'.format(added, outside))
             # rewritten in place, its own keep what the recalculation derived
-            # of them as OSM's do; gone, those OSM has now or the register not
+            # of them as OSM's do. Those OSM has now are merged into OSM's
+            # house, which carries their ids, so that a link to one leads there
+            # (search.former_slugs); those the register has no longer go
             cursor.execute("""
                 CREATE TEMP TABLE registry_gone ON COMMIT DROP AS
-                SELECT a.id FROM "locations_address" a
+                SELECT a.id, h.oid FROM "locations_address" a
+                LEFT JOIN (
+                    SELECT DISTINCT ON (p.registry_id) p.registry_id, x.oid
+                    FROM (SELECT pid, oid FROM registry_pairs UNION ALL SELECT pid, oid FROM registry_near) x
+                    JOIN registry_houses p ON p.id = x.pid
+                    ORDER BY p.registry_id, x.oid
+                ) h ON h.registry_id = a.registry_id
                 WHERE a.registry_id LIKE %s
                   AND NOT EXISTS (SELECT 1 FROM registry_added r WHERE r.registry_id = a.registry_id)
             """, [cls.code + ':%'])
-            # what was merged into one of them is a house again, for the
-            # recalculation to place: no step ever takes a merge back
+            # what was merged into one of them goes on with it, or is a house
+            # again, for the recalculation to place: no step takes a merge back
             cursor.execute("""
-                UPDATE "locations_address" a SET is_merged = false, merged_into_id = NULL
-                WHERE a.merged_into_id IN (SELECT id FROM registry_gone)
+                UPDATE "locations_address" a SET is_merged = g.oid IS NOT NULL, merged_into_id = g.oid
+                FROM registry_gone g WHERE a.merged_into_id = g.id
             """)
-            cursor.execute("""DELETE FROM "locations_address" WHERE id IN (SELECT id FROM registry_gone)""")
-            say('  {} of its addresses from before removed'.format(cursor.rowcount))
+            cursor.execute("""
+                UPDATE "locations_address" a SET is_merged = true, merged_into_id = g.oid
+                FROM registry_gone g WHERE a.id = g.id AND g.oid IS NOT NULL
+            """)
+            osms = cursor.rowcount
+            cursor.execute("""DELETE FROM "locations_address"
+                              WHERE id IN (SELECT id FROM registry_gone WHERE oid IS NULL)""")
+            say('  of its addresses from before, {} merged into the house OSM has now, {} removed'.format(
+                osms, cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES))
         end = datetime.now()
@@ -434,7 +460,7 @@ class Prg(Registry):
         return len(names)
 
     @classmethod
-    def _add(cls, importer, cursor):
+    def _add(cls, importer, cursor, say=print):
         """
         Write its houses OSM has not, as the import writes OSM's: ``(added,
         outside)``. Each one written is in registry_added.
@@ -443,7 +469,7 @@ class Prg(Registry):
 
         from ..models import Address
 
-        added = outside = 0
+        added = outside = unnamed = 0
         with connection.chunked_cursor() as rows:
             rows.execute(cls.MISSING)
             while True:
@@ -452,6 +478,10 @@ class Prg(Registry):
                     break
                 written = []
                 for rid, number, postcode, street, settlement, lon, lat in batch:
+                    if rid == cls.code + ':':
+                        # by nothing to write it by, another would be written over it
+                        unnamed += 1
+                        continue
                     point = Point(lon, lat, srid=4326)
                     # kept where it is already: a database imported before has
                     # its border clipped to the land, which an import's is not
@@ -467,6 +497,8 @@ class Prg(Registry):
                 execute_values(cursor, "INSERT INTO registry_added VALUES %s ON CONFLICT DO NOTHING",
                                written, page_size=5000)
         importer._flush_writes()
+        if unnamed:
+            say('  {} of its points with no id left out'.format(unnamed))
         return added, outside
 
     @staticmethod

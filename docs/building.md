@@ -26,7 +26,7 @@ pip install 'django-osm-locations[importers,coastline,search]' psycopg2-binary  
 
 | Extra | Brings | For |
 |---|---|---|
-| `importers` | pyosmium, Shapely, requests | `locations_import`, `locations_update`, `locations_build_group_country` |
+| `importers` | pyosmium, Shapely 2, requests, pyogrio | `locations_import`, `locations_update`, `locations_build_group_country`, Poland's register of addresses |
 | `coastline` | pyogrio, with GDAL in its wheel | `locations_load_land_polygons` |
 | `search` | opensearch-py | indexing, packing and loading |
 | `api` | the `search` extra and Django REST framework | the [API](api.md) |

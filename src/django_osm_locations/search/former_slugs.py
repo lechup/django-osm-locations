@@ -33,7 +33,7 @@ import json
 from django.db import connection
 
 from .client import get_client, get_index_prefix
-from .indexes import INDEXES
+from .indexes import INDEXES, MERGED_REGISTRY_IDS
 
 #: The field, on every index.
 FORMER_SLUGS = 'former_slugs'
@@ -105,8 +105,9 @@ def keys(index, osm, house_number=None, registry_id=None):
     for kind, field in MERGED_FIELDS:
         for value in osm.get(field) or ():
             yield index, kind, str(int(value)), number
-    if registry_id and index == 'addresses':
-        yield index, REGISTRY_KIND, str(registry_id), number
+    if index == 'addresses':
+        for value in ([registry_id] if registry_id else []) + list(osm.get(MERGED_REGISTRY_IDS) or ()):
+            yield index, REGISTRY_KIND, str(value), number
 
 
 def rows(paths):

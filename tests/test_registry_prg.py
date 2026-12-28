@@ -318,11 +318,53 @@ class TestTheImport:
                           points=[[p for p in points if p[0] != 'PRG:r3']])
         assert 'PRG:r3' not in registered() and 'PRG:r5' in registered()
 
-    def test_or_osm_has_now(self, world, importer):
+    def test_and_merges_into_osms_house_what_osm_has_now(self, world, importer):
+        """Merged, not removed: the house OSM has carries its id, and an old link to it."""
+        _, _, points = world
+        polna = osm('a6', '9', east(KRAKOW, 1601), 'Polna')
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        house = registered()['PRG:r5']
+        assert (house.is_merged, house.merged_into_id) == (True, polna.pk)
+
+    def test_and_again_alike(self, world, importer):
+        _, _, points = world
+        polna = osm('a6', '9', east(KRAKOW, 1601), 'Polna')
+        for _ in range(2):
+            Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        house = registered()['PRG:r5']
+        assert (house.is_merged, house.merged_into_id) == (True, polna.pk)
+
+    def test_or_removes_it_where_the_register_has_it_no_longer_either(self, world, importer):
         _, _, points = world
         osm('a6', '9', east(KRAKOW, 1601), 'Polna')
-        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        Prg.add_addresses(importer, say=lambda *a: None, points=[[p for p in points if p[0] != 'PRG:r5']])
         assert 'PRG:r5' not in registered()
+
+    def test_what_the_recalculation_merged_is_a_house_again_for_it_to_merge(self, world, importer):
+        """
+        With the postcode it gave the house it went into taken back, the
+        recalculation gives it again: no step merges again what is merged.
+        """
+        from django_osm_locations.models import Address
+
+        houses, _, points = world
+        lesna = houses['lesna 5']
+        Address.objects.filter(pk=lesna.pk).update(postcode='30-201', postcode_registry='PRG')
+        Address.objects.filter(registry_id='PRG:r5').update(is_merged=True, merged_into=lesna)
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        house = registered()['PRG:r5']
+        assert (house.is_merged, house.merged_into_id) == (False, None)
+        assert (by_osm(houses, 'lesna 5').postcode, by_osm(houses, 'lesna 5').postcode_registry) == ('', '')
+
+    def test_leaves_out_a_point_with_no_id(self, importer):
+        """Written by its id, one would be written over the other."""
+        said = []
+        nameless = [point('x', '1', east(KRAKOW, 2000), 'Enklawa', '40001')[:0] + ('PRG:',)
+                    + point('x', n, east(KRAKOW, 2000 + 40 * int(n)), 'Enklawa', '40001')[1:]
+                    for n in ('1', '2')]
+        assert Prg.add_addresses(importer, say=said.append, points=[nameless]) == 0
+        assert registered() == {}
+        assert any('2 of its points with no id' in line for line in said)
 
     def test_what_was_merged_into_one_removed_is_a_house_again(self, world, importer):
         """No step ever takes a merge back: it would be gone from the index for good."""
@@ -492,6 +534,41 @@ class TestItsHousesInASlug:
         assert osm_id({'id': 7, 'osm': {'node_id': 12}, 'registry_id': ''}) == 12
 
 
+@pytest.mark.django_db
+class TestItsHousesMerged:
+    def test_are_carried_by_the_house_they_went_into(self):
+        from django_osm_locations.models import Address
+        from django_osm_locations.search.indexes import INDEXES
+
+        house = Address.objects.create(name='Polna 9', house_number='9', way_osm_id=77,
+                                       center=Point(*KRAKOW, srid=4326))
+        Address.objects.create(name='Polna 9', house_number='9', registry_id='PRG:r5', is_merged=True,
+                               merged_into=house, center=Point(*KRAKOW, srid=4326))
+        Address.objects.create(name='Polna 9', house_number='9', node_osm_id=78, is_merged=True,
+                               merged_into=house, center=Point(*KRAKOW, srid=4326))
+        merged = INDEXES['addresses'].merged_osm_ids([house.pk])[house.pk]
+        assert merged['merged_registry_ids'] == ['PRG:r5'] and merged['merged_node_ids'] == [78]
+
+    def test_and_by_none_where_none_is_a_registers(self):
+        from django_osm_locations.models import Address
+        from django_osm_locations.search.indexes import INDEXES
+
+        house = Address.objects.create(name='Polna 9', house_number='9', way_osm_id=77,
+                                       center=Point(*KRAKOW, srid=4326))
+        Address.objects.create(name='Polna 9', house_number='9', node_osm_id=78, is_merged=True,
+                               merged_into=house, center=Point(*KRAKOW, srid=4326))
+        assert 'merged_registry_ids' not in INDEXES['addresses'].merged_osm_ids([house.pk])[house.pk]
+
+    def test_and_in_the_pack_repair(self):
+        from django_osm_locations.management.commands.locations_repair_addresses import merged_osm
+
+        stays = {'osm': {'way_id': 77, 'merged_registry_ids': ['PRG:a']}}
+        gone = [{'osm': {'node_id': None}, 'registry_id': 'PRG:b'},
+                {'osm': {'merged_registry_ids': ['PRG:c']}, 'registry_id': None}]
+        assert merged_osm(stays, gone)['merged_registry_ids'] == ['PRG:a', 'PRG:b', 'PRG:c']
+        assert 'merged_registry_ids' not in merged_osm({'osm': {'way_id': 1}}, [{'osm': {'node_id': 2}}])
+
+
 class TestAnUpdate:
     def test_has_the_register_first(self, monkeypatch):
         from django.core.management.base import CommandError
@@ -540,6 +617,17 @@ class TestItsFileIsChecked:
         ])
         monkeypatch.setattr(Prg, 'FIELDS', Prg.FIELDS + ('NOWE_POLE',))
         with pytest.raises(RegistryError, match='NOWE_POLE'):
+            Prg.check(path)
+
+    def test_and_shapely_2_to_read_it(self, tmp_path, monkeypatch):
+        import shapely
+        from django_osm_locations.registries import RegistryError
+
+        path = write_register(str(tmp_path), [
+            ('PL.PZGIK.200_aaa_2016', '14', '31-019', 'ul. Floriańska', '05112', 'Kraków', '0950463', 566000.5, 244000.25),
+        ])
+        monkeypatch.delattr(shapely, 'from_wkb')
+        with pytest.raises(RegistryError, match='Shapely 2'):
             Prg.check(path)
 
     def test_before_the_import(self, settings, tmp_path, monkeypatch):

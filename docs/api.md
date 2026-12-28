@@ -125,6 +125,7 @@ Every result also has:
 | `ancestry_latin` | the ancestors' names in Latin letters, where they are written in another script |
 | `place_names` | the names of the places among the ancestors |
 | `osm.merged_node_ids`, `merged_way_ids`, `merged_relation_ids` | the OSM ids of the rows merged into this one, where there are any |
+| `osm.merged_registry_ids` | an address's: the register's ids of its houses merged into this one, where there are any (`PRG:<id>`) |
 
 and by type:
 

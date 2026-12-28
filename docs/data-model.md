@@ -419,14 +419,16 @@ Each carries `registry_id`, the register's code and its id for the point,
 `PRG:<id>`. The import writes them by it, in place, as it writes OSM's by
 their objects: what the recalculation derived of one stays until it runs
 again, its slugs of earlier packs are followed by it as an OSM house's are by
-its object (`former_slugs`), and those the register has no longer, or OSM
-has now, are removed — a row merged into one of them a house again — and
-one a border clipped to the land since leaves out stays. The postcodes it
-gave OSM's houses are taken back first and given again, a newer register's
-where they changed; where the recalculation merges a house found twice, a
-postcode OSM's rows carry comes before one a register gave. Where the
-recalculation finds one house twice, OSM's row stands for it, where OSM puts
-it and with OSM's postcode.
+its object (`former_slugs`). Those OSM has now are merged into OSM's house,
+which carries their ids in `osm.merged_registry_ids`, so that an old link to
+one leads to it; those the register has no longer are removed, a row merged
+into one of them a house again; and one a border clipped to the land since
+leaves out stays. The postcodes it gave OSM's houses are taken back first and
+given again, a newer register's where they changed, and its houses the
+recalculation merged are houses again, for the next one to merge with the
+postcode they give. Where the recalculation finds one house twice, OSM's row
+stands for it, where OSM puts it, and with a postcode OSM's rows carry before
+one a register gave.
 
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
