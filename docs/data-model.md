@@ -401,7 +401,10 @@ within a kilometre — the street as OSM would begin it, `Floriańska` for
 OSM's `Tadeusza Kościuszki` for PRG's `Kościuszki`, `Generała Józefa Bema`
 for `gen. Józefa Bema`; one point for one OSM house, the one of its street,
 failing that the nearest, so that `Leśna 1` at the corner of the `Tadeusza
-Kościuszki 1` OSM has is added, nearer or not. Those change nothing
+Kościuszki 1` OSM has is added where the register has a `Kościuszki 1`
+there too, nearer or not. Where it has none, OSM's is taken to name the
+house otherwise: of the 17,624 such pairs of two names (December 2026), 84%
+were within 10 m, many a street renamed. Those change nothing
 OSM has but a missing postcode: an OSM house without one takes the
 register's, where the names agree or OSM's is the name it gives the
 register's street, and carries `postcode_registry`, the register's code.
