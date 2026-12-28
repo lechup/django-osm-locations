@@ -158,7 +158,10 @@ def test_reimport_updates_in_place(imported):
 
     stats = importer.writers[(Street, 'way_osm_id')]
     assert stats.created == 0
-    assert stats.updated > 1000, 'the update path should have been exercised'
+    # every street found and compared; one the same extract left as it was
+    # is not written again
+    assert stats.updated + stats.unchanged > 1000, 'the update path should have been exercised'
+    assert stats.unchanged > stats.updated, 'the same extract again should leave most rows alone'
 
 
 def test_imports_addresses(imported):
