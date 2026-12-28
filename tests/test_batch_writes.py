@@ -185,6 +185,54 @@ class TestAnUnchangedRowIsNotWritten:
         assert writer.unchanged == 1
 
 
+class TestACentreOfAChangedLine:
+    """
+    The hook keeps a centre already there and the areas pass moves one only
+    off its line: a way extended past its old centre would keep it.
+    """
+
+    A_B_C = MultiLineString(LineString((20.0, 50.0), (20.01, 50.0), (20.02, 50.0)))
+    A_TO_E = MultiLineString(LineString((20.0, 50.0), (20.01, 50.0), (20.02, 50.0),
+                                        (20.03, 50.0), (20.04, 50.0)))
+
+    def written(self, rows):
+        for defaults in rows:
+            writer = BatchUpserter(Street, 'way_osm_id')
+            writer.add(1, defaults)
+            writer.flush()
+        return Street.objects.get(way_osm_id=1)
+
+    def test_a_way_extended_past_its_centre_is_centred_anew(self):
+        street = self.written([{'name': 'Abbey Road', 'lines': self.A_B_C},
+                               {'name': 'Abbey Road', 'lines': self.A_TO_E}])
+        assert street.center.equals_exact(Point(20.02, 50.0), 0)
+        assert street.center.equals_exact(street.lines.point_on_surface, 0)
+
+    def test_as_a_fresh_import_centres_it(self):
+        Street.objects.all().delete()
+        fresh = self.written([{'name': 'Abbey Road', 'lines': self.A_TO_E}])
+        Street.objects.all().delete()
+        again = self.written([{'name': 'Abbey Road', 'lines': self.A_B_C},
+                              {'name': 'Abbey Road', 'lines': self.A_TO_E}])
+        assert again.center.equals_exact(fresh.center, 0)
+
+    def test_a_line_as_it_was_keeps_its_centre(self):
+        """A street joined of pieces in a recalculation keeps its piece's."""
+        street = self.written([{'name': 'Abbey Road', 'lines': self.A_B_C}])
+        Street.objects.filter(pk=street.pk).update(center=Point(20.0, 50.0))
+        street = self.written([{'name': 'Abbey Road Mews', 'lines': self.A_B_C}])
+        assert street.center.equals_exact(Point(20.0, 50.0), 0)
+
+    def test_a_centre_given_is_written_as_given(self):
+        writer = BatchUpserter(Place, 'node_osm_id')
+        writer.add(7, {'name': 'Wola', 'center': Point(20.0, 50.0)})
+        writer.flush()
+        writer = BatchUpserter(Place, 'node_osm_id')
+        writer.add(7, {'name': 'Wola', 'center': Point(20.5, 50.0)})
+        writer.flush()
+        assert Place.objects.get(node_osm_id=7).center.equals_exact(Point(20.5, 50.0), 0)
+
+
 class TestTheWritesGoWithoutJit:
     """
     bulk_update writes a CASE of a branch per row for each field, and JIT

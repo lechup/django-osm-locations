@@ -263,6 +263,7 @@ class BatchUpserter:
                 before = {field: getattr(obj, field) for field in written}
                 for field, value in defaults.items():
                     setattr(obj, field, value)
+                self._recentre(obj, defaults, before)
                 obj._presave()
                 if all(self._same(field, value, getattr(obj, field)) for field, value in before.items()):
                     self.unchanged += 1
@@ -279,6 +280,20 @@ class BatchUpserter:
                 self.model.objects.bulk_update(to_update, fields, batch_size=self.batch_size)
                 self.updated += len(to_update)
         self._refresh_statistics()
+
+    def _recentre(self, obj, defaults, before):
+        """
+        A centre the hook gave a line is of the line as it was: of a changed
+        line it is taken anew, as a fresh import takes it.
+
+        The hook keeps a centre already there, and the areas pass moves one
+        only off its line, so a way extended past its old centre kept it, and
+        a database brought up to date placed the street where a rebuild did
+        not.
+        """
+        if 'lines' in defaults and 'center' not in defaults and 'center' in before \
+                and not self._same('lines', before['lines'], obj.lines):
+            obj.center = None
 
     def _same(self, field, old, new):
         """
@@ -1719,6 +1734,9 @@ class BaseImporter(object):
                     street = Street.objects.get(id=keeper)
                     street.lines = merged_lines if len(groups) == 1 else Street.objects.filter(
                         id__in=group).aggregate(lines=MergeMultiline('lines'))['lines']
+                    # a point on the whole street: nothing has been placed by
+                    # its piece's yet, and the areas pass keeps one on its line
+                    street.center = None
                     street.save()
 
     @classmethod

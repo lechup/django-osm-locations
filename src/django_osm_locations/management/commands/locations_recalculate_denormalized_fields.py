@@ -1905,10 +1905,13 @@ class Command(BaseCommand):
         The places a joined street's centre is in, as the walk gave them before the vote.
 
         Ordered and filtered as the walk pushes places down: see
-        get_sql_for_update_denorm_fields_in_one_pass.
+        get_sql_for_update_denorm_fields_in_one_pass. Its country and region
+        are emptied, as the walk empties them first: the vote, the country
+        tiles and the place's ancestry give them again, and a street left in
+        no place keeps none from the piece's place.
         """
         return """
-            UPDATE "locations_street" AS d2 SET place = coalesce((
+            UPDATE "locations_street" AS d2 SET country = '{{}}', countrysubarea = '{{}}', place = coalesce((
                 SELECT array_agg(ARRAY[anc.name, anc.slug]::varchar[]
                                  ORDER BY anc.area DESC NULLS LAST{level}, anc.id)
                 FROM "locations_place" anc

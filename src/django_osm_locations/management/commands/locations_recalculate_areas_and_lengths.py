@@ -60,6 +60,11 @@ class Command(BaseCommand):
         ).exclude(center__intersects=F('border'))
         outside.update(center=PointOnSurface('border'))
 
+    #: How near its line a centre is still on it: a tenth of a millimetre,
+    #: above what GEOS's snapping union moves a vertex (1e-12 of the largest
+    #: coordinate, under 2e-10 degrees).
+    ON_LINE_DEGREES = 1e-9
+
     @classmethod
     def set_center_for_lines(cls, model_class):
         """
@@ -70,9 +75,13 @@ class Command(BaseCommand):
         country, region and place were read; moved here to a point on the
         whole line, it left Peel Road in Union Mills on the first run and
         put it in Douglas on the next, and every run after a scoped one.
+        The import takes a centre anew where it changes a line.
+
+        On the line within ON_LINE_DEGREES: a vertex a union of the pieces
+        had to snap may have moved by a rounding error.
         """
         RecalcScope.filter(model_class.objects.exclude(lines=None)).filter(
-            Q(center=None) | ~Q(center__intersects=F('lines'))
+            Q(center=None) | ~Q(center__dwithin=(F('lines'), cls.ON_LINE_DEGREES))
         ).annotate(
             new_center=PointOnSurface('lines')
         ).update(center=F('new_center'))

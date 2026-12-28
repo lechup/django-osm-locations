@@ -191,6 +191,20 @@ class TestAJoinedStreetPlacedAlongItsWholeLine:
         (polna,) = live('Polna')
         assert polna.place == [WOLA]
 
+    def test_one_left_in_no_place_keeps_nothing_of_its_piece(self):
+        """
+        Its country and region came from its piece's place: the walk empties
+        them first, and nothing gives them again here.
+        """
+        westland = [['Westland', 'westland']]
+        stays = street('Polna', WOLA, 20.0, 50.0)
+        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0)
+        Street.objects.filter(pk=stays.pk).update(
+            place=[WOLA, KOWALE], country=westland, countrysubarea=[['Kraj', 'kraj']])
+        Denorm.merge_namesake_streets()
+        road = Street.objects.get(pk=stays.pk)
+        assert (road.place, road.country, road.countrysubarea) == ([], [], [])
+
     def test_only_they_are_placed_again(self):
         self.malew()
         self.douglas_road()
@@ -229,6 +243,25 @@ class TestACentreOnItsLine:
         polna = street('Polna', WOLA, 20.0, 50.0)
         Street.objects.filter(pk=polna.pk).update(center=None)
         assert self.centre_after_the_pass(polna).equals_exact(polna.lines.point_on_surface, 0)
+
+    def test_one_a_rounding_error_off_its_line_stays(self):
+        """A vertex a union had to snap may have moved by as much."""
+        polna = street('Polna', WOLA, 20.0, 50.0)
+        Street.objects.filter(pk=polna.pk).update(center=Point(20.0 + 1e-10, 50.0 + 1e-10))
+        assert self.centre_after_the_pass(polna).equals_exact(Point(20.0 + 1e-10, 50.0 + 1e-10), 0)
+
+    def test_a_street_the_import_joined_is_centred_on_the_whole_of_it(self):
+        """Nothing has been placed by its piece's centre yet, and the pass keeps one on the line."""
+        from django_osm_locations.management.commands.importers.base import BaseImporter
+
+        wola = Place.objects.create(name='Wola', slug='wola', border=MultiPolygon(square(19.9, 49.9, 0.3)))
+        first = street('Polna', WOLA, 20.0, 50.0)
+        street('Polna', WOLA, 20.0 + 400 * EAST, 50.0, metres=1000)
+        BaseImporter._merge_place_streets(wola)
+        polna = Street.objects.get(pk=first.pk)
+        assert polna.lines.num_geom == 2
+        assert polna.center.equals_exact(polna.lines.point_on_surface, 0)
+        assert not polna.center.equals_exact(Point(20.0, 50.0), 0)
 
     def test_a_joined_street_keeps_its_piece_centre(self):
         """So a second run reads its place where the first did."""
