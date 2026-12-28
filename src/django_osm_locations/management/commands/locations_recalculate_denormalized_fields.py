@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 
 from django.apps import apps
@@ -1517,15 +1518,34 @@ class Command(BaseCommand):
     )
 
     #: The nearest place within a house's own, as utils.shared_slugs names it.
+    #: Within a box first (nearest_place_params): a geography is no
+    #: geometry's index, and without one the planner read every place for
+    #: each house, 700 ms of them -- Poland's 105,000, past JIT's threshold
+    #: as well -- which was the 3 to 6 hours this step took there, and 7h17
+    #: in Germany. Within the box it is 1 ms.
     SQL_FOR_NEAREST_PLACE_WITHIN = """
         SELECT p.name FROM "locations_place" p
         WHERE NOT p.is_merged AND p.center IS NOT NULL
           AND p.place[array_length(p.place, 1)][2] = %s
+          AND p.center && ST_Expand(ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s)
           AND ST_DWithin(p.center::geography,
                          ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
         ORDER BY p.center <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326)
         LIMIT 1
     """
+
+    @staticmethod
+    def nearest_place_params(within, lon, lat, metres):
+        """SQL_FOR_NEAREST_PLACE_WITHIN's, for a house at ``lon``, ``lat``."""
+        # a degree of latitude is up to 0.7% shorter than METRES_PER_DEGREE:
+        # the box holds all that is within reach, and the test tells
+        degrees = metres * 1.01 / METRES_PER_DEGREE
+        across = degrees / max(math.cos(math.radians(lat)), 0.01)
+        # a box of degrees does not wrap: across the 180th meridian, or near a
+        # pole, every longitude, and the latitude still narrows it
+        if abs(lon) + across > 180 or abs(lat) + degrees > 89:
+            across = 360
+        return [within, lon, lat, across, degrees, lon, lat, metres, lon, lat]
 
     @classmethod
     @transaction.atomic
@@ -1561,7 +1581,7 @@ class Command(BaseCommand):
                         if lon is None or not row[7]:
                             continue
                         cursor.execute(cls.SQL_FOR_NEAREST_PLACE_WITHIN,
-                                       [row[7], lon, lat, NEAREST_PLACE_METRES, lon, lat])
+                                       cls.nearest_place_params(row[7], lon, lat, NEAREST_PLACE_METRES))
                         found = cursor.fetchone()
                         house['nearest'] = found and found[0]
                 cursor.execute(
