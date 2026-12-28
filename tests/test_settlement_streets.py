@@ -132,6 +132,36 @@ class TestHousesSharingASlug:
         assert sorted(Address.objects.values_list('slug', flat=True)) == [
             'furth-an-der-triesting-46-aigen', 'furth-an-der-triesting-46-steinhof']
 
+    @pytest.mark.parametrize('lat', [0.0, 50.0, 70.0])
+    @pytest.mark.parametrize('azimuth', [0, 45, 90])
+    def test_its_box_holds_all_within_reach(self, lat, azimuth):
+        """The index's box before the distance: a place 4,999 m off, north, east or between, is in it."""
+        from django.db import connection
+
+        from django_osm_locations.utils.shared_slugs import NEAREST_PLACE_METRES
+
+        params = Denorm.nearest_place_params('x', 10.0, lat, NEAREST_PLACE_METRES)
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT ST_Project(ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s, radians(%s))::geometry
+                       && ST_Expand(ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s)
+            """, [10.0, lat, NEAREST_PLACE_METRES - 1, azimuth] + params[1:5])
+            assert cursor.fetchone()[0]
+
+    def test_by_the_nearest_place_within_reach_alone(self):
+        """Steinhof, 6 km off, is beyond reach of the second house, and Aigen too."""
+        furth = ['Furth an der Triesting', 'furth-an-der-triesting']
+        for name, x in (('Aigen', 0), ('Steinhof', 7000)):
+            Place.objects.create(name=name, slug=name.lower(), place=[furth],
+                                 center=Point(10 + x * EAST, 55.0))
+        for x in (50, 13000):
+            house(x, 'Furth an der Triesting', number='46', street_name='', place=furth,
+                  slug='furth-an-der-triesting-46')
+        Denorm.qualify_shared_address_slugs()
+        slugs = sorted(Address.objects.values_list('slug', flat=True))
+        assert 'furth-an-der-triesting-46-aigen' in slugs
+        assert not any(slug.endswith('-steinhof') for slug in slugs)
+
     def test_a_slug_of_its_own_is_left_alone(self):
         house(0, 'Rudkøbing', slug='ostergade-12')
         Denorm.qualify_shared_address_slugs()
