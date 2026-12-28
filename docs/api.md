@@ -371,15 +371,15 @@ not in the table, being street and saint both; the index reads it as either
 
 A house carries its postcode as OSM tags it (`postcode`). A street, a place
 and a district carry those of their houses (`postcodes`), the most carried
-first, a thousand at most: a postcode counts where 1% of its houses carry it,
-with a postcode or without one, or where it has 1% and ten or more of the
+first, a thousand at most: a postcode counts where 1% of its houses with a
+postcode carry it, and a thousandth of all of them, or where it has half the
 houses of a postcode of 50 or more. A few houses of Kraków's thousands with
 Wieliczka's postcode, typos or the city's edge, are neither, and would put
-Kraków first for it, nor is one with a village's; one house of a street of
-fifty is the first, where, as in Ireland, a postcode is each house's own, and
-Luxembourg's 1420, 230 of the city's 25,000 houses, is the second. A code of a
-street's piece — `SW1A 1AA`, `1012 LG`, an Eircode — is its street's and its
-houses', not the city's. A result leaves `postcodes` out, as a list leaves out
+Kraków first for it, nor are three of a city where few carry one; one house
+of a street of fifty is the first, where, as in Ireland, a postcode is each
+house's own, and Luxembourg's 1420, 230 of the city's 25,000 houses, is the
+second. A code of a street's piece — `SW1A 1AA`, `1012 LG`, an Eircode — is
+its street's and its houses', not the city's. A result leaves `postcodes` out, as a list leaves out
 the geometry, with the geometry or without it: the detail endpoint has it, and
 so has a list asked for it by `fields`.
 
@@ -423,7 +423,9 @@ which the index does not know: `D-10115` is any `10115`.
 
 `?postcode=` is a filter, with `q` or without it: only what carries one of the
 postcodes, in any of the forms above. A country and a division carry none,
-and are never found by it.
+and are never found by it. A filter ranks nothing, so five digits typed bare
+let in each of their readings: `?postcode=10115` lists Olsztyn's `10-115` and
+Stockholm's `101 15` beside Berlin's; `D-10115` is Berlin's form alone.
 
 Typed beside an address, a postcode is no filter: it ranks what carries it
 higher, the house and its street, town and district alike, and one typed

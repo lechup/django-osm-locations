@@ -430,12 +430,28 @@ class TestTheRecalculation:
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001']
 
-    def test_its_houses_are_all_of_them(self, world):
-        """Where few carry one, three with the next town's are no 1% of the city."""
-        houses(world['westland'], '', 3000)
+    def test_nor_by_three_where_few_carry_one(self, world):
+        """Three of a city of 4,000 where 43 carry one are no thousandth of it."""
+        houses(world['westland'], '', 4000)
         houses(world['westland'], '32-001', 40)
         houses(world['westland'], '32-020', 3)
         houses(world['westland'], '32-020', 300, elsewhere=True)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001']
+
+    def test_but_a_town_has_its_own_where_few_carry_one(self, world):
+        """Fifteen of 2,000 each, of two postcodes of fifteen."""
+        houses(world['westland'], '', 2000)
+        houses(world['westland'], '32-001', 15)
+        houses(world['westland'], '32-002', 15)
+        Denorm.update_postcodes()
+        assert codes(world['westland']['place']) == ['32-001', '32-002']
+
+    def test_nor_by_the_houses_within_its_border_of_the_next_towns(self, world):
+        """Twelve of Wieliczka's thousand within Kraków's border are no half of it."""
+        houses(world['westland'], '32-001', 3000)
+        houses(world['westland'], '32-020', 12)
+        houses(world['westland'], '32-020', 1000, elsewhere=True)
         Denorm.update_postcodes()
         assert codes(world['westland']['place']) == ['32-001']
 

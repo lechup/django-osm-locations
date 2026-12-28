@@ -2171,24 +2171,26 @@ class Command(BaseCommand):
                            {'houses': cls.POSTAL_NAME_HOUSES, 'most': cls.POSTAL_NAMES})
             print("  {} streets".format(cursor.rowcount))
 
-    #: The share of a street's, a place's or a district's houses that have to
-    #: carry a postcode for it to have it, or of the houses carrying the
-    #: postcode. A postcode alone is found by what carries it, the biggest
-    #: first: the few houses of Kraków's 30,000 with Wieliczka's 32-020 --
-    #: typos, or the city's edge -- are neither, and would have put Kraków
-    #: before Wieliczka for it. One house of a street of fifty is the first,
-    #: where an Eircode is each house's own; the 230 of Luxembourg's 1420,
-    #: under 1% of the city's houses, are every house of the second.
+    #: The share of a street's, a place's or a district's houses with a
+    #: postcode that have to carry one for it to have it, and of all its
+    #: houses; or of the houses carrying the postcode. A postcode alone is
+    #: found by what carries it, the biggest first: the few houses of
+    #: Kraków's 30,000 with Wieliczka's 32-020 -- typos, or the city's edge --
+    #: are neither, and would have put Kraków before Wieliczka for it. One
+    #: house of a street of fifty is the first, where an Eircode is each
+    #: house's own, and a town's few houses with a postcode have its codes by
+    #: it; three of a city of 30,000 where 300 carry one are no thousandth of
+    #: it. The 230 of Luxembourg's 1420, under 1% of the city's houses, are
+    #: every house of the second, and the 25 of Wieliczka's 2,000 within
+    #: Kraków's border no half of it.
     POSTCODE_SHARE = 0.01
-    POSTCODE_CODE_SHARE = 0.01
+    POSTCODE_ALL_SHARE = 0.001
+    POSTCODE_CODE_SHARE = 0.5
     #: The houses a postcode needs for the second: a code of a street's piece
     #: -- Britain's SW1A 1AA, the Netherlands' 1012 LG, an Eircode, a house's
     #: own -- is its street's and its houses', and not Amsterdam's, which
     #: would carry 26,000 of them.
     POSTCODE_CODE_HOUSES = 50
-    #: And the houses the row has to hold of it: one house of Kraków with a
-    #: village's postcode of 60 is 1.7% of it, and no more Kraków's.
-    POSTCODE_CODE_HELD = 10
     #: And the most any one carries, the most carried first, whatever the
     #: country's postcodes are like: each is in its document and on its
     #: detail endpoint.
@@ -2208,16 +2210,14 @@ class Command(BaseCommand):
         own -- its street, every place and every district it is in -- takes
         the postcode, the most carried first. One in the country of the
         address, since a slug is unique within a country, and one carried by
-        POSTCODE_SHARE of its houses, or by POSTCODE_CODE_SHARE of the
-        country's houses with the postcode and POSTCODE_CODE_HELD at least,
-        where it has POSTCODE_CODE_HOUSES; POSTCODES_MOST at most. Its houses
-        are all of them, with a postcode or not: in a city where few carry
-        one, three with the next town's are no 1% of it. Written only where
-        it changes.
+        POSTCODE_SHARE of its houses with a postcode and POSTCODE_ALL_SHARE of
+        all of them, or by POSTCODE_CODE_SHARE of the country's houses with
+        the postcode where it has POSTCODE_CODE_HOUSES; POSTCODES_MOST at
+        most. Written only where it changes.
         """
         return """
             WITH carried AS (
-                -- with the houses that carry none, which count among its houses
+                -- with the houses that carry none, as one more postcode ''
                 SELECT coalesce({country}, '') AS country, u.slug, a.postcode, count(*) AS houses
                 FROM "locations_address" a
                 -- the slug of each: a place in a town, or a district in another
@@ -2234,13 +2234,13 @@ class Command(BaseCommand):
                 SELECT c.country, c.slug,
                        (array_agg(c.postcode ORDER BY c.houses DESC, c.postcode))[1:%(most)s] AS codes
                 FROM (
-                    SELECT c.*, sum(houses) OVER (PARTITION BY country, slug) AS every
+                    SELECT c.*, sum(houses) OVER (PARTITION BY country, slug) AS every,
+                           sum(houses) FILTER (WHERE postcode <> '') OVER (PARTITION BY country, slug) AS coded
                     FROM carried c
                 ) c
                 JOIN coded d ON d.country = c.country AND d.postcode = c.postcode
-                WHERE c.houses >= %(share)s * c.every
-                   OR (c.houses >= greatest(%(code_share)s * d.houses, %(code_held)s)
-                       AND d.houses >= %(code_houses)s)
+                WHERE (c.houses >= %(share)s * c.coded AND c.houses >= %(all_share)s * c.every)
+                   OR (c.houses >= %(code_share)s * d.houses AND d.houses >= %(code_houses)s)
                 GROUP BY c.country, c.slug
             )
             UPDATE "locations_{model}" AS t SET postcodes = coalesce(k.codes, ARRAY[]::varchar[])
@@ -2260,8 +2260,8 @@ class Command(BaseCommand):
             print("{} - the postcodes its addresses carry...".format(model_name))
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute(cls.get_sql_for_postcodes(model_name, field),
-                               {'share': cls.POSTCODE_SHARE, 'code_share': cls.POSTCODE_CODE_SHARE,
-                                'code_houses': cls.POSTCODE_CODE_HOUSES, 'code_held': cls.POSTCODE_CODE_HELD,
+                               {'share': cls.POSTCODE_SHARE, 'all_share': cls.POSTCODE_ALL_SHARE,
+                                'code_share': cls.POSTCODE_CODE_SHARE, 'code_houses': cls.POSTCODE_CODE_HOUSES,
                                 'most': cls.POSTCODES_MOST})
                 print("  {} rows changed".format(cursor.rowcount))
 
