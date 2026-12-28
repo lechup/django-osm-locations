@@ -2,6 +2,7 @@
 Poland's register of addresses (PRG) beside OSM's: what is paired, named, added.
 """
 import os
+import shutil
 import zipfile
 
 import pytest
@@ -159,6 +160,80 @@ class TestItsFile:
         assert batches[0][1][2:6] == ('', '', '', '')
 
 
+THREE = [
+    ('PL.PZGIK.200_aaa_2016', '14', '31-019', 'ul. Floriańska', '05112', 'Kraków', '0950463', 566000.5, 244000.25),
+    ('PL.PZGIK.200_bbb_2016', '12', '3-091', None, None, 'Zabierzów', '0089001', 560000.0, 250000.0),
+    ('PL.PZGIK.200_ccc_2016', '7', None, 'Kościuszki', '05727', 'Kraków', '0950463', 566100.0, 244100.0),
+]
+
+
+def unpacked_beside(directory):
+    return sorted(name for name in os.listdir(directory) if name.startswith('.prg-unpacked-'))
+
+
+class TestItsFileUnpacked:
+    """
+    GUGiK packs it with Deflate64, which GDAL unpacks slowly, and again up to
+    each batch: Poland's points took 35 to 60 s a batch from the zip, 5 to 6 s
+    from a copy unzip had unpacked.
+    """
+
+    @staticmethod
+    def sources(monkeypatch, directory):
+        """What each batch is read from, and the copies beside the zip as it is read."""
+        import pyogrio.raw
+
+        read, seen = pyogrio.raw.read, []
+
+        def spy(source, **kwargs):
+            seen.append((source, unpacked_beside(directory)))
+            return read(source, **kwargs)
+
+        monkeypatch.setattr(pyogrio.raw, 'read', spy)
+        return seen
+
+    @pytest.mark.skipif(shutil.which('unzip') is None, reason='unzip is not installed')
+    def test_read_from_a_copy_beside_the_zip_and_gone_after(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Prg, 'BATCH', 2)
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        batches = list(Prg.points(path))
+        assert [len(batch) for batch in batches] == [2, 1]
+        assert batches[0][0][0] == 'PRG:aaa'
+        (copy,) = seen[0][1]
+        assert [source for source, _ in seen] == [os.path.join(str(tmp_path), copy, Prg.layer)] * 2
+        assert unpacked_beside(str(tmp_path)) == []
+
+    def test_without_unzip_from_the_zip(self, tmp_path, monkeypatch):
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        monkeypatch.setattr(shutil, 'which', lambda name: None)
+        said = []
+        assert sum(len(batch) for batch in Prg.points(path, say=said.append)) == 3
+        assert [source for source, _ in seen] == [Prg.source(path)]
+        assert 'unzip is not installed' in said[0]
+
+    def test_an_unzip_that_fails_from_the_zip_and_its_copy_gone_first(self, tmp_path, monkeypatch):
+        import subprocess
+
+        path = write_register(str(tmp_path), THREE)
+        seen = self.sources(monkeypatch, str(tmp_path))
+        monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/unzip')
+        monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 9, '', 'unsupported compression method 9'))
+        said = []
+        assert sum(len(batch) for batch in Prg.points(path, say=said.append)) == 3
+        assert seen == [(Prg.source(path), [])]
+        assert 'unsupported compression method 9' in said[0]
+
+    def test_a_copy_of_a_step_killed_is_removed(self, tmp_path):
+        mine = '.prg-unpacked-{}-b'.format(os.getpid())
+        for name in ('.prg-unpacked-999999999-a', mine, '.prg-unpacked-x', 'kept'):
+            os.makedirs(tmp_path / name)
+        Prg._remove_left_unpacked(str(tmp_path))
+        assert sorted(os.listdir(tmp_path)) == sorted([mine, '.prg-unpacked-x', 'kept'])
+
+
 def in_metres(lon, lat):
     point = Point(lon, lat, srid=4326)
     point.transform(2180)
@@ -311,6 +386,40 @@ class TestTheImport:
         assert Prg.add_addresses(importer, say=lambda *a: None, points=[points]) == 7
         assert {key: a.pk for key, a in registered().items()} == before
         assert registered()['PRG:r3'].place == [['Kraków', 'krakow']]
+
+    def test_again_in_a_session_that_has_had_temporary_tables(self, world, importer):
+        """Its temporary tables' gigabyte only before a session's first one."""
+        from django.db import connection
+
+        _, _, points = world
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE TEMP TABLE before_it (id int) ON COMMIT DROP")
+        assert Prg.add_addresses(importer, say=lambda *a: None, points=[points]) == 7
+
+    def test_its_joins_by_the_key_without_nested_loops(self, world, importer):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        _, _, points = world
+        with CaptureQueriesContext(connection) as queries:
+            Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        sql = [' '.join(q['sql'].split()) for q in queries]
+        for table in ('registry_pairs', 'osm_paired'):
+            at = next(i for i, q in enumerate(sql) if q.startswith('CREATE TEMP TABLE {} '.format(table)))
+            assert sql[at - 1] == "SELECT set_config('enable_nestloop', 'off', true)"
+            assert sql[at + 1].startswith("SELECT set_config('enable_nestloop', ")
+
+    @pytest.mark.parametrize('setting', ['on', 'off'])
+    def test_and_the_planner_as_it_was_after(self, world, importer, setting):
+        from django.db import connection
+
+        _, _, points = world
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL enable_nestloop = " + setting)
+        Prg.add_addresses(importer, say=lambda *a: None, points=[points])
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('enable_nestloop')")
+            assert cursor.fetchone()[0] == setting
 
     def test_and_removes_what_the_register_has_no_longer(self, world, importer):
         _, _, points = world

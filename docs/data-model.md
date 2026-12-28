@@ -446,7 +446,12 @@ The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
 `--update`; and opened, to see its layer and its fields are there, so that
 one that cannot be read stops the import, or `locations_update`, before its
-hours and not after.
+hours and not after. Its points are read from a copy `unzip` unpacks beside
+the zip for the while, and removes after: GUGiK packs Poland's with
+Deflate64, which GDAL unpacks slowly, and the 8.6 million points took about
+14 minutes from the zip and 2 from the copy, which takes a minute and 7.3 GB
+of disk. Without `unzip`, or where it fails, they are read from the zip. A
+copy a step killed leaves is removed by the next.
 A point with no position is left out, and counted. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.

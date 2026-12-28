@@ -36,7 +36,9 @@ Parsing is done by [pyosmium](https://osmcode.org/pyosmium/), which ships
 binary wheels, so there is no compiler or protobuf toolchain to set up.
 GeoDjango needs GDAL and GEOS: system packages, or the copies in the pyogrio
 and Shapely wheels, which the Makefile points `GDAL_LIBRARY_PATH` and
-`GEOS_LIBRARY_PATH` at when no system GDAL is found.
+`GEOS_LIBRARY_PATH` at when no system GDAL is found. Poland's register is read
+faster with `unzip` installed (Info-ZIP's, which unpacks Deflate64), and
+without it more slowly.
 
 Extracts are downloaded into `LOCATIONS_DATA_DIR` and the importer's node index
 is written under `LOCATIONS_CACHE_DIR`; both default to the project's
@@ -115,8 +117,9 @@ flowchart TD
    `LOCATIONS_DATA_DIR` yet — an extract already there is read as it is — and
    imports it. A country with a register of addresses has it downloaded the
    same way, into `registries/`, and its houses OSM has not added once OSM's
-   are written: Poland's PRG, 564 MB, about forty minutes, a third of them
-   reading it (see
+   are written: Poland's PRG, 564 MB, about twenty minutes reading and
+   pairing it, with `unzip` installed and 7.3 GB of disk free beside it for
+   the while (see
    [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)).
 3. `locations_clip_borders_to_land`, then `locations_check_coverage <country>`,
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing
