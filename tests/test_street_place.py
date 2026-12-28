@@ -117,6 +117,7 @@ class TestTheWalkRunsItInTimeToMatter:
                 mock.patch.object(Denorm, 'place_addresses_in_their_streets_town'), \
                 mock.patch.object(Denorm, 'merge_repeated_houses'), \
                 mock.patch.object(Denorm, 'update_street_postal_names'), \
+                mock.patch.object(Denorm, 'update_postcodes'), \
                 mock.patch.object(Denorm, 'update_address_slugs'), \
                 mock.patch.object(Denorm, 'qualify_shared_address_slugs'), \
                 mock.patch.object(Denorm, 'clean_denorm_fields_after_update'), \

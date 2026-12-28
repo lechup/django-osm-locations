@@ -16,7 +16,8 @@ from ..utils.shared_slugs import SHARED_SLUG
 from .localize import translate
 from .queries import (
     QueryError, build_body, exclude_types, folded_forms, found_as_typed, fuzzy_words, parse_fields,
-    parse_types, parse_within, read_query, without_addresses_too_early,
+    TYPED_WHOLE_SOURCE, parse_types, parse_within, postcode_alone, postcode_or_name, read_query,
+    typed_whole, without_addresses_too_early,
 )
 from .reverse import IndexFailed, TooMuchToRead, look_up, parse_radius, parse_reverse_point
 from .street_words import asked_languages
@@ -117,7 +118,10 @@ class SearchView(APIView):
       nothing has the words as typed, ae, oe, ue and aa are read as the
       letters they are typed for: "Aeulestrasse" finds Äulestrasse. With
       one or two letters and no digit, addresses are not searched unless
-      they are all that is asked for.
+      they are all that is asked for. A postcode alone -- "31-019",
+      "10115", "SW1A 1AA" -- finds what carries it: the towns, districts
+      and streets whose houses do, and the houses; where nothing does, it
+      is looked for in names as before.
     * ``type`` -- comma separated: countries, country-subareas, places,
       place-subareas, streets, addresses
     * ``exclude_type`` -- comma separated, the types to leave out:
@@ -127,6 +131,9 @@ class SearchView(APIView):
     * ``within`` -- comma separated ancestor slugs, e.g. ``within=douglas``;
       ``places:antwerpen`` for the city alone, where the province around it
       has the same slug
+    * ``postcode`` -- comma separated: only what carries one of them, a
+      house as its own and a street, a place or a district as one of its
+      houses'; ``postcode=31-019&type=streets``
     * ``bbox`` -- ``minlon,minlat,maxlon,maxlat``
     * ``near`` + ``radius`` -- ``near=-4.48,54.15&radius=5km``
     * ``prefer`` -- ``prefer=19.94,50.06``: a point, lon,lat, the results
@@ -167,6 +174,8 @@ class SearchView(APIView):
                                   params.get('exclude_type'))
             names = without_addresses_too_early(names, params.get('q'))
             body, page, page_size = build_body(params, names, languages=languages)
+            by_postcode = (build_body(params, names, languages=languages, by_postcode=True)[0]
+                           if postcode_alone(params.get('q')) else None)
         except QueryError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -184,7 +193,71 @@ class SearchView(APIView):
             search_kwargs['search_type'] = 'dfs_query_then_fetch'
 
         client = get_client()
-        result = client.search(
+        result = named = None
+        if by_postcode and postcode_or_name(params['q']):
+            # Digits alone are as often a house number asked of a street, a
+            # year in a street's name or the start of an address being typed:
+            # "1600" is Pennsylvania Avenue's before it is Fredrikstad's; and
+            # A-7052 is a road of Andalusia before it is Müllendorf's. Asked
+            # both ways at once, and a postcode only where no name has them
+            # whole: the name search finds D-10115 in a house numbered 10115
+            # in Dallas, by d and 10115, and L-1420 in Łącko 1420.
+            asked = [
+                dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), body,
+                {'index': ','.join(aliases), 'ignore_unavailable': True}, by_postcode,
+            ]
+            if body.get('from'):
+                # decided by the first name hit of the first page, so that
+                # every page decides alike
+                probe = dict(body, size=1, _source=TYPED_WHOLE_SOURCE)
+                probe['from'] = 0
+                asked += [dict(search_kwargs, index=','.join(aliases), ignore_unavailable=True), probe]
+            answers = client.msearch(body=asked).get('responses') or []
+            named, coded = (answers + [{}, {}])[:2]
+            first = answers[2] if len(answers) > 2 else named
+            named = None if 'error' in named else named
+            top = ((first.get('hits') or {}).get('hits') or [{}])[0].get('_source') or {}
+            has_them = named is not None and 'error' not in first and typed_whole(params['q'], top)
+            if not has_them and 'error' not in coded and total_of(coded):
+                result = coded
+        elif by_postcode:
+            # a postcode alone: what carries it, as a postcode is no name. Its
+            # score is no text's, so no term statistics are gathered for it.
+            result = client.search(
+                index=','.join(aliases),
+                body=by_postcode,
+                ignore_unavailable=True,
+            )
+            if not total_of(result):
+                # nothing does: as before, by name
+                result = None
+        if result is None:
+            result, page, page_size = self.by_name(client, body, params, names, aliases, page, page_size,
+                                                   search_kwargs, languages, named)
+        payload = format_response(result, page, page_size)
+
+        language = (params.get('lang') or '').strip()
+        if language:
+            # each hit's ancestors as its own pack names them: its _index
+            translate(client, payload.get('results', []),
+                      [hit.get('_index') for hit in result.get('hits', {}).get('hits', [])], language, prefix)
+        # after the language, so the path is in it too
+        for hit in payload.get('results', []):
+            add_path(hit)
+        fields = parse_fields(params.get('fields'))
+        if fields is not None:
+            payload['results'] = [only_fields(add_country(hit), fields)
+                                  for hit in payload['results']]
+        return Response(payload)
+
+    def by_name(self, client, body, params, names, aliases, page, page_size, search_kwargs, languages,
+                first=None):
+        """
+        ``q`` looked for in names, stage by stage, from every word as typed
+        to any of them: ``(result, page, page_size)``. ``first``: the
+        answer of ``body``, where it was asked already.
+        """
+        result = first if first is not None else client.search(
             index=','.join(aliases),
             body=body,
             ignore_unavailable=True,
@@ -218,22 +291,7 @@ class SearchView(APIView):
                 ignore_unavailable=True,
                 **search_kwargs
             )
-        payload = format_response(result, page, page_size)
-
-        language = (params.get('lang') or '').strip()
-        if language:
-            # each hit's ancestors as its own pack names them: its _index
-            translate(client, payload.get('results', []),
-                      [hit.get('_index') for hit in result.get('hits', {}).get('hits', [])], language, prefix)
-        # after the language, so the path is in it too
-        for hit in payload.get('results', []):
-            add_path(hit)
-        fields = parse_fields(params.get('fields'))
-        if fields is not None:
-            payload['results'] = [only_fields(add_country(hit), fields)
-                                  for hit in payload['results']]
-        return Response(payload)
-
+        return result, page, page_size
 
     @staticmethod
     def folded(client, result, params, names, aliases, page, search_kwargs, relaxed=False, languages=None):

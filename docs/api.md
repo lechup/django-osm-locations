@@ -51,6 +51,7 @@ endpoint the type is fixed and `type` is not read.
 | `near` + `radius` | `radius=10km` | `?near=-4.4,54.1&radius=5km`: the result's centre within that distance of the point (`lon,lat`). `radius` is an OpenSearch distance, `500m` or `5km`, with no upper limit |
 | `prefer` | none | `?prefer=19.94,50.06`: rank what is nearer this point (`lon,lat`) higher; nothing is left out. Read only with `q` |
 | `admin_level` | none | `?admin_level=4,6`: only these OSM admin levels |
+| `postcode` | none | `?postcode=31-019`: only what carries that postcode, comma-separated for any of several — a house as its own, a street, a place or a district as one of its houses' (see [Postcodes](#postcodes)) |
 | `order` | `relevance` with `q`; without it `size`, or `number` for a request that is only addresses | `relevance`, `name`, `size` (largest area, then longest street) or `number` (house numbers in walking order); any other value sorts by size |
 | `fields` | every field | `?fields=suggest`, or a list such as `name,slug,center` |
 | `geometry` | `false` | `true` (or `1`, `yes`): include the full geometry in list results |
@@ -133,6 +134,7 @@ and by type:
 | places | `twin_of`: the district a place drawn as a point is the twin of |
 | place-subareas, streets, addresses | `place_population`: the population of the place it is in, which it ranks by |
 | streets | `length`, `postal_names`: the post towns its houses name that its ancestry does not have |
+| places, place-subareas, streets | `postcodes`: the postcodes its houses carry, the most carried first, on the detail endpoint and where `fields` asks for it; lists leave it out, as a city has thousands (see [Postcodes](#postcodes)) |
 | addresses | `house_number`, `house_number_sort`, `street_name`, `settlement_name`, `postcode`, `postal_names`, `shared_slug` (the slug the house shared with others, where it did) |
 
 `geometry` comes with `?geometry=true` and on the detail endpoint. A country
@@ -182,6 +184,10 @@ Names match as prefixes: an edge n-gram analyser at index time, with
 Kraków. Every word of `q` has to be found, in the name or in the ancestry.
 When that finds nothing, the search is asked again in other ways, each only
 when the one before found too little:
+
+A postcode alone is asked for as a postcode first (see
+[Postcodes](#postcodes)); the stages below are for a name, and for a postcode
+nothing carries.
 
 ```mermaid
 flowchart TD
@@ -342,7 +348,8 @@ is: `ul.` is dropped; `al.`, `os.` and `pl.`, and `Aleja`, `Osiedle` and `Plac`
 typed whole, are required only while something has them (the relaxed stage);
 a postcode (`31-019`, or `22299` beside a house number; the forms of other
 countries too, such as `L-2614`, `SW1A 1AA`, `1012 LG` or `111 51`, where an
-address puts its postcode) ranks the addresses that have it first, and a flat (`14/3`, `14 m. 3`) finds house 14 — or a house
+address puts its postcode) ranks the addresses that have it first, and their
+street, town and district (see [Postcodes](#postcodes)), and a flat (`14/3`, `14 m. 3`) finds house 14 — or a house
 numbered `14/3`, ahead of it, where there is one. A letter after the slash is
 no flat: `15/a` is the house of that number.
 
@@ -359,6 +366,75 @@ does not say its country, so every language's abbreviations apply together
 and none is required of a result: what one stands for only ranks. `St` is
 not in the table, being street and saint both; the index reads it as either
 (see [Languages](#languages)). The table is in `api/street_words.py`.
+
+## Postcodes
+
+A house carries its postcode as OSM tags it (`postcode`). A street, a place
+and a district carry those of their houses (`postcodes`), the most carried
+first, a thousand at most: a postcode counts where 1% of its houses with a
+postcode carry it, and a thousandth of all of them, or where it has half the
+houses of a postcode of 50 or more. A few houses of Kraków's thousands with
+Wieliczka's postcode, typos or the city's edge, are neither, and would put
+Kraków first for it, nor are three of a city where few carry one; one house
+of a street of fifty is the first, where, as in Ireland, a postcode is each
+house's own, and Luxembourg's 1420, 230 of the city's 25,000 houses, is the
+second. A code of a street's piece — `SW1A 1AA`, `1012 LG`, an Eircode — is
+its street's and its houses', not the city's. A result leaves `postcodes` out, as a list leaves out
+the geometry, with the geometry or without it: the detail endpoint has it, and
+so has a list asked for it by `fields`.
+
+```
+GET /api/search/?q=31-019                       # Floriańska and św. Tomasza in Kraków, their houses
+GET /api/search/?q=Floriańska 14&postcode=31-019
+GET /api/streets/?postcode=31-019,31-006
+```
+
+A postcode typed alone — `31-019`, `PL-31-019`, `D-10115`, `CH-8001`,
+`SW1A 1AA`, `D02 X285`, `1012 LG`, `111 51` — finds what carries it, ranked
+by what it is and by its size or its place's, as any search ranks what it
+finds equally well: a town before its districts, its streets and its houses,
+and the houses of a street together in walking order. Where nothing carries
+it, it is looked for in names as before.
+
+Digits alone — `31019`, `10115`, `8001` — are asked for by name as well, in
+the same request, and are a postcode where the first name found, that of the
+first page whatever the page asked, has them not: they are as
+often a house number asked of a street (`/api/addresses/?within=<street>&q=1234`),
+a year in a street's name (`1905`) or the start of an address being typed
+(`1600 Pennsylvania Avenue`). So are letters and digits, as a road is
+numbered — `A-7052` is a road of Andalusia, `GI-6421` of Girona — and three
+digits and two, `123 45` on the way to `123 45th Street`. A name has them
+where its words have them whole, as typed, the last of several as the start
+of one: house 14201 has no `1420`, nor a house numbered 10115 in Dallas
+`D-10115`, nor Łącko 1420 `L-1420`. Not three digits: Iceland's postcodes have
+three, and so do the house numbers asked of a street, and Laugavegur 101 is
+in Reykjavík 101. A country's letters before a postcode are read only where
+they are a country's (`BV-1468` is a road of Barcelona), and `1234 NE` is a
+house and a quarter of an American town, not a Dutch postcode.
+
+Five digits typed bare are read as Poland writes them, `31-019`, and as
+Sweden, Czechia, Slovakia and Greece do, `111 51`, and what carries it as
+typed ranks first, whatever it is: `10115` is Berlin's houses before Olsztyn's
+`10-115`, packs of several countries together. Typed as
+one of them writes them, `111 51` or `31-019`, they are that alone. A
+country's letters choose the reading: `PL-10115` is Olsztyn's `10-115` and
+not Berlin's, `CZ-11000` Prague's `110 00` and, as Czech and Swedish addresses
+carry them bare too, `11000`, `D-10115` no other. They choose no country,
+which the index does not know: `D-10115` is any `10115`.
+
+`?postcode=` is a filter, with `q` or without it: only what carries one of the
+postcodes, in any of the forms above. A country and a division carry none,
+and are never found by it. A filter ranks nothing, so five digits typed bare
+let in each of their readings: `?postcode=10115` lists Olsztyn's `10-115` and
+Stockholm's `101 15` beside Berlin's; `D-10115` is Berlin's form alone.
+
+Typed beside an address, a postcode is no filter: it ranks what carries it
+higher, the house most and its street, town and district less, so that the
+house of the number typed comes before its street though it carries none,
+and one typed wrong still finds the house.
+
+A pack built before the postcodes of streets and places has them only on its
+houses: there a postcode finds the houses alone.
 
 ## Reverse geocoding
 

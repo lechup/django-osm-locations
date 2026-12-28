@@ -339,9 +339,10 @@ class TestTheWordForAStreetByLanguage:
 
     def test_the_scoring_asks_for_every_form(self):
         query = apply_scoring({'match_all': {}}, q='Rue Pierre Thinnes 20, L-2614 Luxembourg')
-        terms = [f['filter']['terms']['postcode'] for f in query['function_score']['functions']
-                 if 'terms' in f.get('filter', {}) and 'postcode' in f['filter']['terms']]
-        assert terms and {'2614', 'L-2614'} <= set(terms[0])
+        terms = [f['filter']['terms'][field] for f in query['function_score']['functions']
+                 for field in ('postcode', 'postcodes') if field in f.get('filter', {}).get('terms', {})]
+        # the house's own, and its street's, town's and district's
+        assert len(terms) == 2 and all({'2614', 'L-2614'} <= set(forms) for forms in terms)
 
     @pytest.mark.parametrize('q', ['Floriańska 14 m. 3', 'Floriańska 14 m 3', 'Floriańska 14 M.3',
                                    'Floriańska 14 lok. 3', 'Floriańska 14 lokal 3'])
@@ -886,11 +887,13 @@ class TestBody:
 
     def test_geometry_excluded_by_default(self):
         body, _, _ = build_body({})
-        assert body['_source']['excludes'] == ['geometry']
+        # and a town's postcodes, thousands of them
+        assert body['_source']['excludes'] == ['geometry', 'postcodes']
 
     def test_geometry_included_on_request(self):
         body, _, _ = build_body({'geometry': 'true'})
-        assert '_source' not in body
+        # and still not a town's postcodes
+        assert body['_source'] == {'excludes': ['postcodes']}
 
     def test_total_hits_are_tracked(self):
         body, _, _ = build_body({})
@@ -943,7 +946,7 @@ class TestPrefer:
 
 class TestFields:
     def test_everything_but_geometry_by_default(self):
-        assert build_body({'q': 'krak'})[0]['_source'] == {'excludes': ['geometry']}
+        assert build_body({'q': 'krak'})[0]['_source'] == {'excludes': ['geometry', 'postcodes']}
 
     def test_suggest_is_a_named_list(self):
         from django_osm_locations.api.queries import SUGGEST_FIELDS, parse_fields

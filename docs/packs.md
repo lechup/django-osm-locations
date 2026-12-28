@@ -169,6 +169,7 @@ reader asks for fields an older pack does not have, and finds nothing in them:
 | `names['und-Latn']`, `ancestry_latin` | 0.4.5 | names in another script are not found in Latin letters |
 | `postal_names` | 0.4.8 | a street is not found by the post town its houses name |
 | `former_slugs` | 0.4.22 | a slug an earlier pack gave is not followed |
+| `postcodes` | 0.4.28 | a postcode alone, or `?postcode=`, finds the houses only, not their streets, towns and districts |
 
 A pack built before a fix to the recalculation or the mapping can be repaired
 without the database it came from: `scripts/repair-packs.sh` restores each
@@ -179,8 +180,8 @@ pack in `dist/snapshots` (or those named) into an empty cluster, runs
 same name; the old pack is kept until the new one's checksums verify. Each
 repair finds nothing to do in a pack that has it already. They bring back the
 whole-word fields and `place_names`, the ancestry, addresses and twins as the
-recalculation now makes them; Latin names, post towns and former slugs need a
-build. `locations_repair_merged_ids <country> <extract.osm.pbf>` gives a pack
+recalculation now makes them; Latin names, post towns, former slugs and the
+postcodes of streets and places need a build. `locations_repair_merged_ids <country> <extract.osm.pbf>` gives a pack
 the merged rows' OSM ids, read from the extract it was built from; the script
 does not run it. The script needs the local stack's OpenSearch and empties it.
 

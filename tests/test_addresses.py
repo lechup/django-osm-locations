@@ -337,6 +337,8 @@ class TestSlugsRunLast:
                                   side_effect=lambda: order.append('one per house')), \
                 mock.patch.object(Denorm, 'update_street_postal_names',
                                   side_effect=lambda: order.append('postal names')), \
+                mock.patch.object(Denorm, 'update_postcodes',
+                                  side_effect=lambda: order.append('postcodes')), \
                 mock.patch.object(Denorm, 'clean_denorm_fields_after_update',
                                   side_effect=lambda: order.append('clean')), \
                 mock.patch.object(Denorm, 'update_address_slugs',
@@ -346,7 +348,7 @@ class TestSlugsRunLast:
             RecalculateAll().handle()
 
         assert order == ['streets joined', 'link', 'outside', 'link in place', 'one per house',
-                         'postal names', 'slugs', 'shared slugs', 'street town']
+                         'postal names', 'slugs', 'shared slugs', 'street town', 'postcodes']
 
 
 class TestParameterisedSqlIsSafeToExecute:
@@ -380,7 +382,8 @@ class TestParameterisedSqlIsSafeToExecute:
         Denorm.get_sql_for_address_street_in_place(),
         Denorm.get_sql_for_address_in_its_streets_town(),
         Denorm.get_sql_for_repeated_houses(),
-    ] + Denorm.get_sql_for_namesake_streets())
+    ] + Denorm.get_sql_for_namesake_streets() + [
+        Denorm.get_sql_for_postcodes(model, field) for model, field in Denorm.POSTCODE_HOLDERS])
     def test_no_stray_percent_character(self, sql):
         assert self.STRAY.search(sql) is None, self.STRAY.search(sql)
 

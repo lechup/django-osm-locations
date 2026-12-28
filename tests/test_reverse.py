@@ -196,11 +196,12 @@ class TestSteps:
 
 class TestSource:
     def test_without_geometry_by_default(self):
-        assert source(None, False) == {'excludes': ['geometry']}
+        assert source(None, False) == {'excludes': ['geometry', 'postcodes']}
 
     def test_everything_with_geometry(self):
-        assert source(None, True) is True
-        assert source(None, False, need_geometry=True) is True
+        """but a town's postcodes, thousands of them"""
+        assert source(None, True) == {'excludes': ['postcodes']}
+        assert source(None, False, need_geometry=True) == {'excludes': ['postcodes']}
 
     def test_fields_and_what_makes_them(self):
         read = source(['name', 'path'], False)
@@ -409,7 +410,7 @@ class TestLookUp:
         look_up(client, ALIASES, 19.0, 50.0, 100)
         body = nearest_bodies(client)[0]
         assert body['size'] == PLACES_READ
-        assert body['_source'] is True
+        assert body['_source'] == {'excludes': ['postcodes']}
 
     def test_the_nearest_places_a_step_at_a_time(self):
         # nothing within 5 km nor 50 km: a hamlet 60 km off

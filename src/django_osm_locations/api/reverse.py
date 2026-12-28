@@ -147,7 +147,7 @@ def source(fields, include_geometry, need_geometry=False):
             includes.append('geometry')
         return {'includes': includes}
     if include_geometry or need_geometry:
-        return True
+        return {'excludes': [name for name in LIST_EXCLUDES if name != 'geometry']}
     return {'excludes': LIST_EXCLUDES}
 
 

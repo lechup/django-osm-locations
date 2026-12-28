@@ -143,6 +143,9 @@ class TestEveryStepIsRestricted:
         'address in its street\'s town': Denorm.get_sql_for_address_in_its_streets_town,
         'repeated houses': Denorm.get_sql_for_repeated_houses,
         'shared address slugs': Denorm.get_sql_for_shared_address_slugs,
+        'street postcodes': lambda: Denorm.get_sql_for_postcodes('street', 'street'),
+        'place postcodes': lambda: Denorm.get_sql_for_postcodes('place', 'place'),
+        'district postcodes': lambda: Denorm.get_sql_for_postcodes('placesubarea', 'placesubarea'),
     }
 
     @pytest.mark.parametrize('name', sorted(BUILDERS))
