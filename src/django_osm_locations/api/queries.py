@@ -593,8 +593,12 @@ def parse_postcode(value):
 
 #: What a hit carrying a postcode alone as typed is worth over one carrying
 #: another country's reading of it: 10115 is Berlin's, before Olsztyn's
-#: 10-115 and Stockholm's 101 15.
-AS_TYPED_POSTCODE_BOOST = 2.0
+#: 10-115 and Stockholm's 101 15. More than what its type and its size can
+#: make of any: at 2, with the packs of three countries together, Stockholm
+#: and Olsztyn, places, came before Berlin's streets, and Olsztyn's
+#: districts before its houses -- a place's 4 over a house's 0.5, times a
+#: capital's size over a hamlet's, is some 200.
+AS_TYPED_POSTCODE_BOOST = 1000.0
 
 
 def typed_whole(q, source):
@@ -1285,6 +1289,12 @@ def small_size(size):
 # means the house.
 POSTCODE_WEIGHT = 1.5
 
+#: And a street, a place or a district by its houses' postcode: less than a
+#: house by its own, so that the house of the number typed, which has none,
+#: still comes before its street, which has its neighbours' -- at 1.5 they
+#: tied, 0.75 each.
+POSTCODE_HELD_WEIGHT = 1.2
+
 
 def house_number_functions(q):
     """
@@ -1506,7 +1516,9 @@ def apply_scoring(query, q=None, prefer=None, languages=None):
     if postcodes:
         # the house, and its street, town and district: Floriańska in Kraków,
         # not the one in Łódź, for "Floriańska, 31-019"
-        functions.append({'filter': postcode_clause(postcodes), 'weight': POSTCODE_WEIGHT})
+        forms = postcode_forms(postcodes)
+        functions.append({'filter': {'terms': {'postcode': forms}}, 'weight': POSTCODE_WEIGHT})
+        functions.append({'filter': {'terms': {POSTCODES: forms}}, 'weight': POSTCODE_HELD_WEIGHT})
     nearer = prefer_function(prefer)
     if nearer:
         functions.append(nearer)

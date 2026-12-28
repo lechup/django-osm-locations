@@ -339,9 +339,8 @@ class TestTheWordForAStreetByLanguage:
 
     def test_the_scoring_asks_for_every_form(self):
         query = apply_scoring({'match_all': {}}, q='Rue Pierre Thinnes 20, L-2614 Luxembourg')
-        terms = [clause['terms'][field] for f in query['function_score']['functions']
-                 for clause in f.get('filter', {}).get('bool', {}).get('should', [])
-                 for field in ('postcode', 'postcodes') if field in clause.get('terms', {})]
+        terms = [f['filter']['terms'][field] for f in query['function_score']['functions']
+                 for field in ('postcode', 'postcodes') if field in f.get('filter', {}).get('terms', {})]
         # the house's own, and its street's, town's and district's
         assert len(terms) == 2 and all({'2614', 'L-2614'} <= set(forms) for forms in terms)
 

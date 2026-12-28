@@ -7,6 +7,7 @@ place and a district carry the postcodes of their houses, a postcode alone is
 asked for as one, and ``?postcode=`` filters by it.
 """
 import json
+import math
 
 import pytest
 from django.contrib.gis.geos import LineString, MultiLineString, MultiPolygon, Point, Polygon
@@ -15,7 +16,8 @@ from rest_framework.test import APIRequestFactory
 
 from django_osm_locations.utils.slugify import slugify
 from django_osm_locations.api.queries import (
-    AS_TYPED_POSTCODE_BOOST, LIST_EXCLUDES, POSTCODE_TIES, POSTCODE_WEIGHT, apply_scoring, build_body,
+    AS_TYPED_POSTCODE_BOOST, DEFAULT_TYPE_BOOSTS, LIST_EXCLUDES, POSTCODE_HELD_WEIGHT, POSTCODE_TIES,
+    POSTCODE_WEIGHT, apply_scoring, build_body,
     parse_postcode, postcode_alone, postcode_clause, postcode_forms, postcode_or_name, typed_whole,
 )
 from django_osm_locations.api.views import SearchView
@@ -160,6 +162,12 @@ class TestTheBody:
             {'constant_score': {'filter': parse_postcode('10115')}},
         ]
 
+    def test_whatever_its_type_and_size(self):
+        """Berlin's houses before Olsztyn, Stockholm and their districts, packs together."""
+        carriers = [DEFAULT_TYPE_BOOSTS[name] for name in ('places', 'place-subareas', 'streets', 'addresses')]
+        sizes = math.log10(2 + 50e6) / math.log10(2)
+        assert AS_TYPED_POSTCODE_BOOST + 1 > max(carriers) / min(carriers) * sizes
+
     def test_without_it_a_name_is_as_before(self):
         body, _, _ = build_body({'q': '31-019'})
         assert 'multi_match' in clauses(body)
@@ -211,8 +219,9 @@ class TestBesideAnAddress:
     def test_the_street_town_and_district_rank_by_it_too(self):
         """Floriańska in Kraków, not the one in Łódź, for "Floriańska, 31-019"."""
         functions = apply_scoring({'match_all': {}}, 'Floriańska, 31-019')['function_score']['functions']
-        weighted = [f for f in functions if f.get('weight') == POSTCODE_WEIGHT]
-        assert weighted == [{'filter': parse_postcode('31-019'), 'weight': POSTCODE_WEIGHT}]
+        weighted = [f for f in functions if f.get('weight') in (POSTCODE_WEIGHT, POSTCODE_HELD_WEIGHT)]
+        assert weighted == [{'filter': {'terms': {'postcode': ['31-019']}}, 'weight': POSTCODE_WEIGHT},
+                            {'filter': {'terms': {'postcodes': ['31-019']}}, 'weight': POSTCODE_HELD_WEIGHT}]
 
 
 class FakeClient:

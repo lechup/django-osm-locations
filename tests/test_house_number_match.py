@@ -15,6 +15,7 @@ from django_osm_locations.api.queries import (
     DEFAULT_TYPE_BOOSTS,
     HOUSE_NUMBER_SORT_MAX,
     HOUSE_NUMBER_WEIGHTS,
+    POSTCODE_HELD_WEIGHT,
     POSTCODE_WEIGHT,
     apply_scoring,
     build_body,
@@ -312,8 +313,8 @@ class TestAFlatOrAPostcode:
 
     def test_a_postcode_weighs_the_addresses_that_have_it(self):
         functions = apply_scoring({'match_all': {}}, 'Floriańska 14, 31-019 Kraków')['function_score']['functions']
-        assert {'filter': parse_postcode('31-019'), 'weight': POSTCODE_WEIGHT} in functions
-        assert {'terms': {'postcode': ['31-019']}} in parse_postcode('31-019')['bool']['should']
+        assert {'filter': {'terms': {'postcode': ['31-019']}}, 'weight': POSTCODE_WEIGHT} in functions
+        assert {'filter': {'terms': {'postcodes': ['31-019']}}, 'weight': POSTCODE_HELD_WEIGHT} in functions
 
     def test_only_addresses_have_a_postcode(self):
         for name, index in INDEXES.items():
@@ -330,7 +331,16 @@ class TestAFlatOrAPostcode:
 
         both = HOUSE_NUMBER_WEIGHTS['house_number'] * HOUSE_NUMBER_WEIGHTS['house_number_sort']
         house = both * POSTCODE_WEIGHT * DEFAULT_TYPE_BOOSTS['addresses']
-        street = POSTCODE_WEIGHT * NUMBER_NOT_THE_STREETS_WEIGHT * DEFAULT_TYPE_BOOSTS['streets']
+        street = POSTCODE_HELD_WEIGHT * NUMBER_NOT_THE_STREETS_WEIGHT * DEFAULT_TYPE_BOOSTS['streets']
+        assert house > street
+
+    def test_and_so_does_the_house_without_one(self):
+        """9.8% of Poland's houses carry none; their street has their neighbours'."""
+        from django_osm_locations.api.queries import NUMBER_NOT_THE_STREETS_WEIGHT
+
+        both = HOUSE_NUMBER_WEIGHTS['house_number'] * HOUSE_NUMBER_WEIGHTS['house_number_sort']
+        house = both * DEFAULT_TYPE_BOOSTS['addresses']
+        street = POSTCODE_HELD_WEIGHT * NUMBER_NOT_THE_STREETS_WEIGHT * DEFAULT_TYPE_BOOSTS['streets']
         assert house > street
 
 

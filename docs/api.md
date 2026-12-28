@@ -384,7 +384,7 @@ the geometry, with the geometry or without it: the detail endpoint has it, and
 so has a list asked for it by `fields`.
 
 ```
-GET /api/search/?q=31-019                       # Kraków, Stare Miasto, Floriańska, its houses
+GET /api/search/?q=31-019                       # Floriańska and św. Tomasza in Kraków, their houses
 GET /api/search/?q=Floriańska 14&postcode=31-019
 GET /api/streets/?postcode=31-019,31-006
 ```
@@ -413,8 +413,9 @@ they are a country's (`BV-1468` is a road of Barcelona), and `1234 NE` is a
 house and a quarter of an American town, not a Dutch postcode.
 
 Five digits typed bare are read as Poland writes them, `31-019`, and as
-Sweden, Czechia, Slovakia and Greece do, `111 51`, and a postcode carried as
-typed ranks first: `10115` is Berlin's before Olsztyn's `10-115`. Typed as
+Sweden, Czechia, Slovakia and Greece do, `111 51`, and what carries it as
+typed ranks first, whatever it is: `10115` is Berlin's houses before Olsztyn's
+`10-115`, packs of several countries together. Typed as
 one of them writes them, `111 51` or `31-019`, they are that alone. A
 country's letters choose the reading: `PL-10115` is Olsztyn's `10-115` and
 not Berlin's, `CZ-11000` Prague's `110 00` and, as Czech and Swedish addresses
@@ -428,8 +429,9 @@ let in each of their readings: `?postcode=10115` lists Olsztyn's `10-115` and
 Stockholm's `101 15` beside Berlin's; `D-10115` is Berlin's form alone.
 
 Typed beside an address, a postcode is no filter: it ranks what carries it
-higher, the house and its street, town and district alike, and one typed
-wrong still finds the house.
+higher, the house most and its street, town and district less, so that the
+house of the number typed comes before its street though it carries none,
+and one typed wrong still finds the house.
 
 A pack built before the postcodes of streets and places has them only on its
 houses: there a postcode finds the houses alone.
