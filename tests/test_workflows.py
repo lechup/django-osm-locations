@@ -55,3 +55,10 @@ def test_and_for_a_code_releases_tag_not_a_packs():
     tested = [tag for tag in ('v0.4.28', 'v1.0.0', 'va-2026-12-12', 'vn-2027-01-01', 'pl-2026-12-17', 'packs')
               if any(fnmatch.fnmatchcase(tag, p) for p in patterns)]
     assert tested == ['v0.4.28', 'v1.0.0']
+
+
+def test_the_pins_are_moved_by_pull_requests_of_the_actions_alone():
+    # alerts cover no action pinned by commit: Dependabot's updates do
+    with open(os.path.join(ROOT, '.github', 'dependabot.yml')) as file:
+        text = file.read()
+    assert re.findall(r'package-ecosystem:\s*(\S+)', text) == ['github-actions']
