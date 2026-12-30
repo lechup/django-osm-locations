@@ -56,7 +56,7 @@ class FakeSnapshot:
         self.states = list(states or ['SUCCESS'])
         self.gets = 0
         #: what the snapshot holds: a pack's index, as the loader wants
-        self.indices = ['locations-places-pl-20260101']
+        self.indices = ['locations-places-pl-20260101000000']
 
     def get(self, repository, snapshot):
         self.gets += 1
@@ -662,7 +662,7 @@ class TestLoadingNeedsNoDatabase:
 
         prefix = get_index_prefix()
         client = FakeClient()
-        indexes = ['{}-streets-pl-20261002'.format(prefix), '{}-addresses-pl-20261002'.format(prefix)]
+        indexes = ['{}-streets-pl-20261002000000'.format(prefix), '{}-addresses-pl-20261002000000'.format(prefix)]
         client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
             'snapshot': snapshot, 'state': 'SUCCESS', 'indices': indexes,
             'shards': {'successful': 2, 'total': 2}}]}
@@ -1237,6 +1237,14 @@ class TestALoadedPackIsAPack:
         ['other-application-index'],
         ['locations-places-pl-20261120000000', 'locations-gardens-pl-20261120000000'],
         ['locations-places-pl-20261120000000', 'locations-places-pl-20261120000000x'],
+        # a stamp retire_older would never read, so nothing newer replaced it
+        ['locations-places-pl-1'],
+        ['locations-places-pl-202611200000001'],
+        # another site's, of a prefix holding a type's name, under this one's
+        ['myapp-places-places-pl-29991231235959', 'myapp-streets-pl-20261120000000'],
+        # what $ and \\d would let by
+        ['locations-places-pl-20261120000000\n'],
+        ['locations-places-pl-\u0662\u0660\u0662\u0666\u0661\u0661\u0662\u0660\u0660\u0660\u0660\u0660\u0660\u0660'],
     ])
     def test_one_holding_other_indexes_is_refused_before_anything_is_restored(self, monkeypatch, indices):
         from django.core.management.base import CommandError

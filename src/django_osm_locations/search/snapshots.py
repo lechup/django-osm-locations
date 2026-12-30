@@ -502,14 +502,16 @@ def _all(text, part):
 def not_a_packs(indexes, packed):
     """
     Those of ``indexes`` no pack packed under ``packed`` holds: a pack's are
-    ``<packed>-<type>-[<token>-]<stamp>``, of the types this version knows.
-    A restore makes an index of every name a snapshot holds, so a foreign or
-    crafted one would make another application's indexes, or another site's
-    future ones, in the cluster it is loaded into.
+    ``<packed>-<type>-[<token>-]<stamp>``, of the types this version knows,
+    a token a country's code or a state's (``pl``, ``us-ca``:
+    index_token_for) and a stamp the 14 digits new_index_suffix writes and
+    retire_older reads. A restore makes an index of every name a snapshot
+    holds, so a foreign or crafted one would make another application's
+    indexes, or another site's future ones, in the cluster it is loaded into.
     """
     types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
-    shape = re.compile(r'^{}-(?:{})-(?:[a-z0-9]+(?:-[a-z0-9]+)*-)?\d+$'.format(re.escape(packed), types))
-    return [index for index in indexes if not shape.match(index)]
+    shape = re.compile(r'{}-(?:{})-(?:[a-z]{{2}}(?:-[a-z0-9]+)?-)?[0-9]{{14}}'.format(re.escape(packed), types))
+    return [index for index in indexes if not shape.fullmatch(index)]
 
 
 def renamed(indexes, packed, prefix):
