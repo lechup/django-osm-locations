@@ -342,12 +342,15 @@ def wait_for(name, client=None, repository=DEFAULT_REPOSITORY, interval=3,
 
 
 #: Settings of a pack's indexes left behind as they are restored: where
-#: their shards may go, blocks, and pipelines -- a foreign or crafted pack's
-#: would leave its shards unassigned, or the indexes unwritable, in the
-#: cluster it is loaded into. Their replicas are this package's
+#: their shards may go, blocks, pipelines, hiding, and a lifecycle policy --
+#: a foreign or crafted pack's would leave its shards unassigned, the
+#: indexes unwritable, unsearchable, unlisted, or deleted, in the cluster it
+#: is loaded into. Their replicas are this package's
 #: (RESTORED_SETTINGS).
 IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.blocks.*',
-                    'index.default_pipeline', 'index.final_pipeline')
+                    'index.default_pipeline', 'index.final_pipeline', 'index.search.default_pipeline',
+                    'index.hidden', 'index.plugins.index_state_management.*',
+                    'index.opendistro.index_state_management.*')
 
 #: What every restored index is given: the replicas indexes.SETTINGS makes
 #: every index with, not a pack's -- one of more stays yellow on one node --
@@ -498,7 +501,7 @@ def _asked_once(client):
         transport.retry_on_timeout = retry
 
 
-def packed_under(indexes, known_alone=False):
+def packed_under(indexes):
     """
     The prefix a pack's indexes were written under: ``locations`` for every
     published pack, whose names are ``<prefix>-<type>-<token>-<stamp>``.
@@ -509,19 +512,14 @@ def packed_under(indexes, known_alone=False):
     ``myapp-places-streets-pl-1`` could be of ``myapp`` too, and so could
     every index of the pack. Of the prefixes all its names could have, the
     longest: a token is a country's or a state's code, never a type's name.
-
-    ``known_alone``: of the names of a type this version knows alone -- of a
-    newer version's pack, beside indexes of a type it does not.
+    Of those some name could have and every name begins with: a newer
+    version's pack holds indexes of a type this one does not know --
+    ``locations-postal-addresses-...`` could be of ``locations-postal`` --
+    which say nothing of the others'.
     """
-    common = None
-    for index in indexes:
-        could = {index[:at] for name in INDEXES
-                 for at in _all(index, '-{}-'.format(name)) if at > 0}
-        if known_alone and not could:
-            continue
-        common = could if common is None else common & could
-        if not common:
-            return None
+    could = {index[:at] for index in indexes for name in INDEXES
+             for at in _all(index, '-{}-'.format(name)) if at > 0}
+    common = [prefix for prefix in could if all(index.startswith(prefix + '-') for index in indexes)]
     return max(common, key=len) if common else None
 
 
@@ -546,8 +544,8 @@ TOKEN = re.compile(r'[a-z]{2}(?:-[a-z]{2})?')
 #: and a group's country's, us (locations_build_group_country). Written
 #: out, not read from the importers -- loading a pack needs OpenSearch
 #: alone, and importing every importer would need what importing does --
-#: and held to them by a test. A token of no importer's is no later pack's,
-#: and an index of it would not be replaced by one (retire_older).
+#: and held to them by a test. A part's pack holds its states of these
+#: alone; another token is a newer version's country, or no pack's.
 PACK_TOKENS = frozenset({
     'ad', 'al', 'am', 'at', 'az', 'ba', 'be', 'bg', 'by', 'ch', 'cy', 'cz', 'de', 'dk', 'ee',
     'es', 'fi', 'fr', 'gb', 'ge', 'gr', 'hr', 'hu', 'ie', 'im', 'is', 'it', 'li', 'lt', 'lu',

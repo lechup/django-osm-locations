@@ -1064,7 +1064,11 @@ class TestASiteOfItsOwnPrefix:
         assert snapshots.packed_under(['myapp-places-places-pl-1', 'myapp-places-streets-pl-1']) == 'myapp-places'
         assert snapshots.packed_under(['dev-streets-countries-pl-1']) == 'dev-streets'
         assert snapshots.packed_under(['a-places-pl-1', 'b-places-pl-1']) is None
-        assert snapshots.packed_under(self.PACKED + self.LOADED) is None
+        # of two sites, one prefix beginning the other's: the other's are, under it, of a
+        # type no version has (de-places), so the pack is refused -- left out with --ignore-version,
+        # as a newer type ending in a known one's name is (postal-addresses)
+        assert snapshots.packed_under(self.PACKED + self.LOADED) == 'locations'
+        assert snapshots.not_a_packs(self.PACKED + self.LOADED, 'locations') == self.LOADED
 
     def test_under_its_own_prefix_nothing_is_renamed(self):
         assert snapshots.renamed(self.PACKED, 'locations', 'locations') == (self.PACKED, None)
@@ -1329,25 +1333,25 @@ class TestALoadedPackIsAPack:
         assert client.snapshot.restored == []
 
     @pytest.mark.parametrize('name,indices', [
-        # no later pack has them, so none would replace them: they would answer beside it
+        # a part's pack holds its own states alone: the next pl pack would not replace pl-xx
         ('pl-2026-12-20', ['locations-places-pl-20261220000000', 'locations-places-pl-xx-20261220000000']),
-        ('all-2026-12-20', ['locations-places-zz-20261220000000']),
         ('us-2026-12-20', ['locations-places-us-zz-20261220000000']),
     ])
-    def test_one_of_a_token_no_importer_makes_is_refused(self, monkeypatch, name, indices):
+    def test_a_parts_pack_of_a_state_no_importer_makes_is_refused(self, monkeypatch, name, indices):
         from django.core.management.base import CommandError
 
         client = FakeClient()
-        with pytest.raises(CommandError, match='which no importer of .* makes: it is not loaded'):
+        with pytest.raises(CommandError, match='replaces nothing it is not'):
             self._load(monkeypatch, indices, name=name, client=client)
         assert client.snapshot.restored == []
 
-    def test_but_a_newer_versions_country_loads_with_ignore_version(self, monkeypatch):
+    @pytest.mark.parametrize('name', ['qz-2026-12-20', 'all-2026-12-20'])
+    def test_a_newer_versions_country_is_said_and_loaded(self, monkeypatch, name):
+        # its loads_with says this version reads it; the next pack of it replaces it as any
         assert 'qz' not in snapshots.PACK_TOKENS
-        client, out = self._load(monkeypatch, ['locations-places-qz-20261220000000'], 'SUCCESS', None,
-                                 '--ignore-version', name='qz-2026-12-20')
+        client, out = self._load(monkeypatch, ['locations-places-qz-20261220000000'], name=name)
         assert client.snapshot.restored
-        assert 'loads indexes of qz, which no importer of' in out
+        assert 'holds indexes of qz, which no importer of' in out
 
     def test_the_tokens_packs_have_are_the_importers(self):
         from django_osm_locations.management.commands.importers import registry
@@ -1385,6 +1389,29 @@ class TestALoadedPackIsAPack:
         _, body, _ = client.snapshot.restored[0]
         assert body['indices'] == 'locations-places-pl-20261220000000'
         assert 'leaves out locations-postcodes-pl-20261220000000: of a type' in out
+
+    @pytest.mark.parametrize('indices,loaded', [
+        # a newer type ending in a known one's name: locations-postal could be a prefix
+        (['locations-places-pl-20261220000000', 'locations-postal-addresses-pl-20261220000000'],
+         'locations-places-pl-20261220000000'),
+        # a site's prefix holding a type's name, beside a newer type
+        (['myapp-places-places-pl-20261220000000', 'myapp-places-postcodes-pl-20261220000000'],
+         'myapp-places-places-pl-20261220000000'),
+    ])
+    def test_whatever_the_newer_types_are_named(self, monkeypatch, indices, loaded):
+        client, out = self._load(monkeypatch, indices, 'SUCCESS', None, '--ignore-version',
+                                 name='pl-2026-12-20', prefix='locations')
+        _, body, _ = client.snapshot.restored[0]
+        assert body['indices'] == loaded
+
+    def test_one_of_newer_types_alone_is_not_already_loaded(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='holds no index of a type .* nothing is loaded'):
+            self._load(monkeypatch, ['locations-places-history-pl-20261220000000'], 'SUCCESS', None,
+                       '--ignore-version', name='pl-2026-12-20', client=client)
+        assert client.snapshot.restored == []
 
     def test_but_not_what_is_no_packs_at_all(self, monkeypatch):
         from django.core.management.base import CommandError

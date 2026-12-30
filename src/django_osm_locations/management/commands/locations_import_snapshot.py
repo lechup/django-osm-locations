@@ -76,11 +76,9 @@ class Command(BaseCommand):
         parser.add_argument(
             '--ignore-version', action='store_true',
             help='Load a pack even though it says it needs a newer version of '
-                 'this package than the one installed, or holds what this one '
-                 'does not know: indexes of a type it does not know are left '
-                 'out, and those of a country no importer of it makes are '
-                 'loaded. What an older reader makes of a newer index is not '
-                 'known.',
+                 'this package than the one installed, leaving out its indexes '
+                 'of a type this one does not know. What an older reader '
+                 'makes of a newer index is not known.',
         )
         parser.add_argument(
             '--list', action='store_true', dest='list_only',
@@ -215,8 +213,7 @@ class Command(BaseCommand):
             raise CommandError('Snapshot {} holds no indexes.'.format(name))
         self._check_version(name, snapshot.get('metadata') or {}, options)
         # a restore makes an index of every name it holds: only a pack's
-        # a newer version's pack may hold indexes of a type this one does not know
-        packed = packed_under(indexes) or packed_under(indexes, known_alone=True)
+        packed = packed_under(indexes)
         ignoring = options.get('ignore_version')
         odd = not_a_packs(indexes, packed) if packed else indexes
         newer = of_types_unknown(odd, packed)
@@ -233,18 +230,18 @@ class Command(BaseCommand):
                     said(name), ', '.join(repr(index) for index in odd),
                     ' Those of a type a newer version has are left out with --ignore-version.'
                     if newer and not ignoring else ''))
+        if not indexes:
+            # all of a type this version does not know: nothing to load, and
+            # nothing loaded -- not "already loaded"
+            raise CommandError('Snapshot {} holds no index of a type {} knows: nothing is loaded.'.format(
+                said(name), __version__))
         tokens = pack_tokens(indexes, packed)
-        # of a country no importer of this version makes: no later pack's, so
-        # never replaced -- unless a newer version's country
+        # of a country no importer of this version makes: a newer version's,
+        # which the next pack of it replaces as any -- said, not refused
         unknown = sorted(token for token in tokens if token and token not in PACK_TOKENS)
-        if unknown and not ignoring:
-            raise CommandError(
-                'Snapshot {} holds indexes of {}, which no importer of {} makes: it is not loaded, '
-                'since no later pack would replace them. One of a country a newer version imports '
-                'loads with --ignore-version.'.format(said(name), ', '.join(unknown), __version__))
         if unknown:
-            self.stdout.write('  loads indexes of {}, which no importer of {} makes (--ignore-version)'.format(
-                ', '.join(unknown), __version__))
+            self.stdout.write('  holds indexes of {}, which no importer of {} makes: of a newer version\'s '
+                              'country, or of no pack'.format(', '.join(unknown), __version__))
         # of the part its name says, and its directory -- the snapshot's name
         # is the pack's own -- and of their states: a de pack of Poland's
         # indexes would replace Poland as it loads (retire_older), and an
@@ -253,7 +250,7 @@ class Command(BaseCommand):
         # or of a name of the operator's own, holds what was exported
         for part in self._parts(name, directory):
             other = sorted({token or 'every country' for token in tokens
-                            if token != part and not (token or '').startswith(part + '-')})
+                            if token != part and not (token in PACK_TOKENS and token.startswith(part + '-'))})
             if other:
                 raise CommandError(
                     'Snapshot {} holds indexes of {}, not of {}: it is not loaded, so that it replaces '

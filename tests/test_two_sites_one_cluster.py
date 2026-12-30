@@ -151,11 +151,11 @@ def test_a_packs_own_settings_of_where_its_shards_go_are_not_restored(opensearch
     poland = '{}-pl'.format(packed)
     load(settings, poland, *pack('pl', OLDER, {
         'number_of_replicas': 3, 'auto_expand_replicas': '0-all', 'routing.allocation.require._name': node,
-        'routing.allocation.total_shards_per_node': 1, 'blocks.write': True}))
+        'routing.allocation.total_shards_per_node': 1, 'blocks.write': True, 'hidden': True}))
 
     index = '{}-places-pl-{}'.format(poland, OLDER)
     restored = opensearch.indices.get_settings(index=index)[index]['settings']['index']
-    assert 'routing' not in restored and 'blocks' not in restored
+    assert 'routing' not in restored and 'blocks' not in restored and 'hidden' not in restored
     assert restored['number_of_replicas'] == '0'
     assert restored.get('auto_expand_replicas', 'false') == 'false'
     assert names(opensearch, '{}-places'.format(poland)) == ['pl']

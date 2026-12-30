@@ -149,8 +149,7 @@ that can load it, `PACKS_LOAD_WITH` in `django_osm_locations/__init__.py`.
 `locations_import_snapshot` prints both, and refuses a pack that needs a newer
 version than the one installed; `--ignore-version` loads it regardless, though
 what an older reader makes of a newer index is not known -- and leaves out
-its indexes of a type this version does not know, and loads those of a
-country no importer of it makes (see below). Packs made before
+its indexes of a type this version does not know. Packs made before
 0.2.4 say nothing and load as before; every one of them loads with 0.2.0 or
 later. A version it cannot read (`latest`) is one it does not know, and is
 refused the same way.
@@ -158,14 +157,15 @@ refused the same way.
 A restore makes an index of every name a snapshot holds, so only a pack is
 loaded: a snapshot taken whole (`SUCCESS`), all of whose indexes are named as
 a pack's are, `<prefix>-<type>-[<token>-]<stamp>`, of the types this version
-knows, and of the tokens its importers make (`PACK_TOKENS`: a country's
-code, a state's, and `us`) -- one of no importer's would be no later pack's,
-and so never replaced. One holding any other name is refused before
+knows; one of a country no importer of this version makes (`PACK_TOKENS`)
+is said, a newer version's country, and loads. One holding any other name is
+refused before
 anything is restored, the names given: a foreign or crafted one would make
 another application's indexes in the cluster, or another site's of a stamp
 to come. A pack whose name or directory says a part -- `de-2026-12-20`, a
-directory `us-ca` -- holds that part's indexes alone, and its states' (`us`
-may hold `us-ca`'s), since loading a part replaces the one loaded before: a
+directory `us-ca` -- holds that part's indexes alone, and its states of
+`PACK_TOKENS` (`us` may hold `us-ca`'s), since loading a part replaces the one
+loaded before: a
 `de` pack of Poland's indexes would replace Poland, and an index of
 everything in it would not be replaced by the next `de` pack (the next
 replaces a part's indexes by their token). The directory is asked too, since
@@ -173,9 +173,10 @@ the snapshot's name is the pack's own. One of all, or of a name of the
 operator's own (`eu-...` is no part), holds what was exported. A stamp is a
 time that is, not one to come, which the cleanup would keep as the newest
 build. Only the names checked are restored, without the settings of where
-their shards may go, blocks and pipelines, and with this package's replicas
-(none): a crafted pack's would leave the shards unassigned, or the indexes
-unwritable, in the cluster. What a pack says of itself is printed with
+their shards may go, blocks, pipelines, hiding and lifecycle policies, and
+with this package's replicas (none): a crafted pack's would leave the shards
+unassigned, or the indexes unwritable, unsearchable, unlisted or deleted, in
+the cluster. What a pack says of itself is printed with
 nothing a terminal would run. And one whose indexes did not all go
 under an alias, so that it would not be searched, says so and fails, rather
 than report the aliases serving.
