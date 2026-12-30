@@ -1079,8 +1079,10 @@ class TestASiteOfItsOwnPrefix:
             'snapshot': snapshot, 'state': 'SUCCESS', 'indices': packed,
             'shards': {'successful': 3, 'total': 3}}]}
         out = StringIO()
-        call_command('locations_import_snapshot', 'de-2026-12-14', stdout=out)
+        call_command('locations_import_snapshot', self.NAME, stdout=out)
         return out.getvalue()
+
+    NAME = 'de-2026-12-14'
 
     def test_the_pack_joins_only_its_own_sites_aliases(self, monkeypatch):
         client = FakeClient(aliases=self.POLAND)
@@ -1143,6 +1145,7 @@ class TestWhatLoadingAgainDoes:
     """The stop for a pack off its aliases says what loading it again would do to what answers now."""
 
     LOADED, PACKED = TestASiteOfItsOwnPrefix.LOADED, TestASiteOfItsOwnPrefix.PACKED
+    NAME = TestASiteOfItsOwnPrefix.NAME
     _load = TestASiteOfItsOwnPrefix._load
 
     def stop(self, monkeypatch, aliases):
@@ -1182,6 +1185,7 @@ class TestAnIndexOfEverythingLoadedAgain:
         assert 'replacing none of it, so what both hold twice: {}'.format(', '.join(now)) in message
 
     PACKED = ['locations-places-20261201000000']
+    NAME = 'all-2026-12-01'
     _load = TestASiteOfItsOwnPrefix._load
 
 
@@ -1216,7 +1220,8 @@ class TestALoadedPackIsAPack:
     is loaded, of a snapshot taken whole, by a reader that knows it can.
     """
 
-    def _load(self, monkeypatch, indices, state='SUCCESS', metadata=None, *args, client=None, prefix='locations'):
+    def _load(self, monkeypatch, indices, state='SUCCESS', metadata=None, *args, client=None, prefix='locations',
+              name='pl-2026-11-20'):
         from io import StringIO
 
         from django.core.management import call_command
@@ -1229,7 +1234,7 @@ class TestALoadedPackIsAPack:
             'snapshot': snapshot, 'state': state, 'indices': indices, 'metadata': metadata,
             'shards': {'successful': 1, 'total': 1}}]}
         out = StringIO()
-        call_command('locations_import_snapshot', 'pl-2026-11-20', *args, stdout=out)
+        call_command('locations_import_snapshot', name, *args, stdout=out)
         return client, out.getvalue()
 
     @pytest.mark.parametrize('indices', [
@@ -1245,6 +1250,9 @@ class TestALoadedPackIsAPack:
         # a token no country's or state's: it would not be replaced, nor cleaned up
         ['locations-places-pl-x1-20261120000000'],
         ['P-places-us-places-29991231235959', 'P-streets-pl-20261120000000'],
+        # a prefix no index can have, a terminal's escapes in it
+        ['\x1b[2K\x1b[1Aall good-places-pl-20261120000000'],
+        ['Locations-places-pl-20261120000000'],
         # what $ and \\d would let by
         ['locations-places-pl-20261120000000\n'],
         ['locations-places-pl-\u0662\u0660\u0662\u0666\u0661\u0661\u0662\u0660\u0660\u0660\u0660\u0660\u0660\u0660'],
@@ -1257,14 +1265,51 @@ class TestALoadedPackIsAPack:
             self._load(monkeypatch, indices, client=client)
         assert client.snapshot.restored == []
 
-    @pytest.mark.parametrize('indices', [
-        ['locations-places-pl-20261120000000', 'locations-place-subareas-pl-20261120000000'],
-        ['locations-streets-us-ca-20261120000000'],
-        ['locations-places-20261120000000'],
+    @pytest.mark.parametrize('name,indices', [
+        ('pl-2026-11-20', ['locations-places-pl-20261120000000', 'locations-place-subareas-pl-20261120000000']),
+        ('us-ca-2026-11-20', ['locations-streets-us-ca-20261120000000']),
+        ('all-2026-11-20', ['locations-places-20261120000000']),
+        # a name of the operator's own (--name) says no part
+        ('poland-before-the-fix', ['locations-places-pl-20261120000000']),
     ])
-    def test_a_packs_own_are_loaded(self, monkeypatch, indices):
-        client, out = self._load(monkeypatch, indices)
+    def test_a_packs_own_are_loaded(self, monkeypatch, name, indices):
+        client, out = self._load(monkeypatch, indices, name=name)
         assert client.snapshot.restored
+
+    @pytest.mark.parametrize('name,indices', [
+        # a de pack of Poland's indexes would replace Poland as it loads
+        ('de-2026-12-20', ['locations-places-pl-20261220000000']),
+        ('pl-2026-12-20', ['locations-places-pl-20261220000000', 'locations-streets-de-20261220000000']),
+        ('all-2026-12-20', ['locations-places-pl-20261220000000']),
+        ('pl-2026-12-20', ['locations-places-20261220000000']),
+        ('poland-before-the-fix', ['locations-places-pl-20261220000000', 'locations-places-de-20261220000000']),
+    ])
+    def test_one_of_other_parts_than_its_name_says_is_refused(self, monkeypatch, name, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='replaces nothing it is not'):
+            self._load(monkeypatch, indices, name=name, client=client)
+        assert client.snapshot.restored == []
+
+    def test_a_newest_name_no_pack_has_is_said_and_not_loaded(self, monkeypatch, tmp_path):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': 'pl-2026-11-20\x1b[2K', 'state': 'SUCCESS',
+            'indices': ['locations-places-pl-20261120000000']}]}
+        with pytest.raises(CommandError) as raised:
+            call_command('locations_import_snapshot', 'pl', '--host-root', str(tmp_path))
+        assert '\x1b' not in str(raised.value) and 'which no pack is' in str(raised.value)
+        assert client.snapshot.restored == []
+
+    def test_what_a_pack_says_of_itself_is_said_as_it_is(self):
+        line = snapshots.describe({'version': '9.9\x1b[2K', 'commit': 'abc\x1b[1A', 'loads_with': '0.2\n0'})
+        assert '\x1b' not in line and '\n' not in line
 
     @pytest.mark.parametrize('state', ['PARTIAL', 'FAILED', 'IN_PROGRESS', None])
     def test_one_not_taken_whole_is_refused(self, monkeypatch, state):

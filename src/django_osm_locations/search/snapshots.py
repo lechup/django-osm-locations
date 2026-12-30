@@ -93,13 +93,19 @@ def describe(metadata):
     """One line on what built a pack, from its snapshot's metadata."""
     if not metadata or not metadata.get('version'):
         return 'made before packs said what built them (0.2.3 or earlier)'
-    line = 'built with {} {}'.format(metadata.get('package', 'django-osm-locations'),
-                                     metadata['version'])
+    line = 'built with {} {}'.format(said(metadata.get('package', 'django-osm-locations')),
+                                     said(metadata['version']))
     if metadata.get('commit'):
-        line += ' ({}{})'.format(metadata['commit'][:7], ', modified' if metadata.get('modified') else '')
+        line += ' ({}{})'.format(said(metadata['commit'])[:7], ', modified' if metadata.get('modified') else '')
     if metadata.get('loads_with'):
-        line += ', loads with {} or later'.format(metadata['loads_with'])
+        line += ', loads with {} or later'.format(said(metadata['loads_with']))
     return line
+
+
+def said(text):
+    """``text`` as it can be printed: what a pack says, with nothing a terminal would run."""
+    text = str(text)
+    return text if text.isprintable() else repr(text)
 
 
 def repository_for(country_token, root=DEFAULT_REPOSITORY_PATH,
@@ -504,19 +510,41 @@ def _all(text, part):
         at = text.find(part, at + 1)
 
 
+#: What a prefix can be made of: what OpenSearch allows in an index's name,
+#: lowercase, and nothing a terminal would run.
+PREFIX = re.compile(r'[a-z0-9][a-z0-9_.+-]*')
+
+
+def _pack_shape(packed):
+    types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
+    return re.compile(r'{}-(?:{})-(?:(?P<token>[a-z]{{2}}(?:-[a-z]{{2}})?)-)?[0-9]{{14}}'.format(
+        re.escape(packed), types))
+
+
 def not_a_packs(indexes, packed):
     """
     Those of ``indexes`` no pack packed under ``packed`` holds: a pack's are
-    ``<packed>-<type>-[<token>-]<stamp>``, of the types this version knows,
-    a token a country's code or a state's (``pl``, ``us-ca``:
-    index_token_for, as locations_index_cleanup reads it) and a stamp the 14
-    digits new_index_suffix writes and retire_older reads. A restore makes an index of every name a snapshot
-    holds, so a foreign or crafted one would make another application's
-    indexes, or another site's future ones, in the cluster it is loaded into.
+    ``<packed>-<type>-[<token>-]<stamp>``, a prefix of PREFIX's characters,
+    of the types this version knows, a token a country's code or a state's
+    (``pl``, ``us-ca``: index_token_for, as locations_index_cleanup reads
+    it) and a stamp the 14 digits new_index_suffix writes and retire_older
+    reads. A restore makes an index of every name a snapshot holds, so a
+    foreign or crafted one would make another application's indexes, or
+    another site's future ones, in the cluster it is loaded into.
     """
-    types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
-    shape = re.compile(r'{}-(?:{})-(?:[a-z]{{2}}(?:-[a-z]{{2}})?-)?[0-9]{{14}}'.format(re.escape(packed), types))
+    if not packed or not PREFIX.fullmatch(packed):
+        return list(indexes)
+    shape = _pack_shape(packed)
     return [index for index in indexes if not shape.fullmatch(index)]
+
+
+def pack_tokens(indexes, packed):
+    """
+    The tokens of a pack's indexes -- ``pl``, ``us-ca``, None for an index
+    of everything: one, of a pack of one part. Of names not_a_packs lets by.
+    """
+    shape = _pack_shape(packed)
+    return {shape.fullmatch(index).group('token') for index in indexes}
 
 
 def renamed(indexes, packed, prefix):
