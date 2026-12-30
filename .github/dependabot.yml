@@ -1,0 +1,13 @@
+# Pull requests for the actions the workflows pin by commit: Dependabot's
+# alerts cover no action pinned so, and nothing else would move them. A
+# month's together in one. The actions alone: Python's dependencies get
+# alerts, not pull requests.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
