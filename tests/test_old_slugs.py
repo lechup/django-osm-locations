@@ -356,6 +356,7 @@ class TestWhatA404Costs:
         monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
         monkeypatch.setattr(old_slugs, 'quick_client', Cluster)
         settings.LOCATIONS_OLD_SLUG_TIMEOUT = 5
+        settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://a:9200']
         searches = old_slugs.Searches()
         clock[0] = 101.0
         searches.search(index='i', body={})
@@ -369,6 +370,40 @@ class TestWhatA404Costs:
         with pytest.raises(Exception, match='failed already'):
             searches.search(index='i', body={})
         assert len(given) == 2 and searches.failed
+
+    def test_nodes_tried_one_by_one_share_them(self, monkeypatch, settings):
+        # a search that cannot connect is tried on each node, each its time again
+        from django_osm_locations.search import old_slugs
+
+        given = []
+
+        class Cluster:
+            def search(self, **kwargs):
+                given.append(kwargs['request_timeout'])
+                return {'hits': {'hits': []}}
+
+        monkeypatch.setattr(old_slugs, 'monotonic', lambda: 100.0)
+        monkeypatch.setattr(old_slugs, 'quick_client', Cluster)
+        settings.LOCATIONS_OLD_SLUG_TIMEOUT = 6
+        settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://a:9200', 'http://b:9200', 'http://c:9200']
+        old_slugs.Searches().search(index='i', body={})
+        assert given == [2.0]
+
+    def test_the_time_a_client_takes_to_build_is_counted(self, monkeypatch, settings):
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        clock = [100.0]
+
+        def sniffing():
+            clock[0] += 9
+
+        monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(old_slugs, 'quick_client', sniffing)
+        settings.LOCATIONS_OLD_SLUG_TIMEOUT = 5
+        with pytest.raises(ConnectionTimeout):
+            old_slugs.Searches().search(index='i', body={})
 
     def test_said_once_a_minute_and_as_written(self, monkeypatch, caplog):
         from django_osm_locations.search import old_slugs

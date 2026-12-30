@@ -78,11 +78,15 @@ def quick_client():
     the next, each node once, as the client does: one node of three down is
     no 404.
     """
+    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=False, max_retries=_nodes() - 1)
+
+
+def _nodes():
+    """How many nodes the client is given: the hosts of its settings."""
     from django.conf import settings
 
     hosts = (getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}).get('hosts') or get_hosts()
-    nodes = len(hosts) if isinstance(hosts, (list, tuple)) else 1
-    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=False, max_retries=max(0, nodes - 1))
+    return max(1, len(hosts)) if isinstance(hosts, (list, tuple)) else 1
 
 
 class Searches:
@@ -91,12 +95,15 @@ class Searches:
     and OldSlugRedirectMiddleware's: a client for resolve_old_slug.
 
     They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together, each what is
-    left; the client is built at the first, so an answer in the cache needs
-    no cluster; and after one fails, or the time is spent, none is tried.
+    left -- shared by the nodes, which a search that cannot connect tries
+    one by one, each its time again; the client is built at the first, so an
+    answer in the cache needs no cluster; and after one fails, or the time is
+    spent, none is tried.
     """
 
     def __init__(self):
         self.deadline = monotonic() + get_old_slug_timeout()
+        self.nodes = _nodes()
         self.client = None
         self.failed = False
 
@@ -113,13 +120,14 @@ class Searches:
 
         if self.failed:
             raise ConnectionError('N/A', 'a search of this request failed already', None)
-        left = self.deadline - monotonic()
         try:
+            if self.client is None and self.deadline > monotonic():
+                # a client that sniffs asks the cluster as it is built
+                self.client = quick_client()
+            left = self.deadline - monotonic()
             if left <= 0:
                 raise ConnectionTimeout('TIMEOUT', 'the seconds of this request are spent', None)
-            if self.client is None:
-                self.client = quick_client()
-            return self.client.search(request_timeout=left, **kwargs)
+            return self.client.search(request_timeout=left / self.nodes, **kwargs)
         except OpenSearchException:
             self.failed = True
             raise

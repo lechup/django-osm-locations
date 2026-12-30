@@ -81,7 +81,7 @@ class PlaceSubdomainMiddleware:
                     slug=request.subdomain).order_by(*RANK).first()
             if request.place is None:
                 raise Http404('No place {}'.format(request.subdomain))
-        except Http404:
+        except Http404 as missing:
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
                 # cutting the id off finds whichever Wieliczka has the bare slug
@@ -93,10 +93,10 @@ class PlaceSubdomainMiddleware:
                     new = resolve_old_slug(request.subdomain, types=['places'],
                                            client=Searches.of(request))
                 except OpenSearchException as error:
-                    # what follows, as when nothing is found: the cluster does
-                    # not make a 404 a 500
+                    # the 404, not a 500 -- nor the bare slug's namesake, by
+                    # a 301 browsers keep, for a cluster that blinked
                     say_unanswered(request.subdomain, error)
-                    new = None
+                    raise missing from None
                 if new:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,

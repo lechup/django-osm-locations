@@ -238,7 +238,7 @@ class TestWhatIsLeft:
 
 @pytest.mark.django_db
 class TestAnOldPlaceSlugWithTheClusterDown:
-    """The subdomain's old slug, not looked up: what follows answers, not a 500."""
+    """The subdomain's old slug, not looked up: a 404, not a 500."""
 
     @pytest.fixture(autouse=True)
     def nothing_said_yet(self, monkeypatch):
@@ -246,7 +246,10 @@ class TestAnOldPlaceSlugWithTheClusterDown:
 
         monkeypatch.setattr(old_slugs, '_said', [float('-inf')])
 
-    def test_the_bare_slug_still_answers(self, monkeypatch, caplog):
+    def test_a_404_not_a_301_to_the_namesake(self, monkeypatch, caplog):
+        # the bare slug's is another Wieliczka, maybe: a 301 to it, kept by
+        # browsers and search engines for good, is not for a cluster that blinked
+        from django.http import Http404
         from opensearchpy.exceptions import ConnectionError
 
         from django_osm_locations.search import old_slugs
@@ -257,9 +260,8 @@ class TestAnOldPlaceSlugWithTheClusterDown:
         monkeypatch.setattr(old_slugs, 'resolve_old_slug', down)
         TestWhatIsLeft.place(None, 'Wieliczka', 'wieliczka')
         with override_settings(MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
-            response, _ = TestWhatIsLeft.answer(None, 'wieliczka-25986049.example.com')
-        assert response.status_code == 301
-        assert response['Location'] == 'http://wieliczka.example.com/'
+            with pytest.raises(Http404):
+                TestWhatIsLeft.answer(None, 'wieliczka-25986049.example.com')
         assert 'not looked up' in caplog.text
 
     def test_and_the_path_is_not_asked_about_again(self, monkeypatch, caplog):
