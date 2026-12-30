@@ -61,7 +61,10 @@ at once, the test stack too whenever it is next brought up. Put it in the
 checkout's `.env` (ignored by git, read by every compose command run there),
 not in one shell's environment: an `up` that sees another value than the
 container was made with -- the queue's unit, another terminal -- recreates
-it, and restarts it under whatever was running.
+it, and restarts it under whatever was running. The local stack is every
+checkout's (below), so the same value goes in the `.env` of every checkout
+that brings it up -- a worktree has none of its own until it is copied there:
+`cp ../locations/.env .`.
 
 A container keeps the binding it was created with: `restart`, `start` and
 `docker start` leave one made before this on every interface. The first
@@ -106,7 +109,13 @@ sudo iptables -I DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 \
 ```
 
 Such a rule closes what `LOCATIONS_BIND=0.0.0.0` opens too, and is gone
-after a reboot unless saved (`iptables-save`, or the distribution's own).
+after a reboot unless saved (`iptables-save`, or the distribution's own). It
+is a subnet's, not a stack's: a `down` (`make test-down`, `make test-reset`,
+`make local-down`) removes the stack's network, and Docker may give that
+subnet to another project's next, whose published ports the rule would
+close, while the stack's new one has none. After a `down` and `up`, delete
+it -- `sudo iptables -D DOCKER-USER` and the same arguments -- and add it
+again for the subnet the loop prints.
 
 The scripts and the examples reach OpenSearch at `127.0.0.1`, not
 `localhost`: curl tries `::1` first, which Docker no longer holds, and
