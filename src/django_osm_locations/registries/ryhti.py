@@ -11,7 +11,10 @@ the municipality is bilingual. OSM had 853,588 addresses in Finland then, and
 
 A house is one address however many buildings it has: the point of them
 nearest their middle stands for it (PointRegister.ONE_POINT_PER_ID), and its
-id is made of the address, which stays as the buildings come and go. It is
+id is made of the address, which stays as the buildings come and go: of its
+municipality, postcode, number and street's first name, so that a house
+whose street is renamed, is given a name in Finnish where it had one in
+Swedish alone, or a new postcode, is another, its old one removed. It is
 paired by its street in either language and its number, not its town: Ryhti's
 is the post office's, which is no settlement's name OSM gives an address. A
 street OSM has no name for is named in both, "Kirkkotie / Kyrkvägen".
@@ -19,9 +22,11 @@ street OSM has no name for is named in both, "Kirkkotie / Kyrkvägen".
 import csv
 import gzip
 import hashlib
+import math
 import os
 import re
 import struct
+import zlib
 from datetime import datetime
 
 from . import RegistryError
@@ -29,6 +34,16 @@ from .points import PointRegister
 
 #: A postcode as Finland writes it.
 POSTCODE = re.compile(r'^\d{5}$')
+#: What Ryhti writes where an address has none: 96 of them in December 2026,
+#: none with a post office.
+NO_POSTCODE = '00000'
+#: What a file that cannot be read as a gzip of text raises.
+UNREADABLE = (OSError, EOFError, zlib.error, UnicodeDecodeError, csv.Error)
+
+
+def postcode_of(postcode):
+    """``postcode``, or '' where it is none."""
+    return postcode if POSTCODE.match(postcode) and postcode != NO_POSTCODE else ''
 
 
 def registry_id(municipality, postcode, number, name):
@@ -83,7 +98,7 @@ class Ryhti(PointRegister):
         try:
             with gzip.open(path, 'rt', encoding='utf-8', newline='') as file:
                 header = next(csv.reader(file), [])
-        except (OSError, EOFError, UnicodeDecodeError, csv.Error) as exc:
+        except UNREADABLE as exc:
             raise RegistryError('{} cannot be read: {}'.format(path, exc)) from exc
         missing = [name for name in cls.FIELDS if name not in header]
         if missing:
@@ -105,6 +120,16 @@ class Ryhti(PointRegister):
         position, number or street is left out, and counted.
         """
         left = {'with no position': 0, 'with no number or street': 0, 'in another coordinate system': 0}
+        try:
+            yield from cls._points(path, left)
+        except UNREADABLE as exc:
+            raise RegistryError('{} cannot be read: {}'.format(path, exc)) from exc
+        for why, count in left.items():
+            if count:
+                say('  {} points {} left out'.format(count, why))
+
+    @classmethod
+    def _points(cls, path, left):
         with gzip.open(path, 'rt', encoding='utf-8', newline='') as file:
             reader = csv.reader(file)
             header = next(reader)
@@ -116,6 +141,8 @@ class Ryhti(PointRegister):
                 try:
                     x, y = float(x), float(y)
                 except ValueError:
+                    x = y = math.nan
+                if not (math.isfinite(x) and math.isfinite(y)):
                     left['with no position'] += 1
                     continue
                 if srid and srid != str(cls.srid):
@@ -127,7 +154,7 @@ class Ryhti(PointRegister):
                     left['with no number or street'] += 1
                     continue
                 named = cls.NAME_SEPARATOR.join(dict.fromkeys(names))
-                postcode = postcode if POSTCODE.match(postcode) else ''
+                postcode = postcode_of(postcode)
                 # the post office of the language it is named in
                 settlement = town(office_fin if fin else office_swe or office_fin)
                 rows.append((registry_id(municipality, postcode, number, names[0]), number, postcode, named, named,
@@ -137,6 +164,3 @@ class Ryhti(PointRegister):
                     rows = []
             if rows:
                 yield rows
-        for why, count in left.items():
-            if count:
-                say('  {} points {} left out'.format(count, why))

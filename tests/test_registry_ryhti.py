@@ -5,7 +5,9 @@ houses paired by either language, one point for each address, and named.
 import csv
 import gzip
 import io
+import json
 import os
+import zlib
 from datetime import date, datetime
 
 import pytest
@@ -131,9 +133,17 @@ class TestItsFile:
         path = write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI), row('Koulutie', '', '5', east(HELSINKI, 30))])
         assert len({point[0] for point in read(path)}) == 1
 
-    def test_without_a_postcode_where_it_is_not_one(self, tmp_path):
-        path = write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI, postcode='0017')])
+    @pytest.mark.parametrize('postcode', ['0017', '00000'])
+    def test_without_a_postcode_where_it_is_not_one(self, tmp_path, postcode):
+        path = write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI, postcode=postcode)])
         assert read(path)[0][2] == ''
+
+    @pytest.mark.parametrize('x', ['NaN', 'inf', ''])
+    def test_nor_a_point_where_it_has_no_position(self, tmp_path, x):
+        line = row('Koulutie', '', '5', HELSINKI)
+        line[HEADER.index('X')] = x
+        path = write_register(tmp_path, [line, row('Koulutie', '', '7', HELSINKI)])
+        assert [point[1] for point in read(path)] == ['7']
 
     def test_leaves_out_and_counts_what_it_cannot_add(self, tmp_path):
         said = []
@@ -164,6 +174,25 @@ class TestItsFileIsChecked:
         path.write_text('<html>Service Unavailable</html>')
         with pytest.raises(RegistryError):
             Ryhti.check(str(path))
+
+    def test_nor_one_that_does_not_unpack(self, tmp_path):
+        path = write_register(tmp_path, [row('Koulutie', '', str(n), HELSINKI) for n in range(100)])
+        with open(path, 'r+b') as file:
+            # past the header and the file's name in it, where the data begin
+            file.seek(file.read().index(b'\x00', 10) + 1)
+            file.write(b'\xff' * 16)
+        with pytest.raises(RegistryError, match='cannot be read'):
+            Ryhti.check(path)
+
+    def test_nor_read_where_it_breaks_off(self, tmp_path):
+        path = write_register(tmp_path, [row('Koulutie', '', str(n), (HELSINKI[0] + n / 1e4, HELSINKI[1]))
+                                         for n in range(5000)])
+        with open(path, 'r+b') as file:
+            file.seek(os.path.getsize(path) // 2)
+            file.write(b'\x00' * 64)
+        Ryhti.check(path)
+        with pytest.raises(RegistryError, match='cannot be read'):
+            read(path)
 
     def test_nor_one_without_its_columns(self, tmp_path):
         path = write_register(tmp_path, [], header=[name for name in HEADER if name != 'address_name_swe'])
@@ -226,7 +255,7 @@ def osm(number, at, street, settlement, postcode=''):
     return Address.objects.create(
         name='{} {}'.format(street, number), house_number=number, street_name=street,
         settlement_name=settlement, postcode=postcode, center=Point(*at, srid=4326),
-        node_osm_id=abs(hash((street, number, settlement))) % 10 ** 9)
+        node_osm_id=zlib.crc32('{}|{}|{}'.format(street, number, settlement).encode()))
 
 
 KOULUTIE = east(HELSINKI, 2000)
@@ -343,7 +372,7 @@ class TestTheNotice:
         os.makedirs(os.path.dirname(Ryhti.path()))
         path = write_register(tmp_path, [], mtime=datetime(2026, 12, 29, 6).timestamp())
         Ryhti.record_edition(path)
-        text = notice('fi', 'fi-2026-12-30')
+        text = notice('fi', 'fi-{}'.format(date.today()))
         for line in ('Credit: Lähde: Syke Ryhti',
                      'Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), '
                      'https://creativecommons.org/licenses/by/4.0/',
@@ -357,10 +386,60 @@ class TestTheNotice:
         text = notice('pl', 'pl-2026-12-30')
         assert 'Credit: PRG, GUGiK' in text and 'Data as of' not in text
 
+    @staticmethod
+    def noted(read):
+        os.makedirs(os.path.dirname(Ryhti.path()), exist_ok=True)
+        with open(Ryhti.edition_path(), 'w') as file:
+            json.dump({'code': 'RYHTI', 'data_date': '2027-01-04', 'read': read, 'url': Ryhti.url}, file)
+
+    def test_nor_one_an_import_noted_after_the_pack_was_made(self, settings, tmp_path):
+        from django_osm_locations.registries import notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        self.noted('2027-01-05T09:00:00')
+        assert 'Data as of' not in notice('fi', 'fi-2026-12-30')
+        assert 'Data as of: 2027-01-04' in notice('fi', 'fi-2027-01-05')
+
     def test_and_none_made_where_its_licence_asks_for_one(self, settings, tmp_path, monkeypatch):
         from django_osm_locations.registries import NoticeError, notice
 
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         monkeypatch.setattr(Ryhti, 'needs_date', True)
-        with pytest.raises(NoticeError, match='Syke Ryhti'):
+        with pytest.raises(NoticeError, match='Syke Ryhti.*locations_add_registry_addresses finland'):
             notice('fi', 'fi-2026-12-30')
+        self.noted('2027-01-05T09:00:00')
+        with pytest.raises(NoticeError, match='fi-2026-12-30'):
+            notice('fi', 'fi-2026-12-30')
+
+
+class TestTheNoticeOfAPackPackedAgain:
+    def test_the_one_it_brings(self, settings, tmp_path):
+        from django_osm_locations.registries import pack_notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
+        brought = 'fi-2026-12-30: a pack of django-osm-locations\n\n  Data as of: 2026-12-29\n'
+        (tmp_path / 'NOTICE').write_text(brought, encoding='utf-8')
+        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30') == brought
+
+    def test_not_one_of_another_pack(self, settings, tmp_path):
+        from django_osm_locations.registries import notice, pack_notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
+        (tmp_path / 'NOTICE').write_text('fi-2026-12-20: a pack of django-osm-locations\n', encoding='utf-8')
+        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30') == notice('fi', 'fi-2026-12-30')
+
+    def test_nor_where_it_brings_none(self, settings, tmp_path):
+        from django_osm_locations.registries import notice, pack_notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
+        assert pack_notice(str(tmp_path), 'pl', 'pl-2026-12-30') == notice('pl', 'pl-2026-12-30')
+
+
+@pytest.mark.parametrize('name,made', [
+    ('pl-2026-12-17', date(2026, 12, 17)), ('us-ca-2026-10-18', date(2026, 10, 18)),
+    ('pl-2026-13-01', None), ('pl', None), ('', None),
+])
+def test_a_packs_date_as_its_name_says(name, made):
+    from django_osm_locations.registries import pack_date
+
+    assert pack_date(name) == made

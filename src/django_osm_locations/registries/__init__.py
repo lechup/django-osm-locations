@@ -19,6 +19,7 @@ False leaves every register out.
 """
 import json
 import os
+import re
 from datetime import date, datetime
 
 from django.conf import settings
@@ -112,11 +113,15 @@ class Registry:
 
     @classmethod
     def edition(cls):
-        """What record_edition noted: ``{'data_date': date, ...}``, or None where it noted nothing."""
+        """
+        What record_edition noted: ``{'data_date': date, 'read': datetime,
+        ...}``, or None where it noted nothing.
+        """
         try:
             with open(cls.edition_path()) as file:
                 record = json.load(file)
             record['data_date'] = date.fromisoformat(record['data_date'])
+            record['read'] = datetime.fromisoformat(record['read'])
             return record
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -166,6 +171,13 @@ def known():
     return {registry.code: registry for importer in importers().values() for registry in importer.registries}
 
 
+def importers_of(token):
+    """The names of the importers of the pack of ``token`` -- pl, us-ca --, as the commands take them."""
+    from ..management.commands.importers import registry as importers
+
+    return sorted(name for name, importer in importers().items() if importer.index_token_for() == token)
+
+
 def registers_of(token):
     """The registers the import of the pack of ``token`` -- pl, us-ca -- adds addresses from, by their codes."""
     from ..management.commands.importers import registry as importers
@@ -173,6 +185,19 @@ def registers_of(token):
     found = {registry.code: registry for importer in importers().values()
              if importer.index_token_for() == token for registry in importer.registries}
     return [registry for _code, registry in sorted(found.items())]
+
+
+#: A pack's name ends in the day it was made: pl-2026-12-17, us-ca-2026-10-18.
+PACK_DATE = re.compile(r'-(\d{4}-\d{2}-\d{2})$')
+
+
+def pack_date(name):
+    """The day the pack ``name`` was made, as its name says; None where it says none."""
+    found = PACK_DATE.search(name or '')
+    try:
+        return date.fromisoformat(found.group(1)) if found else None
+    except ValueError:
+        return None
 
 
 #: What every pack says first: what it is derived from, and its licence.
@@ -196,19 +221,26 @@ def notice(token, name):
     each register its import adds addresses from the credit its licence asks
     for word for word, the licence, where its data are, what was done with
     them, and the date of the data the import read (Registry.edition), where
-    it noted one. NoticeError where a register's licence asks for a date and
-    none was noted.
+    it noted one. Not one noted after the day the pack was made, which is
+    another import's, of other data. NoticeError where a register's licence
+    asks for a date and there is none.
     """
     text = OSM_NOTICE.format(name=name)
     found = registers_of(token)
     if not found:
         return text
+    made = pack_date(name)
     text += '\nAddresses OpenStreetMap does not have were added from:\n'
     for registry in found:
         edition = registry.edition()
+        if edition is not None and made is not None and edition['read'].date() > made:
+            edition = None
         if edition is None and registry.needs_date:
-            raise NoticeError('{} asks for the date of its data, and no import on this machine noted one: '
-                              'run locations_add_registry_addresses {}'.format(registry.attribution, token))
+            raise NoticeError(
+                '{} asks for the date of its data, and no import on this machine noted the date of the data of {}: '
+                'the import notes it as it adds the addresses (locations_import, '
+                'or locations_add_registry_addresses {})'.format(
+                    registry.attribution, name, ' or '.join(importers_of(token)) or token))
         lines = ['', registry.title or registry.attribution,
                  '  Credit: {}'.format(registry.credit or registry.attribution),
                  '  Licence: {}'.format(registry.licence) + (', {}'.format(registry.licence_url)
@@ -219,6 +251,25 @@ def notice(token, name):
         lines.append('  Changes: {}'.format(registry.changes))
         text += '\n'.join(lines) + '\n'
     return text
+
+
+def pack_notice(directory, token, name):
+    """
+    The NOTICE of the pack ``name`` made of the snapshot in ``directory``:
+    the one it brings where it was unpacked there to be packed again
+    (repair-packs.sh), which says what it said of the data, whatever was
+    imported since; otherwise notice(). Not one of another pack -- one
+    loaded to be judged against this, or one before it --, which names
+    another on its first line.
+    """
+    try:
+        with open(os.path.join(directory, 'NOTICE'), encoding='utf-8') as file:
+            text = file.read()
+    except (OSError, UnicodeDecodeError):
+        text = ''
+    if text.startswith(OSM_NOTICE.format(name=name).split('\n', 1)[0] + '\n'):
+        return text
+    return notice(token, name)
 
 
 def credited(token):

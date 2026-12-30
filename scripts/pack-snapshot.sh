@@ -82,16 +82,17 @@ NAME=$(basename "$SOURCE")
 # The pack's NOTICE: OSM's attribution, and each register's credit, licence,
 # data and their date, as their licences ask. Inside the pack, where it is
 # unpacked, and beside its parts; written here and not in the snapshot's
-# directory, which is the cluster's
+# directory, which is the cluster's. A pack packed again keeps the one it
+# brings (registries.pack_notice), which in the tar takes the place of the
+# directory's
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/$NAME"
 REGISTERS=$(DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings} "${PYTHON:-python3}" -c 'import sys, django; django.setup()
-from django_osm_locations.registries import credited, notice
-text = notice(sys.argv[1], sys.argv[2])
+from django_osm_locations.registries import credited, pack_notice
+text = pack_notice(sys.argv[4], sys.argv[1], sys.argv[2])
 with open(sys.argv[3], "w", encoding="utf-8") as file:
     file.write(text)
-print(credited(sys.argv[1]))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/$NAME/NOTICE") || {
+print(credited(sys.argv[1]))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/NOTICE" "$SOURCE") || {
     echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, or write its NOTICE:" >&2
     echo "run it with the PYTHON of the checkout that built it" >&2
     exit 1
@@ -101,12 +102,13 @@ rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT"
 
 echo "packing $SOURCE"
-tar -C "$PARENT" -cf - "$NAME" -C "$STAGE" "$NAME/NOTICE" \
+tar -C "$PARENT" --exclude="$NAME/NOTICE" -cf - "$NAME" -C "$STAGE" NOTICE \
+        --transform "s,^NOTICE\$,$NAME/NOTICE," \
     | gzip -6 \
     | split -b "$PART_SIZE" -d -a 2 - "$OUTPUT/$SNAPSHOT.tar.gz.part"
 
 ( cd "$OUTPUT" && sha256sum "$SNAPSHOT".tar.gz.part* > SHA256SUMS )
-cp "$STAGE/$NAME/NOTICE" "$OUTPUT/NOTICE"
+cp "$STAGE/NOTICE" "$OUTPUT/NOTICE"
 
 # What built it, for the notes: the same code that exported it, as the pack's
 # own metadata says (locations_import_snapshot --list shows that too).
