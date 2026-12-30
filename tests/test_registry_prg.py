@@ -390,10 +390,10 @@ class TestItsBuffersLetGo:
     def closed(monkeypatch, inside, taken, autocommit=True):
         import types
 
-        from django_osm_locations.registries import prg
+        from django_osm_locations.registries import points
 
         closed = []
-        monkeypatch.setattr(prg, 'connection', types.SimpleNamespace(
+        monkeypatch.setattr(points, 'connection', types.SimpleNamespace(
             in_atomic_block=inside, get_autocommit=lambda: autocommit, close=lambda: closed.append(True)))
         Prg._let_go_of_buffers(taken)
         return closed

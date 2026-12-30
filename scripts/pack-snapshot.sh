@@ -77,26 +77,36 @@ if [ -n "$WHEELS" ] && ! ldconfig -p 2>/dev/null | grep -q 'libgdal\.so'; then
     export GEOS_LIBRARY_PATH=${GEOS_LIBRARY_PATH:-$(ls "$WHEELS"/shapely.libs/libgeos_c*.so* 2>/dev/null | head -1)}
     export LD_LIBRARY_PATH=$WHEELS/shapely.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 fi
+PARENT=$(dirname "$SOURCE")
+NAME=$(basename "$SOURCE")
+# The pack's NOTICE: OSM's attribution, and each register's credit, licence,
+# data and their date, as their licences ask. Inside the pack, where it is
+# unpacked, and beside its parts; written here and not in the snapshot's
+# directory, which is the cluster's
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$STAGE/$NAME"
 REGISTERS=$(DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings} "${PYTHON:-python3}" -c 'import sys, django; django.setup()
-from django_osm_locations.registries import credited
-print(credited(sys.argv[1]))' "$COUNTRY_TOKEN") || {
-    echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, for the notes' credit:" >&2
+from django_osm_locations.registries import credited, notice
+text = notice(sys.argv[1], sys.argv[2])
+with open(sys.argv[3], "w", encoding="utf-8") as file:
+    file.write(text)
+print(credited(sys.argv[1]))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/$NAME/NOTICE") || {
+    echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, or write its NOTICE:" >&2
     echo "run it with the PYTHON of the checkout that built it" >&2
     exit 1
 }
-
-PARENT=$(dirname "$SOURCE")
-NAME=$(basename "$SOURCE")
 
 rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT"
 
 echo "packing $SOURCE"
-tar -C "$PARENT" -cf - "$NAME" \
+tar -C "$PARENT" -cf - "$NAME" -C "$STAGE" "$NAME/NOTICE" \
     | gzip -6 \
     | split -b "$PART_SIZE" -d -a 2 - "$OUTPUT/$SNAPSHOT.tar.gz.part"
 
 ( cd "$OUTPUT" && sha256sum "$SNAPSHOT".tar.gz.part* > SHA256SUMS )
+cp "$STAGE/$NAME/NOTICE" "$OUTPUT/NOTICE"
 
 # What built it, for the notes: the same code that exported it, as the pack's
 # own metadata says (locations_import_snapshot --list shows that too).
@@ -125,4 +135,7 @@ Countries merge: load another one afterwards and both are searched together.
 Derived from OpenStreetMap data and published under the Open Database
 License. © OpenStreetMap contributors.${REGISTERS:+
 $REGISTERS}
+
+NOTICE, beside the parts and inside the pack, gives the licences and credits
+of its data.
 NOTES

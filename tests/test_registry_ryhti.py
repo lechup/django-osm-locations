@@ -1,0 +1,366 @@
+"""
+Finland's register of addresses (Syke Ryhti) beside OSM's: its file read, its
+houses paired by either language, one point for each address, and named.
+"""
+import csv
+import gzip
+import io
+import os
+from datetime import date, datetime
+
+import pytest
+from django.contrib.gis.geos import MultiPolygon, Point, Polygon
+
+from django_osm_locations.registries import RegistryError
+from django_osm_locations.registries.ryhti import Ryhti, house_number, registry_id, town
+
+HEADER = ('X,Y,Z,address_key,building_key,address_fin,address_swe,postal_office_fin,postal_office_swe,'
+          'address_number,address_name_fin,address_name_swe,number_part_of_address_number,'
+          'number_part_of_address_number2,municipality_number,subdivision_letter_of_address_number,'
+          'subdivision_letter_of_address_number2,postal_code,location_srid,modified_timestamp_utc,'
+          'structure_key,area_key,deviation_object_key,location_permit_object_key').split(',')
+
+
+def in_metres(lon, lat):
+    point = Point(lon, lat, srid=4326)
+    point.transform(3067)
+    return point.x, point.y
+
+
+def east(origin, metres):
+    # a degree of longitude at 60° north is 55.8 km
+    return origin[0] + metres / 55800.0, origin[1]
+
+
+#: Helsinki's Senate Square, and Porvoo's old town.
+HELSINKI, PORVOO = (24.9525, 60.1693), (25.6612, 60.3943)
+
+
+def row(fin, swe, number, at, letter='', number2='', letter2='', municipality='091', postcode='00170',
+        office_fin='HELSINKI', office_swe='HELSINGFORS', srid='3067'):
+    """A line of Ryhti's file, as Syke writes it."""
+    x, y = in_metres(*at) if at else ('', '')
+    written = house_number(number, letter, number2, letter2)
+    values = {
+        'X': x, 'Y': y, 'Z': '0', 'address_key': 'k', 'building_key': 'b',
+        'address_fin': '{} {}'.format(fin, written).strip() if fin else '',
+        'address_swe': '{} {}'.format(swe, written).strip() if swe else '',
+        'postal_office_fin': office_fin, 'postal_office_swe': office_swe, 'address_number': '1',
+        'address_name_fin': fin, 'address_name_swe': swe,
+        'number_part_of_address_number': number, 'number_part_of_address_number2': number2,
+        'municipality_number': municipality, 'subdivision_letter_of_address_number': letter,
+        'subdivision_letter_of_address_number2': letter2, 'postal_code': postcode, 'location_srid': srid,
+        'modified_timestamp_utc': '2026/12/29 05:00:00.000',
+    }
+    return [values.get(name, '') for name in HEADER]
+
+
+def write_register(directory, rows, mtime=None, header=HEADER):
+    """A gzip as Syke publishes it, of ``rows``."""
+    path = os.path.join(str(directory), 'open_address.csv.gz')
+    text = io.StringIO()
+    writer = csv.writer(text)
+    writer.writerow(header)
+    writer.writerows(rows)
+    with open(path, 'wb') as raw, gzip.GzipFile(fileobj=raw, mode='wb', mtime=mtime) as file:
+        file.write(text.getvalue().encode('utf-8'))
+    return path
+
+
+def read(path):
+    return [point for rows in Ryhti.points(path, say=lambda *a: None) for point in rows]
+
+
+class TestItsNumbers:
+    @pytest.mark.parametrize('parts,written', [
+        (('41', 'a', '', ''), '41a'),
+        (('76', '', '78', ''), '76-78'),
+        (('108', '', '8', ''), '108-8'),
+        (('3', 'b', '', 'c'), '3b-c'),
+        (('', '', '', ''), ''),
+    ])
+    def test_as_the_address_writes_them(self, parts, written):
+        assert house_number(*parts) == written
+
+
+class TestItsTowns:
+    @pytest.mark.parametrize('office,name', [
+        ('YLÄ-KOLKKI', 'Ylä-Kolkki'), ('JYVÄSKYLÄ', 'Jyväskylä'), ('VÄSTRA ÅBOLAND', 'Västra Åboland'),
+    ])
+    def test_as_a_town_is_written(self, office, name):
+        assert town(office) == name
+
+
+class TestItsIds:
+    def test_one_for_an_address_whatever_its_spaces(self):
+        assert registry_id('091', '00170', '41 a', 'Koulutie') == registry_id('091', '00170', '41a', ' Koulutie')
+
+    def test_another_for_another_house(self):
+        assert registry_id('091', '00170', '41a', 'Koulutie') != registry_id('091', '00170', '41b', 'Koulutie')
+
+    def test_told_apart_in_a_slug_as_prgs_are(self):
+        from django_osm_locations.registries import registry_token
+
+        rid = registry_id('091', '00170', '1', 'Koulutie')
+        assert registry_token(rid) == 'ryhti-' + rid.split(':')[1][:8]
+
+
+class TestItsFile:
+    def test_read_as_points_in_its_metres(self, tmp_path):
+        path = write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI, letter='a')])
+        (point,) = read(path)
+        rid, number, postcode, street, named, street_id, settlement, settlement_id, x, y = point
+        assert (number, postcode, street, named, settlement, settlement_id) == (
+            '5a', '00170', 'Koulutie', 'Koulutie', 'Helsinki', '091|00170')
+        assert rid == registry_id('091', '00170', '5a', 'Koulutie')
+        assert (x, y) == pytest.approx(in_metres(*HELSINKI))
+
+    def test_a_street_of_two_languages_by_both(self, tmp_path):
+        path = write_register(tmp_path, [row('Kirkkotie', 'Kyrkvägen', '3', PORVOO, municipality='638',
+                                             office_fin='PORVOO', office_swe='BORGÅ')])
+        (point,) = read(path)
+        assert point[3] == point[4] == 'Kirkkotie / Kyrkvägen'
+        assert point[6] == 'Porvoo'
+
+    def test_and_of_swedish_alone_by_its_post_office_in_swedish(self, tmp_path):
+        path = write_register(tmp_path, [row('', 'Strandvägen', '9', HELSINKI, office_fin='', office_swe='NÄRPES')])
+        (point,) = read(path)
+        assert (point[4], point[6]) == ('Strandvägen', 'Närpes')
+
+    def test_each_building_of_an_address_under_its_one_id(self, tmp_path):
+        path = write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI), row('Koulutie', '', '5', east(HELSINKI, 30))])
+        assert len({point[0] for point in read(path)}) == 1
+
+    def test_without_a_postcode_where_it_is_not_one(self, tmp_path):
+        path = write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI, postcode='0017')])
+        assert read(path)[0][2] == ''
+
+    def test_leaves_out_and_counts_what_it_cannot_add(self, tmp_path):
+        said = []
+        path = write_register(tmp_path, [
+            row('Koulutie', '', '5', None),
+            row('Koulutie', '', '', HELSINKI),
+            row('', '', '7', HELSINKI),
+            row('Koulutie', '', '9', HELSINKI, srid='3879'),
+            row('Koulutie', '', '11', HELSINKI),
+        ])
+        points = [point for rows in Ryhti.points(path, say=said.append) for point in rows]
+        assert [point[1] for point in points] == ['11']
+        assert said == ['  1 points with no position left out', '  2 points with no number or street left out',
+                        '  1 points in another coordinate system left out']
+
+    def test_a_batch_at_a_time(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Ryhti, 'BATCH', 2)
+        path = write_register(tmp_path, [row('Koulutie', '', str(n), HELSINKI) for n in range(1, 6)])
+        assert [len(rows) for rows in Ryhti.points(path, say=lambda *a: None)] == [2, 2, 1]
+
+
+class TestItsFileIsChecked:
+    def test_as_syke_writes_it(self, tmp_path):
+        Ryhti.check(write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI)]))
+
+    def test_not_a_gzip_is_no_register(self, tmp_path):
+        path = tmp_path / 'open_address.csv.gz'
+        path.write_text('<html>Service Unavailable</html>')
+        with pytest.raises(RegistryError):
+            Ryhti.check(str(path))
+
+    def test_nor_one_without_its_columns(self, tmp_path):
+        path = write_register(tmp_path, [], header=[name for name in HEADER if name != 'address_name_swe'])
+        with pytest.raises(RegistryError, match='address_name_swe'):
+            Ryhti.check(path)
+
+
+class TestItsDate:
+    def test_the_day_syke_made_it(self, tmp_path):
+        made = datetime(2026, 12, 29, 6, 18).timestamp()
+        assert Ryhti.data_date(write_register(tmp_path, [], mtime=made)) == date(2026, 12, 29)
+
+    def test_or_the_day_it_was_downloaded(self, tmp_path):
+        path = write_register(tmp_path, [], mtime=0)
+        os.utime(path, (datetime(2026, 12, 30, 12).timestamp(),) * 2)
+        assert Ryhti.data_date(path) == date(2026, 12, 30)
+
+
+class TestItsStreetsNames:
+    @pytest.mark.parametrize('osm', ['Kirkkotie', 'Kyrkvägen', 'Vanha Kirkkotie'])
+    def test_osms_in_either_language_can_be_its_own(self, osm):
+        assert Ryhti.compatible('Kirkkotie / Kyrkvägen', osm)
+
+    def test_but_not_the_street_besides(self):
+        assert not Ryhti.compatible('Kirkkotie / Kyrkvägen', 'Koulutie')
+
+    @pytest.mark.parametrize('osm,same', [('Kyrkvägen', True), ('Kirkkotie', True), ('Kirkkotien kuja', False)])
+    def test_a_street_beside_by_its_name_both_ways(self, osm, same):
+        assert Ryhti.same_street('Kirkkotie / Kyrkvägen', osm) is same
+
+
+class TestFinland:
+    def test_has_it(self):
+        from django_osm_locations.management.commands.importers.finland import FinlandImporter
+
+        assert FinlandImporter.registries == (Ryhti,)
+
+    def test_its_release_notes_name_it(self):
+        from django_osm_locations.registries import credited
+
+        assert credited('fi') == 'Addresses OSM does not have from Syke Ryhti: {}.'.format(Ryhti.url)
+
+
+@pytest.fixture
+def importer(db):
+    from django_osm_locations.management.commands.importers.finland import FinlandImporter
+    from django_osm_locations.models import Country
+
+    Country.objects.get_or_create(iso2='FI', iso3='FIN', un=246, defaults={'name': 'Suomi', 'slug': 'suomi'})
+    Country.objects.filter(iso2='FI').update(slug='suomi')
+    importer = FinlandImporter('suomi', None, show_progress=False)
+    border = MultiPolygon(Polygon(((19, 59), (32, 59), (32, 71), (19, 71), (19, 59))))
+    importer.country_border, importer.country_boundary = border, border.prepared
+    return importer
+
+
+def osm(number, at, street, settlement, postcode=''):
+    from django_osm_locations.models import Address
+
+    return Address.objects.create(
+        name='{} {}'.format(street, number), house_number=number, street_name=street,
+        settlement_name=settlement, postcode=postcode, center=Point(*at, srid=4326),
+        node_osm_id=abs(hash((street, number, settlement))) % 10 ** 9)
+
+
+KOULUTIE = east(HELSINKI, 2000)
+
+
+@pytest.fixture
+def world(importer, tmp_path):
+    from django.contrib.gis.geos import LineString, MultiLineString
+
+    from django_osm_locations.models import Street
+
+    # a street OSM has with none of its houses
+    rantatie = east(HELSINKI, 4000)
+    Street.objects.create(name='Rantatie', lines=MultiLineString(LineString(
+        (rantatie[0] - 0.002, rantatie[1] + 0.0003), (rantatie[0] + 0.002, rantatie[1] + 0.0003))))
+    houses = {
+        'mannerheimintie 1': osm('1', HELSINKI, 'Mannerheimintie', 'Helsinki'),
+        # in Swedish, and of the town OSM gives it, not Ryhti's post office
+        'kyrkvagen 3': osm('3', PORVOO, 'Kyrkvägen', 'Borgå'),
+    }
+    path = write_register(tmp_path, [
+        # OSM's houses
+        row('Mannerheimintie', 'Mannerheimvägen', '1', east(HELSINKI, 5)),
+        row('Kirkkotie', 'Kyrkvägen', '3', east(PORVOO, 8), municipality='638', postcode='06100',
+            office_fin='PORVOO', office_swe='BORGÅ'),
+        # what OSM has not: on a street OSM has houses of, and has not
+        row('Mannerheimintie', 'Mannerheimvägen', '3', east(HELSINKI, 60)),
+        row('Rantatie', 'Strandvägen', '4', rantatie),
+        row('Uusitie', 'Nyvägen', '2', east(HELSINKI, 6000)),
+        # three buildings of one address: the house is the one in their middle
+        row('Koulutie', '', '5', KOULUTIE),
+        row('Koulutie', '', '5', east(KOULUTIE, 20)),
+        row('Koulutie', '', '5', east(KOULUTIE, 200)),
+    ])
+    added = Ryhti.add_addresses(importer, say=lambda *a: None, points=Ryhti.points(path, say=lambda *a: None))
+    return houses, added, path
+
+
+def registered():
+    from django_osm_locations.models import Address
+    return {(a.street_name, a.house_number): a for a in Address.objects.filter(registry_id__startswith='RYHTI:')}
+
+
+@pytest.mark.django_db
+class TestTheImport:
+    def test_adds_what_osm_has_not(self, world):
+        _, added, _ = world
+        assert added == 4
+        assert sorted(registered()) == [('Koulutie', '5'), ('Mannerheimintie', '3'), ('Rantatie', '4'),
+                                        ('Uusitie / Nyvägen', '2')]
+
+    def test_pairs_a_house_osm_names_in_swedish_of_another_town(self, world):
+        assert not any(street.startswith('Kirkkotie') for street, _ in registered())
+
+    def test_one_house_for_an_address_of_three_buildings_where_the_middle_one_is(self, world):
+        house = registered()[('Koulutie', '5')]
+        assert house.center.x == pytest.approx(east(KOULUTIE, 20)[0], abs=1e-6)
+        assert house.registry_id == registry_id('091', '00170', '5', 'Koulutie')
+
+    def test_on_the_street_as_osm_names_it(self, world):
+        house = registered()[('Mannerheimintie', '3')]
+        assert (house.name, house.settlement_name, house.postcode) == ('Mannerheimintie 3', 'Helsinki', '00170')
+
+    def test_or_by_the_osm_street_it_is_on(self, world):
+        assert ('Rantatie', '4') in registered()
+
+    def test_or_in_both_languages_where_osm_has_none(self, world):
+        assert registered()[('Uusitie / Nyvägen', '2')].name == 'Uusitie / Nyvägen 2'
+
+    def test_gives_its_postcode_to_osms_house_without_one(self, world):
+        from django_osm_locations.models import Address
+
+        houses, _, _ = world
+        found = {key: Address.objects.get(pk=house.pk) for key, house in houses.items()}
+        assert (found['mannerheimintie 1'].postcode, found['mannerheimintie 1'].postcode_registry) == (
+            '00170', 'RYHTI')
+        assert found['kyrkvagen 3'].postcode == '06100'
+
+    def test_again_rewrites_what_it_added_in_place(self, world, importer):
+        _, _, path = world
+        before = {key: a.pk for key, a in registered().items()}
+        assert Ryhti.add_addresses(importer, say=lambda *a: None, points=Ryhti.points(path, say=lambda *a: None)) == 4
+        assert {key: a.pk for key, a in registered().items()} == before
+
+
+@pytest.mark.django_db
+class TestItsEdition:
+    def test_noted_once_its_addresses_are_added(self, importer, settings, tmp_path, monkeypatch):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
+                       mtime=datetime(2026, 12, 29, 6).timestamp())
+        os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
+        assert Ryhti.edition() is None
+        Ryhti.add_addresses(importer, say=lambda *a: None)
+        assert Ryhti.edition()['data_date'] == date(2026, 12, 29)
+        assert Ryhti.edition()['url'] == Ryhti.url
+
+
+class TestTheNotice:
+    def test_of_a_pack_without_registers_osms_alone(self, settings, tmp_path):
+        from django_osm_locations.registries import notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        text = notice('se', 'se-2026-12-30')
+        assert text.startswith('se-2026-12-30: a pack of django-osm-locations')
+        assert 'Open Database License (ODbL) 1.0' in text and 'Added from' not in text
+        assert 'were added from' not in text
+
+    def test_names_each_register_as_its_licence_asks(self, settings, tmp_path):
+        from django_osm_locations.registries import notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        path = write_register(tmp_path, [], mtime=datetime(2026, 12, 29, 6).timestamp())
+        Ryhti.record_edition(path)
+        text = notice('fi', 'fi-2026-12-30')
+        for line in ('Credit: Lähde: Syke Ryhti',
+                     'Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), '
+                     'https://creativecommons.org/licenses/by/4.0/',
+                     'Data: ' + Ryhti.url, 'Data as of: 2026-12-29', 'one point for each address'):
+            assert line in text
+
+    def test_without_a_date_where_none_was_noted(self, settings, tmp_path):
+        from django_osm_locations.registries import notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        text = notice('pl', 'pl-2026-12-30')
+        assert 'Credit: PRG, GUGiK' in text and 'Data as of' not in text
+
+    def test_and_none_made_where_its_licence_asks_for_one(self, settings, tmp_path, monkeypatch):
+        from django_osm_locations.registries import NoticeError, notice
+
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        monkeypatch.setattr(Ryhti, 'needs_date', True)
+        with pytest.raises(NoticeError, match='Syke Ryhti'):
+            notice('fi', 'fi-2026-12-30')

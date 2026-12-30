@@ -395,8 +395,11 @@ relations.
 OSM's addresses are where somebody mapped them. A country's register of
 addresses holds the houses nobody has mapped yet, and the import adds them
 once OSM's are written; so far Poland's, the address points of PRG
-(Państwowy Rejestr Granic, GUGiK). Of its 8,624,700 points of 2026-12-23,
-493,238 (5.7%) had no OSM address, 65,000 of them none within 100 m.
+(Państwowy Rejestr Granic, GUGiK), and Finland's, the open addresses of
+Ryhti (Syke). Of PRG's 8,624,700 points of 2026-12-23, 493,238 (5.7%) had no
+OSM address, 65,000 of them none within 100 m; of Ryhti's 1.9 million
+addresses of 2026-12-29 about 1.1 million (58%) were not among OSM's 853,588,
+933,000 of them with none within 100 m.
 
 A house is in both more often than not, under names written two ways. A
 point is OSM's house where an OSM address has its town, street and number
@@ -445,6 +448,16 @@ postcode they give. Where the recalculation finds one house twice, OSM's row
 stands for it, where OSM puts it, and with a postcode OSM's rows carry before
 one a register gave.
 
+Ryhti gives a point for each building of an address, 3.9 million points for
+1.9 million addresses. An address is one house, at the point of its
+buildings nearest their middle, and its id, `RYHTI:<hash>`, is made of its
+municipality, postcode, number and its street's first name, so that it stays
+as buildings come and go. Its street has a name in Finnish, in Swedish or in
+both, and a house is paired by either; by its street and number, not its
+town, since Ryhti's town is the post office's (`PORVOO`), where OSM's address
+names another (`Borgå`) or none. A house of a street OSM has no name for is
+added named in both, `Kirkkotie / Kyrkvägen`, in its post office's town.
+
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
 `--update`; and opened, to see its layer and its fields are there, so that
@@ -459,7 +472,12 @@ killed leaves, whose lock no step holds, is removed by the next. Its
 temporary tables take a gigabyte of PostgreSQL's memory where the session
 has had none before, which the session keeps to its end: the step closes
 it after, unless it runs inside its caller's transaction.
-A point with no position is left out, and counted. `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
+Ryhti's file, a gzip of 350 MB Syke makes each morning, is read as it is.
+A point with no position is left out, and counted, as is one of Ryhti's with
+no number or street. The date of the data the import read, PRG's in its zip
+and Ryhti's in its gzip, is noted beside the file, for the pack's `NOTICE`
+(see [The data's licence](packs.md#the-datas-licence)).
+`LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.
 

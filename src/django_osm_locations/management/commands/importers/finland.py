@@ -1,3 +1,4 @@
+from ....registries.ryhti import Ryhti
 from .nordic import AdminLevelImporter
 
 
@@ -12,6 +13,9 @@ class FinlandImporter(AdminLevelImporter):
 
     Level 3 holds Åland and Manner-Suomi, which are a constitutional split
     rather than a place anyone searches for, so they are left out.
+
+    OSM has fewer than half of Finland's houses: Ryhti, Syke's register,
+    adds the rest (registries.ryhti).
     """
 
     geofabrik_name = 'finland'
@@ -22,3 +26,4 @@ class FinlandImporter(AdminLevelImporter):
     countrysubarea_levels = ('4', '7')
     place_levels = ('8',)
     placesubarea_levels = ('9', '10', '11')
+    registries = (Ryhti,)

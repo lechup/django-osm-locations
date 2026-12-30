@@ -494,5 +494,18 @@ separate from this package's own BSD-3 licence, which covers the code.
 Poland's packs hold the houses OSM has not from PRG, the national register of
 addresses (see [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)),
 whose data GUGiK gives free of charge and of any licence, for any use; their
-release notes name it, "PRG, GUGiK". `pack-snapshot.sh` names the registers
-of the pack's country, and packs nothing where it cannot tell which they are.
+release notes name it, "PRG, GUGiK". Finland's hold them from Ryhti, the
+register of the Finnish Environment Institute, under CC BY 4.0, which asks
+for its credit, "Lähde: Syke Ryhti", with every copy. `pack-snapshot.sh`
+names the registers of the pack's country, and packs nothing where it cannot
+tell which they are.
+
+Every pack carries a `NOTICE`, inside it, where it is unpacked
+(`local/snapshots/<iso>/NOTICE`), and beside its parts as an asset of its own:
+OSM's attribution and licence, and for each register the credit its licence
+asks for word for word, the licence, where its data are, what was done with
+them — only the houses OSM has not added, named as OSM names their street,
+and its postcodes given to OSM's houses without one — and the date of its
+data. The date is the one the last import on the machine that packs it read
+and noted (`registries/<file>.edition.json` in `LOCATIONS_DATA_DIR`); a
+register whose licence asks for it is not packed without one.

@@ -184,3 +184,8 @@ Poland's addresses that OSM does not have come from PRG, the national register
 of GUGiK (Państwowy Rejestr Granic). Its data are free of charge and of any
 licence, for any use (Prawo geodezyjne i kartograficzne, art. 40a ust. 2 pkt 1
 lit. a and art. 40c ust. 5); they are attributed as "PRG, GUGiK" all the same.
+
+Finland's addresses that OSM does not have come from Ryhti, the register of
+the Finnish Environment Institute, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): "Lähde: Syke Ryhti".
+Each pack's `NOTICE` gives the credits and licences of its data.

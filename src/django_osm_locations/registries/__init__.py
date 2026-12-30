@@ -8,13 +8,18 @@ OSM address in the extract of 2026-12-26, 65,000 of them with none within
 none; it changes nothing else OSM has, and OSM's row stands for the house
 wherever both have it.
 
+Finland's, Ryhti, holds more than OSM does: 1.1 million of its 1.9 million
+addresses of 2026-12-29 were not among OSM's 853,588.
+
 A country's importer names its registers (``BaseImporter.registries``). The
 import downloads each with the extract, before anything is read, and adds its
 addresses once OSM's are written; ``locations_add_registry_addresses`` adds
 them again to a database already imported. LOCATIONS_REGISTRY_ADDRESSES =
 False leaves every register out.
 """
+import json
 import os
+from datetime import date, datetime
 
 from django.conf import settings
 
@@ -55,10 +60,66 @@ class Registry:
     url = ''
     #: Where it is kept, in the data directory.
     file_name = ''
+    #: What a pack's NOTICE says of it (notice()): its name, the credit its
+    #: licence asks for word for word, the licence and where it is read.
+    title = ''
+    credit = ''
+    licence = ''
+    licence_url = ''
+    #: What was done with its data, as its licence asks to be told.
+    changes = ('Only the houses OpenStreetMap does not have were added, their street named as '
+               'OpenStreetMap names it where it does; OpenStreetMap\'s addresses without a postcode '
+               'were given the register\'s.')
+    #: Whether its licence asks for the date of its data with the credit:
+    #: a pack is not made without it.
+    needs_date = False
 
     @classmethod
     def path(cls):
         return os.path.join(get_data_dir(), 'registries', cls.file_name)
+
+    @classmethod
+    def data_date(cls, path):
+        """The date of the data in the file at ``path``: the day it was downloaded, unless it says."""
+        return datetime.fromtimestamp(os.path.getmtime(path)).date()
+
+    @classmethod
+    def edition_path(cls):
+        return cls.path() + '.edition.json'
+
+    @classmethod
+    def record_edition(cls, path, say=print):
+        """
+        Note what of it the import added addresses from, beside the file: a
+        pack's NOTICE says so, made after the database it was added to is
+        gone. Written whole or not at all; where it cannot be, said, and the
+        addresses added stay.
+        """
+        try:
+            day = cls.data_date(path)
+        except Exception:
+            # a file it cannot tell the date of: the day it was downloaded
+            day = Registry.data_date(path)
+        record = {'code': cls.code, 'data_date': day.isoformat(),
+                  'read': datetime.now().isoformat(timespec='seconds'), 'url': cls.url}
+        new = cls.edition_path() + '.new'
+        try:
+            with open(new, 'w') as file:
+                json.dump(record, file)
+            os.replace(new, cls.edition_path())
+        except OSError as exc:
+            say('  the date of its data could not be noted for the NOTICE of its pack: {}'.format(exc))
+
+    @classmethod
+    def edition(cls):
+        """What record_edition noted: ``{'data_date': date, ...}``, or None where it noted nothing."""
+        try:
+            with open(cls.edition_path()) as file:
+                record = json.load(file)
+            record['data_date'] = date.fromisoformat(record['data_date'])
+            return record
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     @classmethod
     def ensure(cls, update=False, say=print):
@@ -105,6 +166,61 @@ def known():
     return {registry.code: registry for importer in importers().values() for registry in importer.registries}
 
 
+def registers_of(token):
+    """The registers the import of the pack of ``token`` -- pl, us-ca -- adds addresses from, by their codes."""
+    from ..management.commands.importers import registry as importers
+
+    found = {registry.code: registry for importer in importers().values()
+             if importer.index_token_for() == token for registry in importer.registries}
+    return [registry for _code, registry in sorted(found.items())]
+
+
+#: What every pack says first: what it is derived from, and its licence.
+OSM_NOTICE = """\
+{name}: a pack of django-osm-locations
+
+Derived from OpenStreetMap data, (c) OpenStreetMap contributors, and published
+under the Open Database License (ODbL) 1.0:
+https://opendatacommons.org/licenses/odbl/1-0/
+See https://www.openstreetmap.org/copyright.
+"""
+
+
+class NoticeError(Exception):
+    """A pack's NOTICE that cannot say what its licences ask it to."""
+
+
+def notice(token, name):
+    """
+    The NOTICE of the pack ``name`` of ``token``: OSM's attribution, and for
+    each register its import adds addresses from the credit its licence asks
+    for word for word, the licence, where its data are, what was done with
+    them, and the date of the data the import read (Registry.edition), where
+    it noted one. NoticeError where a register's licence asks for a date and
+    none was noted.
+    """
+    text = OSM_NOTICE.format(name=name)
+    found = registers_of(token)
+    if not found:
+        return text
+    text += '\nAddresses OpenStreetMap does not have were added from:\n'
+    for registry in found:
+        edition = registry.edition()
+        if edition is None and registry.needs_date:
+            raise NoticeError('{} asks for the date of its data, and no import on this machine noted one: '
+                              'run locations_add_registry_addresses {}'.format(registry.attribution, token))
+        lines = ['', registry.title or registry.attribution,
+                 '  Credit: {}'.format(registry.credit or registry.attribution),
+                 '  Licence: {}'.format(registry.licence) + (', {}'.format(registry.licence_url)
+                                                             if registry.licence_url else ''),
+                 '  Data: {}'.format(registry.url)]
+        if edition is not None:
+            lines.append('  Data as of: {}'.format(edition['data_date'].isoformat()))
+        lines.append('  Changes: {}'.format(registry.changes))
+        text += '\n'.join(lines) + '\n'
+    return text
+
+
 def credited(token):
     """
     What the release notes of a pack of ``token`` -- pl, us-ca -- say of the
@@ -113,9 +229,5 @@ def credited(token):
     after, or from another country's: a licence's credit is not left to
     what happens to be there to ask.
     """
-    from ..management.commands.importers import registry as importers
-
-    found = {registry.code: registry for importer in importers().values()
-             if importer.index_token_for() == token for registry in importer.registries}
     return '\n'.join('Addresses OSM does not have from {}: {}.'.format(registry.attribution, registry.url)
-                     for _code, registry in sorted(found.items()))
+                     for registry in registers_of(token))
