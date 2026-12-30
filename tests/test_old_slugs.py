@@ -607,6 +607,27 @@ class TestWhatA404Costs:
         late_404(170.0)
         assert old_slugs._Clock.paused_till > 170
 
+    def test_but_not_three_among_hundreds_answered(self, monkeypatch, settings):
+        # a cluster that is well, stalled for a moment: the 404s it answered are counted too
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        found, slow = {'hits': {'hits': []}}, ConnectionTimeout('TIMEOUT', 'read', None)
+        for at in range(10):
+            searches, _, clock = self.cluster(monkeypatch, settings, [found], hosts=1, seconds=5)
+            clock[0] = 100.0 + at
+            searches.search(index='i', body={})
+        for at in (111.0, 112.0, 113.0):
+            searches, _, clock = self.cluster(monkeypatch, settings, [found, slow, slow], hosts=1, seconds=5)
+            clock[0] = at
+            searches.search(index='i', body={})
+            clock[0] = at + 4.2
+            with pytest.raises(ConnectionTimeout):
+                searches.search(index='i', body={})
+        assert old_slugs._Clock.paused_till == float('-inf')
+        assert old_slugs._Clock.counted[1:] == (13, 3)
+
     def test_the_seconds_are_counted_from_the_first_search(self, monkeypatch, settings):
         # not from what the request did before -- a place's 404 page, the cache's answers
         from opensearchpy.exceptions import ConnectionError

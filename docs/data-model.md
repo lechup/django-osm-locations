@@ -734,8 +734,9 @@ time, answering 502-504, as one hung behind a load balancer does -- with
 nearly all of a request's seconds is not asked by any 404 of that process
 for the next 30 seconds (a few a second would hold every worker otherwise),
 and so do three searches unanswered late in their requests' seconds within
-half a minute -- a cluster slow to answer, which answers a 404's first
-searches and not its later ones -- while one such, and an answer of an
+half a minute, of half the 404s that searched in it at least -- a cluster
+slow to answer, which answers a 404's first searches and not its later
+ones, not one that stalled for a moment among hundreds -- while one such, and an answer of an
 error, pause nothing. After a pause one 404 asks again, and the others of
 the process look nothing up until it is answered or its seconds are spent:
 on a threaded server each would wait them out, and hold a thread, after
@@ -748,7 +749,10 @@ and the name in front of it says which object of that number it is. When the
 object is gone from OSM, the name alone is looked for under the place of the
 subdomain, and followed when one location fits. An old place slug as a
 subdomain is resolved the same way, before the subdomain middleware falls
-back to cutting the number off.
+back to cutting the number off -- once the cluster said it is no old slug:
+while the cluster is not asked (failing, or its process pausing the
+lookups, or another 404 asking again after a pause) it is a 404, as the
+bare slug may be a namesake, and a 301 to it is kept by browsers.
 
 ```python
 from django_osm_locations.search.old_slugs import resolve_old_slug

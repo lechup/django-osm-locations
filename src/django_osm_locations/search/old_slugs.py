@@ -87,11 +87,13 @@ SHORTEST_TRY = 0.5
 LEAST_LEFT = SHORTEST_TRY * 0.8
 
 #: Searches unanswered late in their requests' seconds, in PAUSE seconds,
-#: that pause the process as one unanswered with all of them does: a cluster
+#: that pause the process as one unanswered with all of them does -- when
+#: they are of half the requests that searched in them at least: a cluster
 #: slow to answer -- a second each -- answers a 404's first searches, and
 #: leaves its later ones unanswered, at every 404, holding a worker for all
-#: its seconds. One well answers in milliseconds, and leaves none.
-LATE_IN_A_ROW = 3
+#: its seconds. One well answers in milliseconds, and leaves a few at most,
+#: a stall of it, among the hundreds answered.
+LATE_TO_PAUSE = 3
 
 
 class _Clock:
@@ -105,7 +107,9 @@ class _Clock:
     """
     said = float('-inf')
     paused_till = float('-inf')
-    late = ()
+    #: of the PAUSE seconds from when: the requests that searched, and the
+    #: searches unanswered late in their seconds
+    counted = (float('-inf'), 0, 0)
     asking_till = float('-inf')
     #: what one thread reads of them and sets, no other between
     lock = threading.Lock()
@@ -193,8 +197,9 @@ class Searches:
     time, answering 502-504 -- with nearly all of a request's seconds is not
     asked by any request of this process for PAUSE seconds: one hung behind
     a load balancer would hold a worker for all of them at every 404. Seconds
-    the request had spent before pause nothing, unless LATE_IN_A_ROW
-    searches were so unanswered in PAUSE seconds, nor does an answer of an
+    the request had spent before pause nothing, unless LATE_TO_PAUSE
+    searches were so unanswered in PAUSE seconds, of half the requests that
+    searched in them at least, nor does an answer of an
     error. After a pause one request asks again, and the others are not
     searched for until it is answered, or its seconds are spent: on a
     threaded server each would wait its seconds out otherwise. The client
@@ -254,6 +259,8 @@ class Searches:
 
         if self.deadline is None:
             self.deadline = monotonic() + get_old_slug_timeout()
+            with _Clock.lock:
+                _count(asked=1)
         if self.client is None:
             try:
                 self.client = _client()
@@ -297,14 +304,26 @@ class Searches:
         with _Clock.lock:
             if not unanswered:
                 # late in the request's seconds: says nothing of the cluster,
-                # unless others were so too, lately
-                now = monotonic()
-                _Clock.late = tuple(at for at in _Clock.late if at > now - PAUSE) + (now,)
-                unanswered = len(_Clock.late) >= LATE_IN_A_ROW
+                # unless others were so too, lately, of half the 404s
+                _, asked, late = _count(late=1)
+                unanswered = late >= LATE_TO_PAUSE and late * 2 >= asked
             if unanswered:
                 _Clock.paused_till = monotonic() + PAUSE
-                _Clock.late = ()
+                _Clock.counted = (float('-inf'), 0, 0)
         raise error
+
+
+def _count(asked=0, late=0):
+    """
+    Count requests that searched, and searches unanswered late, in the PAUSE
+    seconds begun with the first of them; their counts, under _Clock.lock.
+    """
+    now = monotonic()
+    since, were_asked, were_late = _Clock.counted
+    if now - since >= PAUSE:
+        since, were_asked, were_late = now, 0, 0
+    _Clock.counted = (since, were_asked + asked, were_late + late)
+    return _Clock.counted
 
 
 def say_unanswered(path, error):
