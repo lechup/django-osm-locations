@@ -22,6 +22,7 @@ Read from the indexes, like the API, so it works with nothing but packs.
 import hashlib
 import logging
 import re
+import threading
 from difflib import SequenceMatcher
 from time import monotonic
 
@@ -95,12 +96,19 @@ LATE_IN_A_ROW = 3
 
 class _Clock:
     """
-    When this process last said so, till when it does not search, and when
-    searches were unanswered late in their requests' seconds.
+    When this process last said so, till when it does not search, when
+    searches were unanswered late in their requests' seconds, and till when
+    one request asks the cluster again after a pause, which no other does:
+    a threaded server's 404s would each wait their seconds out, and hold
+    every thread, after every pause, before the first of them paused again.
+    paused_till stays past until an answer: the pause is over, not the doubt.
     """
     said = float('-inf')
     paused_till = float('-inf')
     late = ()
+    asking_till = float('-inf')
+    #: what one thread reads of them and sets, no other between
+    lock = threading.Lock()
 
 
 class _Shared:
@@ -174,7 +182,11 @@ class Searches:
     time (the client's round, a node that failed marked dead), when a node
     does not answer or answers 502-504 -- each try half of what is left,
     the last all of it, SHORTEST_TRY at least -- so one node down, or slow,
-    is no 404, and the tries take no longer than the seconds. The client is
+    is no 404. A try's seconds bound its connecting and each read of the
+    answer, not the try (urllib3's timeout): a node slow at both takes twice
+    them, and one sending its answer a little at a time is bound by
+    nothing -- the request's seconds are what the tries are given, not what
+    they take, past a node that misbehaves so. The client is
     built at the first, so an answer in the cache needs no cluster; and
     after one fails, or the time is spent, none is tried. A cluster that
     gave a search no answer in any try -- not reached, not answering in
@@ -183,8 +195,11 @@ class Searches:
     a load balancer would hold a worker for all of them at every 404. Seconds
     the request had spent before pause nothing, unless LATE_IN_A_ROW
     searches were so unanswered in PAUSE seconds, nor does an answer of an
-    error. The client is the process's (_client): a node marked dead
-    by one 404 is not asked by the next.
+    error. After a pause one request asks again, and the others are not
+    searched for until it is answered, or its seconds are spent: on a
+    threaded server each would wait its seconds out otherwise. The client
+    is the process's (_client): a node marked dead by one 404 is not asked
+    by the next.
     """
 
     def __init__(self):
@@ -192,6 +207,8 @@ class Searches:
         self.tries = _tries()
         self.client = None
         self.failed = False
+        #: whether this request is the one asking again after a pause
+        self.asking = False
 
     @classmethod
     def of(cls, request):
@@ -202,13 +219,39 @@ class Searches:
         return searches
 
     def search(self, **kwargs):
-        from opensearchpy.exceptions import ConnectionError, OpenSearchException, TransportError
+        from opensearchpy.exceptions import ConnectionError
 
         if self.failed:
             raise ConnectionError('N/A', 'a search of this request failed already', None)
-        if monotonic() < _Clock.paused_till:
-            self.failed = True
-            raise ConnectionError('N/A', 'the cluster was not reached less than {} s ago'.format(PAUSE), None)
+        with _Clock.lock:
+            now = monotonic()
+            if now < _Clock.paused_till:
+                self.failed = True
+                raise ConnectionError('N/A', 'the cluster was not reached less than {} s ago'.format(PAUSE), None)
+            if _Clock.paused_till > float('-inf') and not self.asking:
+                # after a pause: one request asks, the rest wait for its answer
+                if now < _Clock.asking_till:
+                    self.failed = True
+                    raise ConnectionError('N/A', 'the cluster is being asked again, after a pause', None)
+                self.asking, _Clock.asking_till = True, now + get_old_slug_timeout()
+        try:
+            return self._search(**kwargs)
+        finally:
+            if self.asking and self.failed:
+                # it did not hear, or it is done: another request asks
+                with _Clock.lock:
+                    _Clock.asking_till, self.asking = float('-inf'), False
+
+    def _heard(self):
+        """The cluster answered: the pause it was asked again after is over."""
+        if self.asking:
+            with _Clock.lock:
+                _Clock.paused_till = _Clock.asking_till = float('-inf')
+                self.asking = False
+
+    def _search(self, **kwargs):
+        from opensearchpy.exceptions import ConnectionError, OpenSearchException, TransportError
+
         if self.deadline is None:
             self.deadline = monotonic() + get_old_slug_timeout()
         if self.client is None:
@@ -230,31 +273,37 @@ class Searches:
             # the last, or one after which no try of SHORTEST_TRY is left: all
             last = tried == self.tries - 1 or left < SHORTEST_TRY + LEAST_LEFT
             try:
-                return self.client.search(
+                answer = self.client.search(
                     request_timeout=left if last else max(SHORTEST_TRY, left / 2), **kwargs)
             except ConnectionError as failed:
                 error = failed
             except TransportError as failed:
                 if failed.status_code not in (502, 503, 504):
+                    self._heard()
                     self.failed = True
                     raise
                 error = failed
             except OpenSearchException:
+                self._heard()
                 self.failed = True
                 raise
+            else:
+                self._heard()
+                return answer
         self.failed = True
         if error is None:
             # the request's own seconds, which pause nothing
             raise _spent()
-        if not unanswered:
-            # late in the request's seconds: says nothing of the cluster,
-            # unless others were so too, lately
-            now = monotonic()
-            _Clock.late = tuple(at for at in _Clock.late if at > now - PAUSE) + (now,)
-            unanswered = len(_Clock.late) >= LATE_IN_A_ROW
-        if unanswered:
-            _Clock.paused_till = monotonic() + PAUSE
-            _Clock.late = ()
+        with _Clock.lock:
+            if not unanswered:
+                # late in the request's seconds: says nothing of the cluster,
+                # unless others were so too, lately
+                now = monotonic()
+                _Clock.late = tuple(at for at in _Clock.late if at > now - PAUSE) + (now,)
+                unanswered = len(_Clock.late) >= LATE_IN_A_ROW
+            if unanswered:
+                _Clock.paused_till = monotonic() + PAUSE
+                _Clock.late = ()
         raise error
 
 

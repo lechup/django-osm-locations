@@ -431,6 +431,98 @@ class TestWhatA404Costs:
         assert given == [2.5, 2.5]
         assert old_slugs._Clock.paused_till == clock[0] + old_slugs.PAUSE
 
+    @staticmethod
+    def after_a_pause(monkeypatch, settings, answers):
+        """A cluster paused at 100 for 30 s, its next answers ``answers``; the 404s of the process meanwhile."""
+        from django_osm_locations.search import old_slugs
+
+        clock, asked, meanwhile = [131.0], [], []
+
+        class Cluster:
+            def search(self, **kwargs):
+                asked.append(kwargs['request_timeout'])
+                # another 404 of the process, on another thread, while this one is asked
+                if len(asked) == 1:
+                    try:
+                        old_slugs.Searches().search(index='i', body={})
+                        meanwhile.append('asked')
+                    except Exception as error:
+                        meanwhile.append(str(error))
+                answer = answers.pop(0)
+                if isinstance(answer, Exception):
+                    clock[0] += kwargs['request_timeout']
+                    raise answer
+                return answer
+
+        monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(old_slugs, 'quick_client', Cluster)
+        monkeypatch.setattr(old_slugs._Shared, 'client', None)
+        monkeypatch.setattr(old_slugs._Clock, 'paused_till', 130.0)
+        settings.LOCATIONS_OLD_SLUG_TIMEOUT = 5
+        settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://n:9200']
+        return clock, asked, meanwhile
+
+    def test_after_a_pause_one_404_asks_and_the_rest_wait_for_its_answer(self, monkeypatch, settings):
+        from django_osm_locations.search import old_slugs
+
+        found = {'hits': {'hits': []}}
+        clock, asked, meanwhile = self.after_a_pause(monkeypatch, settings, [found, found])
+        assert old_slugs.Searches().search(index='i', body={}) == found
+        # the other was not searched for: its thread was not held
+        assert len(asked) == 1 and 'being asked again' in meanwhile[0]
+        # answered: the pause is over, and every 404 asks
+        assert old_slugs._Clock.paused_till == old_slugs._Clock.asking_till == float('-inf')
+        assert old_slugs.Searches().search(index='i', body={}) == found and len(asked) == 2
+
+    def test_an_answer_of_an_error_is_an_answer_too(self, monkeypatch, settings):
+        from opensearchpy.exceptions import NotFoundError
+
+        from django_osm_locations.search import old_slugs
+
+        clock, asked, meanwhile = self.after_a_pause(monkeypatch, settings, [NotFoundError(404, 'index_not_found', None)])
+        with pytest.raises(NotFoundError):
+            old_slugs.Searches().search(index='i', body={})
+        assert old_slugs._Clock.paused_till == float('-inf')
+
+    def test_one_unanswered_pauses_again_and_the_next_asks_after(self, monkeypatch, settings):
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        down = [ConnectionTimeout('TIMEOUT', 'read', None)] * 2
+        clock, asked, meanwhile = self.after_a_pause(monkeypatch, settings, list(down) + [{'hits': {'hits': []}}])
+        with pytest.raises(ConnectionTimeout):
+            old_slugs.Searches().search(index='i', body={})
+        assert old_slugs._Clock.paused_till == clock[0] + old_slugs.PAUSE
+        assert old_slugs._Clock.asking_till == float('-inf')
+        clock[0] += old_slugs.PAUSE
+        assert old_slugs.Searches().search(index='i', body={}) == {'hits': {'hits': []}}
+
+    def test_and_one_whose_seconds_were_spent_leaves_it_to_the_next(self, monkeypatch, settings):
+        # it says nothing of the cluster: the next 404 asks, not one 30 s later
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        clock, asked, meanwhile = self.after_a_pause(monkeypatch, settings, [ConnectionTimeout('TIMEOUT', 'x', None)])
+        searches = old_slugs.Searches()
+        searches.deadline = clock[0] + 0.6
+        with pytest.raises(ConnectionTimeout):
+            searches.search(index='i', body={})
+        assert old_slugs._Clock.paused_till == 130.0 and old_slugs._Clock.asking_till == float('-inf')
+
+    def test_a_404_that_asks_holds_it_no_longer_than_its_seconds(self, monkeypatch, settings):
+        # a thread that died asking: another asks once they are past
+        from django_osm_locations.search import old_slugs
+
+        found = {'hits': {'hits': []}}
+        clock, asked, meanwhile = self.after_a_pause(monkeypatch, settings, [found])
+        monkeypatch.setattr(old_slugs._Clock, 'asking_till', clock[0] + 5)
+        with pytest.raises(Exception, match='being asked again'):
+            old_slugs.Searches().search(index='i', body={})
+        clock[0] += 5
+        assert old_slugs.Searches().search(index='i', body={}) == found
+
     def test_a_second_of_them_still_asks_the_next_node(self, monkeypatch, settings):
         # a try of half a second that timed out leaves a little less than it: the next node is asked
         from opensearchpy.exceptions import ConnectionTimeout

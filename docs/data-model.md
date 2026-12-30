@@ -720,8 +720,11 @@ the first: a search is tried once a node, twice of one, on the next node
 when one does not answer or answers 502-504 -- each try half of what is
 left, the last all of it, half a second at least (less than nine tenths of
 one left, all of it to one try) -- and a node that failed
-is not asked again for 30 seconds: the process has one client. A try's seconds bound its connecting and its reading each, so a
-node slow at both can take twice them; a host's name is resolved by the
+is not asked again for 30 seconds: the process has one client. A try's
+seconds bound its connecting and each read of the answer, not the whole
+try, so a node slow at both can take twice them, and one that sends its
+answer a little at a time -- a proxy that misbehaves so -- is bound by
+nothing: the seconds are what the tries are given; a host's name is resolved by the
 system, outside them -- give the cluster's nodes by address where its
 resolver may hang. An answer in the cache needs no
 cluster, and is given even after a search failed. A cluster that does not
@@ -733,7 +736,10 @@ for the next 30 seconds (a few a second would hold every worker otherwise),
 and so do three searches unanswered late in their requests' seconds within
 half a minute -- a cluster slow to answer, which answers a 404's first
 searches and not its later ones -- while one such, and an answer of an
-error, pause nothing. A node marked dead is asked again after 30 seconds. The client of a 404 does not sniff. A path begun
+error, pause nothing. After a pause one 404 asks again, and the others of
+the process look nothing up until it is answered or its seconds are spent:
+on a threaded server each would wait them out, and hold a thread, after
+every pause. A node marked dead is asked again after 30 seconds. The client of a 404 does not sniff. A path begun
 `//`, which a browser would take for another site, is redirected as a path of
 this one. A slug an earlier pack gave is followed by
 `former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed
