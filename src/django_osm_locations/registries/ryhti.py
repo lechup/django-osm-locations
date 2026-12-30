@@ -52,7 +52,8 @@ def registry_id(municipality, postcode, number, name):
     file: by its street's first name, which stays where a second is given.
     """
     key = '|'.join((municipality, postcode, re.sub(r'\s+', '', number.lower()), ' '.join(name.lower().split())))
-    return 'RYHTI:' + hashlib.md5(key.encode('utf-8')).hexdigest()
+    # no security in it: FIPS hosts allow it so
+    return 'RYHTI:' + hashlib.md5(key.encode('utf-8'), usedforsecurity=False).hexdigest()
 
 
 def house_number(number, letter, number2, letter2):
@@ -103,6 +104,23 @@ class Ryhti(PointRegister):
         missing = [name for name in cls.FIELDS if name not in header]
         if missing:
             raise RegistryError('{} has no {}'.format(path, ', '.join(missing)))
+
+    @classmethod
+    def check_download(cls, path):
+        """
+        Of a download, the whole file unpacked, which checks its length and
+        CRC: Syke publishes no checksum, and makes the file anew each
+        morning, so one cut off where its length is right would pass the
+        header and be found broken only at the import's end, the file that
+        worked gone. About ten seconds.
+        """
+        cls.check(path)
+        try:
+            with gzip.open(path, 'rb') as file:
+                while file.read(1 << 24):
+                    pass
+        except UNREADABLE as exc:
+            raise RegistryError('{} cannot be read whole: {}'.format(path, exc)) from exc
 
     @classmethod
     def data_date(cls, path):

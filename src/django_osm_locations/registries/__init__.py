@@ -83,23 +83,36 @@ class Registry:
         return datetime.fromtimestamp(os.path.getmtime(path)).date()
 
     @classmethod
-    def record_edition(cls, path):
+    def edition_date(cls, path, say=print):
         """
-        Note in the database what of it its addresses there were added from,
-        the date of its data (RegistryEdition): the export puts it in the
-        snapshot's metadata (exported_registries), for the pack's NOTICE.
-        With the addresses, in their transaction: the date of the data the
-        database holds, whatever another import reads after.
+        The date of the data of the file at ``path``, as record_edition notes
+        it: read before its points are, which another import may replace
+        meanwhile. None where it cannot be told, said: no date is better
+        than an import undone for want of one.
+        """
+        try:
+            return cls.data_date(path)
+        except Exception:
+            pass
+        try:
+            # a file it cannot tell the date of: the day it was downloaded
+            return Registry.data_date(path)
+        except OSError as exc:
+            say('  the date of its data cannot be told, and is not noted: {}'.format(exc))
+            return None
+
+    @classmethod
+    def record_edition(cls, day):
+        """
+        Note in the database the date of the data its addresses there were
+        added from (RegistryEdition): the index built of them carries it into
+        its snapshot (registry_editions), for the pack's NOTICE. With the
+        addresses, in their transaction.
         """
         from django.utils import timezone
 
         from ..models import RegistryEdition
 
-        try:
-            day = cls.data_date(path)
-        except Exception:
-            # a file it cannot tell the date of: the day it was downloaded
-            day = Registry.data_date(path)
         RegistryEdition.objects.update_or_create(
             code=cls.code, defaults={'data_date': day, 'read': timezone.now(), 'url': cls.url})
 
@@ -137,7 +150,7 @@ class Registry:
             new = path + '.new'
             download_extract(cls.url, new, say=say, data_dir=get_data_dir())
             try:
-                cls.check(new)
+                cls.check_download(new)
             except RegistryError as error:
                 os.remove(new)
                 raise RegistryError('{}{}'.format(error, ', and the one downloaded before is kept'
@@ -150,6 +163,11 @@ class Registry:
     @classmethod
     def check(cls, path):
         """Raise RegistryError where the file at ``path`` cannot be read as the register."""
+
+    @classmethod
+    def check_download(cls, path):
+        """check(), of a download before it replaces the file that worked: as far as it is worth."""
+        cls.check(path)
 
     @classmethod
     def add_addresses(cls, importer, say=print):
@@ -180,24 +198,51 @@ def registers_of(token):
     return [registry for _code, registry in sorted(found.items())]
 
 
+def registry_editions():
+    """
+    What an index built of this database carries of the registers its
+    addresses were added from, in its mapping's ``_meta``: ``{code:
+    {'data_date': '2026-12-29'}}``, as the import noted them
+    (RegistryEdition). With the index into its snapshot, and through a
+    repair, which restores it and snapshots it again with no database.
+    """
+    from django.db import DatabaseError
+
+    from ..models import RegistryEdition
+
+    try:
+        return {edition.code: {'data_date': edition.data_date.isoformat()}
+                for edition in RegistryEdition.objects.order_by('code')}
+    except DatabaseError:
+        return {}
+
+
 def exported_registries(indexes, client):
     """
     What the export of ``indexes`` puts in its snapshot's metadata of the
     registers its addresses were added from: ``{code: {'houses': n,
     'data_date': '2026-12-29' or None}}``, by the houses of each in the
-    indexes, and the date of their data as this database noted it
-    (Registry.edition). A pack says so of its own data, which neither its
-    country's importer nor a later import on the machine can.
+    indexes, and the date of their data the indexes holding them carry
+    (registry_editions) -- None where they carry none, or two. A pack says
+    so of its own data, which neither its country's importer, nor a later
+    import on the machine, nor the database the export happens to open can.
     """
-    found = client.search(index=','.join(indexes), body={
-        'size': 0, 'aggs': {'registries': {'terms': {'field': 'registry', 'size': 100}}}})
-    every = known()
+    found = client.search(index=','.join(indexes), body={'size': 0, 'aggs': {'registries': {
+        'terms': {'field': 'registry', 'size': 100},
+        'aggs': {'indexes': {'terms': {'field': '_index', 'size': 100}}}}}})
+    buckets = found.get('aggregations', {}).get('registries', {}).get('buckets', [])
+    carried = {}
+    if buckets:
+        for index, mapping in client.indices.get_mapping(index=','.join(indexes)).items():
+            meta = (mapping.get('mappings') or {}).get('_meta') or {}
+            carried[index] = meta.get('registries') or {}
     held = {}
-    for bucket in found.get('aggregations', {}).get('registries', {}).get('buckets', []):
-        registry = every.get(bucket['key'])
-        edition = registry.edition() if registry is not None else None
-        held[bucket['key']] = {'houses': bucket['doc_count'],
-                               'data_date': edition['data_date'].isoformat() if edition else None}
+    for bucket in buckets:
+        code = bucket['key']
+        dates = {(carried.get(index['key']) or {}).get(code, {}).get('data_date')
+                 for index in bucket.get('indexes', {}).get('buckets', [])}
+        held[code] = {'houses': bucket['doc_count'],
+                      'data_date': dates.pop() if len(dates) == 1 else None}
     return held
 
 
@@ -285,25 +330,6 @@ def notice(token, name, registries=None):
         lines.append('  Changes: {}'.format(registry.changes))
         text += '\n'.join(lines) + '\n'
     return text
-
-
-def pack_notice(directory, token, name, registries=None):
-    """
-    The NOTICE of the pack ``name`` made of the snapshot in ``directory``:
-    the one it brings where it was unpacked there to be packed again
-    (repair-packs.sh), which says what it said of the data, with the dates
-    the export of a database gave, which the export of a repair has not;
-    otherwise notice(). Not one of another pack -- one loaded to be judged
-    against this, or one before it --, which names another on its first line.
-    """
-    try:
-        with open(os.path.join(directory, 'NOTICE'), encoding='utf-8') as file:
-            text = file.read()
-    except (OSError, UnicodeDecodeError):
-        text = ''
-    if text.startswith(OSM_NOTICE.format(name=name).split('\n', 1)[0] + '\n'):
-        return text
-    return notice(token, name, registries)
 
 
 def credited(token, registries=None):

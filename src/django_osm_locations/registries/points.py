@@ -154,9 +154,11 @@ class PointRegister(Registry):
         """
         start = datetime.now()
         say('Adding the addresses of {} {} ...'.format(cls.attribution, start))
-        path = None
+        day = None
         if points is None:
             path = cls.ensure(say=say)
+            # before its points are read: another import may replace the file meanwhile
+            day = cls.edition_date(path, say=say)
             points = cls.points(path, say=say)
         with transaction.atomic(), connection.cursor() as cursor:
             # one process: each worker of a query over millions would take its
@@ -249,9 +251,9 @@ class PointRegister(Registry):
                 osms, cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES + (('registry_keys',) if cls.NAME_SEPARATOR else ())))
-            if path is not None:
+            if day is not None:
                 # what a pack built of it says it is as of (registries.notice)
-                cls.record_edition(path)
+                cls.record_edition(day)
         cls._let_go_of_buffers(buffers)
         end = datetime.now()
         say('Addresses of {} added: {}, took: {}\n'.format(cls.attribution, end, end - start))

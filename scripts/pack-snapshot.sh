@@ -82,14 +82,13 @@ NAME=$(basename "$SOURCE")
 # The pack's NOTICE: OSM's attribution, and each register's credit, licence,
 # data and their date, as their licences ask. Inside the pack, where it is
 # unpacked, and beside its parts; written here and not in the snapshot's
-# directory, which is the cluster's. A pack packed again keeps the one it
-# brings (registries.pack_notice), which in the tar takes the place of the
-# directory's
+# directory, which is the cluster's. One the directory holds, of a pack
+# unpacked there, is left out of the tar
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 REGISTERS=$(DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings} "${PYTHON:-python3}" -c 'import sys, django; django.setup()
-from django_osm_locations.registries import credited, pack_notice, snapshot_registries
-token, name, out, source = sys.argv[1:5]
+from django_osm_locations.registries import credited, notice, snapshot_registries
+token, name, out = sys.argv[1:4]
 # what its snapshot says of its registers, in the cluster it was exported to
 try:
     found = snapshot_registries(token, name)
@@ -101,10 +100,10 @@ else:
     if found is None:
         print("{}: its snapshot does not say which registers its houses come from, credited by "
               "its country, with no dates".format(name), file=sys.stderr)
-text = pack_notice(source, token, name, found)
+text = notice(token, name, found)
 with open(out, "w", encoding="utf-8") as file:
     file.write(text)
-print(credited(token, found))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/NOTICE" "$SOURCE") || {
+print(credited(token, found))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/NOTICE") || {
     echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, or write its NOTICE:" >&2
     echo "run it with the PYTHON of the checkout that built it" >&2
     exit 1

@@ -244,10 +244,10 @@ class RegistryEdition(models.Model):
     """
     The data of a country's register the addresses in this database were
     added from (registries.Registry.record_edition), by its code: the date
-    they are of, which the export puts in the snapshot's metadata with the
-    registers whose houses it holds, for the pack's NOTICE. Here and not
-    beside the register's file, which the next import of another database
-    replaces.
+    they are of, which an index built of the database carries in its
+    mapping's _meta (registries.registry_editions) into its snapshot, for
+    the pack's NOTICE. Here and not beside the register's file, which the
+    next import of another database replaces.
     """
     code = models.CharField(max_length=16, unique=True)
     data_date = models.DateField()

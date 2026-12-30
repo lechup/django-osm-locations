@@ -476,8 +476,11 @@ Ryhti's file, a gzip of 350 MB Syke makes each morning, is read as it is.
 A point with no position is left out, and counted, as is one of Ryhti's with
 no number or street. The date of the data the import read, PRG's in its zip
 and Ryhti's in its gzip, is noted in the database with the addresses
-(`RegistryEdition`), and the export puts it in the snapshot, for the pack's
-`NOTICE` (see [The data's licence](packs.md#the-datas-licence)).
+(`RegistryEdition`), and an index built of them carries it into its
+snapshot, for the pack's `NOTICE` (see
+[The data's licence](packs.md#the-datas-licence)). A download of Ryhti is
+unpacked whole, which checks its length and CRC, before it replaces the
+file that worked: Syke publishes no checksum.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.

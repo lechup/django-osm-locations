@@ -192,6 +192,30 @@ class TestItsFileIsChecked:
         Ryhti.check(path)
         with pytest.raises(RegistryError, match='cannot be read'):
             read(path)
+        # which a download is unpacked whole to find, before it replaces the file that worked
+        with pytest.raises(RegistryError, match='cannot be read whole'):
+            Ryhti.check_download(path)
+
+    def test_a_download_whole_is_one(self, tmp_path):
+        Ryhti.check_download(write_register(tmp_path, [row('Koulutie', '', '5', HELSINKI)]))
+
+    def test_a_download_cut_off_replaces_nothing(self, tmp_path, settings, monkeypatch):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        whole = write_register(tmp_path, [row('Koulutie', '', str(n), HELSINKI) for n in range(3000)])
+        os.replace(whole, Ryhti.path())
+        before = open(Ryhti.path(), 'rb').read()
+
+        def download(url, path, say, data_dir):
+            with open(path, 'wb') as file:
+                file.write(before[:len(before) // 2])
+
+        from django_osm_locations.utils import download as downloads
+        monkeypatch.setattr(downloads, 'download_extract', download)
+        with pytest.raises(RegistryError, match='is kept'):
+            Ryhti.ensure(update=True, say=lambda *a: None)
+        assert open(Ryhti.path(), 'rb').read() == before
+        assert not os.path.exists(Ryhti.path() + '.new')
 
     def test_nor_one_without_its_columns(self, tmp_path):
         path = write_register(tmp_path, [], header=[name for name in HEADER if name != 'address_name_swe'])
@@ -352,6 +376,41 @@ class TestItsEdition:
         Ryhti.add_addresses(importer, say=lambda *a: None)
         assert Ryhti.edition() == {'data_date': date(2026, 12, 29), 'url': Ryhti.url}
 
+    def test_of_the_file_as_it_was_read_not_as_it_is_after(self, importer, settings, tmp_path, monkeypatch):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
+                       mtime=datetime(2026, 12, 29, 6).timestamp())
+        os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
+        read_points = Ryhti.points
+
+        def points(path, say=print):
+            # another import downloads a newer file while this one reads its points
+            yield from read_points(path, say=say)
+            write_register(tmp_path, [], mtime=datetime(2026, 12, 31, 6).timestamp())
+            os.replace(os.path.join(str(tmp_path), 'open_address.csv.gz'), Ryhti.path())
+
+        monkeypatch.setattr(Ryhti, 'points', points)
+        Ryhti.add_addresses(importer, say=lambda *a: None)
+        assert Ryhti.edition()['data_date'] == date(2026, 12, 29)
+
+    def test_none_where_it_cannot_be_told_and_the_houses_stay(self, importer, settings, tmp_path, monkeypatch):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)])
+        os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
+        said = []
+
+        def no_date(path):
+            raise OSError('gone')
+
+        monkeypatch.setattr(Ryhti, 'data_date', classmethod(lambda cls, path: no_date(path)))
+        from django_osm_locations import registries
+        monkeypatch.setattr(registries.Registry, 'data_date', classmethod(lambda cls, path: no_date(path)))
+        assert Ryhti.add_addresses(importer, say=said.append) == 1
+        assert Ryhti.edition() is None
+        assert any('cannot be told' in line for line in said)
+
     def test_not_where_its_addresses_are_not_added(self, importer, settings, tmp_path, monkeypatch):
         from django_osm_locations.registries.points import PointRegister
 
@@ -368,46 +427,98 @@ class TestItsEdition:
             Ryhti.add_addresses(importer, say=lambda *a: None)
         assert Ryhti.edition() is None
 
+    def test_carried_by_an_index_built_of_the_database(self):
+        from django.utils import timezone
+
+        from django_osm_locations.models import RegistryEdition
+        from django_osm_locations.registries import registry_editions
+        from django_osm_locations.search.indexer import Reindexer
+        from django_osm_locations.search.indexes import INDEXES
+
+        assert registry_editions() == {}
+        RegistryEdition.objects.create(code='RYHTI', data_date=date(2026, 12, 29), read=timezone.now())
+        assert registry_editions() == {'RYHTI': {'data_date': '2026-12-29'}}
+        created = []
+
+        class Indices:
+            @staticmethod
+            def create(index, body):
+                created.append((index, body['mappings'].get('_meta')))
+
+        client = type('Client', (), {'indices': Indices})()
+        Reindexer(INDEXES['addresses'], client=client, prefix='locations', suffix='1', token='fi').create()
+        assert [meta for _index, meta in created] == [{'registries': {'RYHTI': {'data_date': '2026-12-29'}}}]
+
 
 class FakeSearch:
-    """A cluster that holds ``houses`` of each register, and a snapshot whose metadata is ``metadata``."""
+    """
+    A cluster whose indexes hold ``houses`` of each register (``{code: {index:
+    count}}``), carrying ``carried`` in their mappings' _meta, and a snapshot
+    whose metadata is ``metadata``.
+    """
 
-    def __init__(self, houses=None, metadata=None):
+    def __init__(self, houses=None, carried=None, metadata=None):
         self.houses, self.asked = houses or {}, []
+        outer = self
 
         class Snapshots:
             @staticmethod
             def get(repository, snapshot):
-                self.asked.append((repository, snapshot))
+                outer.asked.append((repository, snapshot))
                 return {'snapshots': [{'snapshot': snapshot, 'metadata': metadata}]}
 
-        self.snapshot = Snapshots()
+        class Indices:
+            @staticmethod
+            def get_mapping(index):
+                outer.asked.append(('mapping', index))
+                return {name: {'mappings': {'_meta': {'registries': held}} if held else {}}
+                        for name, held in (carried or {}).items()}
+
+        self.snapshot, self.indices = Snapshots(), Indices()
 
     def search(self, index, body):
         self.asked.append((index, body['aggs']['registries']['terms']['field']))
         return {'aggregations': {'registries': {'buckets': [
-            {'key': code, 'doc_count': count} for code, count in self.houses.items()]}}}
+            {'key': code, 'doc_count': sum(by_index.values()),
+             'indexes': {'buckets': [{'key': name, 'doc_count': n} for name, n in by_index.items()]}}
+            for code, by_index in self.houses.items()]}}}
 
 
-@pytest.mark.django_db
 class TestTheExport:
-    def test_says_which_registers_its_houses_come_from_and_of_when(self):
-        from django.utils import timezone
+    INDEXES = ['locations-addresses-fi-1', 'locations-places-fi-1']
 
-        from django_osm_locations.models import RegistryEdition
+    def test_says_which_registers_its_houses_come_from_and_of_when(self):
         from django_osm_locations.registries import exported_registries
 
-        RegistryEdition.objects.create(code='RYHTI', data_date=date(2026, 12, 29), read=timezone.now())
-        client = FakeSearch({'RYHTI': 1094393, 'PRG': 3})
-        assert exported_registries(['locations-addresses-fi-1', 'locations-places-fi-1'], client) == {
+        client = FakeSearch({'RYHTI': {'locations-addresses-fi-1': 1094393}, 'PRG': {'locations-addresses-fi-1': 3}},
+                            carried={'locations-addresses-fi-1': {'RYHTI': {'data_date': '2026-12-29'}},
+                                     'locations-places-fi-1': {'RYHTI': {'data_date': '2026-12-29'}}})
+        assert exported_registries(self.INDEXES, client) == {
             'RYHTI': {'houses': 1094393, 'data_date': '2026-12-29'},
             'PRG': {'houses': 3, 'data_date': None}}
-        assert client.asked == [('locations-addresses-fi-1,locations-places-fi-1', 'registry')]
+        assert client.asked[0] == ('locations-addresses-fi-1,locations-places-fi-1', 'registry')
+
+    def test_by_the_indexes_holding_its_houses_not_another(self):
+        from django_osm_locations.registries import exported_registries
+
+        client = FakeSearch({'RYHTI': {'locations-addresses-fi-1': 5}},
+                            carried={'locations-places-fi-1': {'RYHTI': {'data_date': '2026-12-31'}}})
+        assert exported_registries(self.INDEXES, client) == {'RYHTI': {'houses': 5, 'data_date': None}}
+
+    def test_and_with_none_where_they_carry_two(self):
+        from django_osm_locations.registries import exported_registries
+
+        client = FakeSearch({'RYHTI': {'locations-addresses-fi-1': 5, 'locations-addresses-fi-2': 5}},
+                            carried={'locations-addresses-fi-1': {'RYHTI': {'data_date': '2026-12-29'}},
+                                     'locations-addresses-fi-2': {'RYHTI': {'data_date': '2026-12-31'}}})
+        assert exported_registries(self.INDEXES, client)['RYHTI']['data_date'] is None
 
     def test_and_says_none_where_it_holds_none(self):
         from django_osm_locations.registries import exported_registries
 
-        assert exported_registries(['locations-addresses-se-1'], FakeSearch()) == {}
+        client = FakeSearch()
+        assert exported_registries(['locations-addresses-se-1'], client) == {}
+        assert [asked for asked in client.asked if asked[0] == 'mapping'] == []
 
     def test_puts_it_in_the_snapshot(self):
         from django_osm_locations.registries import snapshot_registries
@@ -474,24 +585,3 @@ class TestTheNotice:
 
         with pytest.raises(NoticeError, match='BEV'):
             notice('at', 'at-2027-01-10', {'BEV': {'houses': 5, 'data_date': '2027-01-02'}})
-
-
-class TestTheNoticeOfAPackPackedAgain:
-    def test_the_one_it_brings(self, tmp_path):
-        from django_osm_locations.registries import pack_notice
-
-        brought = 'fi-2026-12-30: a pack of django-osm-locations\n\n  Data as of: 2026-12-29\n'
-        (tmp_path / 'NOTICE').write_text(brought, encoding='utf-8')
-        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30', {'RYHTI': {'data_date': None}}) == brought
-
-    def test_not_one_of_another_pack(self, tmp_path):
-        from django_osm_locations.registries import notice, pack_notice
-
-        (tmp_path / 'NOTICE').write_text('fi-2026-12-20: a pack of django-osm-locations\n', encoding='utf-8')
-        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30', RYHTI_HELD) == notice(
-            'fi', 'fi-2026-12-30', RYHTI_HELD)
-
-    def test_nor_where_it_brings_none(self, tmp_path):
-        from django_osm_locations.registries import notice, pack_notice
-
-        assert pack_notice(str(tmp_path), 'pl', 'pl-2026-12-30') == notice('pl', 'pl-2026-12-30')
