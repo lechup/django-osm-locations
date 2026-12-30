@@ -2,13 +2,27 @@
 # docker-compose.test.yml starts locally, on the same ports.
 name: tests
 
+# master's pushes, a code release's tag, and pull requests: a branch of this
+# repository's own was tested twice, once as a push and once as its pull
+# request. A release's tag (v0.4.28) is tested against the newest
+# dependencies of the day it is made; a pack's (pl-2026-12-17, va-2026-12-12,
+# packs) holds no code of its own, and is not
 on:
   push:
+    branches: [master]
+    tags: ['v[0-9]*']
   pull_request:
+
+# it installs the newest release of every dependency and runs it: with a
+# token that can read the code and nothing else
+permissions:
+  contents: read
 
 jobs:
   tests:
     runs-on: ubuntu-24.04
+    # about six minutes; a hung search test held a runner for six hours
+    timeout-minutes: 30
     services:
       postgis:
         image: postgis/postgis:16-3.4
@@ -38,8 +52,11 @@ jobs:
           --health-cmd "curl -fsS http://localhost:9200/_cluster/health || exit 1"
           --health-interval 5s --health-timeout 5s --health-retries 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # by commit, which a tag moved later does not change
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install -e '.[dev]'
