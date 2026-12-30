@@ -60,7 +60,8 @@ def test_the_stacks_are_every_compose_file_of_the_repository():
                                  text=True, check=True).stdout.split()
     except (OSError, subprocess.CalledProcessError):
         pytest.skip('not a git checkout')
-    assert sorted(path for path in tracked if '/' not in path) == STACKS
+    # one of a directory too: a stack, read here, or none
+    assert sorted(tracked) == STACKS
 
 
 @pytest.mark.parametrize('path', STACKS)
@@ -71,38 +72,76 @@ def test_every_port_of_a_stack_is_this_machines_alone(path):
         assert port.startswith('${LOCATIONS_BIND:-127.0.0.1}:'), port
 
 
+def commands(text):
+    """
+    The commands of a text, each its words: lines continued by a backslash,
+    and a YAML folded scalar's (run: >, options: >-), joined; split at ;,
+    &&, || and |. Words are what is between spaces, quotes, commas and
+    brackets -- of a list of arguments too.
+    """
+    text = text.replace('\\\n', ' ')
+    lines, folded = [], None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if folded is not None and (not line.strip() or indent > folded):
+            lines[-1] += ' ' + line.strip()
+            continue
+        folded = None
+        lines.append(line)
+        if re.fullmatch(r'\s*(?:-\s+)?[\w-]+:\s*>[-+]?\s*', line):
+            folded = indent
+    for line in lines:
+        for command in re.split(r';|&&|\|\|?', line):
+            words = re.findall(r'[^\s\'",\[\]()]+', command)
+            if words:
+                yield words
+
+
+def containers(text):
+    """The commands of a text that run a container, and a service's options."""
+    for words in commands(text):
+        runs = any(word in ('docker', 'podman') for word in words) and any(
+            word in ('run', 'create') for word in words)
+        if runs or words[0] == 'options:':
+            yield words
+
+
 def run_published(text):
     """
-    What a text publishes with -p or --publish, however written: grouped
-    (-dp), attached (-p9200:9200, --publish=), across lines, in a list of
-    arguments. A -p of a value no port mapping is (mkdir -p, systemd-run
-    -p) is not a port's.
+    What a text's containers publish with -p or --publish, however written:
+    grouped (-dp), attached (-p9200:9200, --publish=), across lines, in a
+    list of arguments, of no host's address (-p 9200, -p $PORT:9200, every
+    interface's). A -p of another program's (mkdir -p, psql -p) is not one.
     """
-    tokens = [token.strip('\'",[]()') for token in re.split(r'\s+', text.replace('\\\n', ' '))]
     found = []
-    for at, token in enumerate(tokens):
-        flag = re.fullmatch(r'-[a-zA-Z]*p(.*)', token) or re.fullmatch(r'--publish(?:=(.*))?', token)
-        if not flag:
-            continue
-        value = flag.group(1) or (tokens[at + 1] if at + 1 < len(tokens) else '')
-        if re.search(r'[\d}\]]:\d', value):
-            found.append(value)
+    for words in containers(text):
+        for at, word in enumerate(words):
+            flag = re.fullmatch(r'-[a-zA-Z]*p(.*)', word) or re.fullmatch(r'--publish(?:=(.*))?', word)
+            if not flag:
+                continue
+            value = flag.group(1) or (words[at + 1] if at + 1 < len(words) else '')
+            if re.fullmatch(r'[\w.:${}-]*[\d}](?:/\w+)?', value):
+                found.append(value)
     return found
 
 
 def the_whole_host(text):
-    """Whether a text publishes every port of a container, or gives it the host's network."""
-    if re.search(r'--net(?:work)?(?:=|\s+)["\']?host\b', text):
-        return True
-    return any('docker' in line and re.search(r'(?:^|\s)["\']?(?:-P|--publish-all)\b', line)
-               for line in text.splitlines())
+    """Whether a text's containers publish every port they have, or are given the host's network."""
+    for words in containers(text):
+        for at, word in enumerate(words):
+            if re.fullmatch(r'-[a-zA-Z]*P[a-zA-Z]*|--publish-all|--net(?:work)?=host', word):
+                return True
+            if word in ('--net', '--network') and words[at + 1:at + 2] == ['host']:
+                return True
+    return False
 
 
 def running():
-    """What can run a container: the workflows, the scripts, the Makefile."""
+    """What can run a container: the workflows, the scripts, the Makefile -- and what the docs say to run."""
     paths = glob.glob(os.path.join(ROOT, '.github', 'workflows', '*'))
     paths += [path for path in glob.glob(os.path.join(ROOT, 'scripts', '*')) if os.path.isfile(path)]
-    return paths + [os.path.join(ROOT, 'Makefile')]
+    paths += glob.glob(os.path.join(ROOT, 'docs', '*.md'))
+    return paths + [os.path.join(ROOT, 'Makefile'), os.path.join(ROOT, 'README.md')]
 
 
 def test_and_the_runners_opensearch_too():
@@ -129,21 +168,31 @@ def test_and_whatever_else_runs_a_container():
     ('options: >-\n  --publish 9600:9600\n', ['9600:9600']),
     ("subprocess.run(['docker', 'run', '-p', '9200:9200', 'img'])", ['9200:9200']),
     ('docker run -p "${PORT}:9200" img', ['${PORT}:9200']),
-    # what is no port's
+    # of no host's address: every interface's
+    ('docker run -d -p 9200 img', ['9200']),
+    ('docker run -p "$PORT:9200" img', ['$PORT:9200']),
+    ('docker run -p 9200/udp img', ['9200/udp']),
+    # what is no container's
     ('mkdir -p /mnt/snapshots && systemd-run -p MemoryMax=4G x', []),
+    ('docker run -d img\npsql -h 127.0.0.1 -p 55433 -U x', []),
+    ('docker exec x mkdir -p /snapshots', []),
+    ('scripts/pack_index.py --publish', []),
 ])
 def test_a_docker_run_is_read_however_written(text, ports):
     assert sorted(run_published(text)) == sorted(ports)
 
 
 @pytest.mark.parametrize('text', ['docker run -d -P img', 'docker run --publish-all img',
-                                  'docker run --net=host img', 'docker run --network host img'])
+                                  'docker run --net=host img', 'docker run --network host img',
+                                  'docker run -dP img', 'docker run -d \\\n  -P img',
+                                  'options: >-\n  --network host\n'])
 def test_and_the_whole_host_is_seen(text):
     assert the_whole_host(text)
 
 
 def test_but_not_grep_p():
     assert not the_whole_host('grep -P "x" file')
+    assert not the_whole_host('docker run -d img\ngrep -P "x" file')
 
 
 @pytest.mark.parametrize('name,count', [('tests.yml', 2), ('pack-check.yml', 1)])

@@ -97,11 +97,11 @@ made again -- in the `DOCKER-USER` chain: what is routed to a container goes
 through `FORWARD`, which a rule of ufw's or of `INPUT` never sees.
 
 ```bash
-# the subnet of each running container of both stacks, from this checkout
-# (with the -p or COMPOSE_PROJECT_NAME a stack was started with, if any)
-for c in $(docker compose -f docker-compose.local.yml ps -q) \
-         $(docker compose -f docker-compose.test.yml ps -q); do
-  docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}}{{end}}' "$c"
+# the subnet of each stack's network -- there while its containers are
+# stopped too: <project>_default, the test stack's project the checkout's
+# directory (or the -p or COMPOSE_PROJECT_NAME it was started with)
+for n in locations-local_default "$(basename "$PWD")_default"; do
+  echo "$n $(docker network inspect "$n" -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}')"
 done
 # one a subnet: new connections from elsewhere dropped, the replies to the
 # containers' own let by
