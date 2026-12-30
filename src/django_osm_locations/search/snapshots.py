@@ -375,7 +375,8 @@ def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None, in
     waits for that, and nothing may be put under an alias before it returns.
 
     ``indices``, the names as packed, restores those alone: the ones checked,
-    whatever the snapshot of that name holds by the time it is restored.
+    whatever the snapshot of that name holds by the time it is restored. An
+    empty list is refused: the body without them restores every name.
 
     Aliases are deliberately not restored from the snapshot. What the alias
     should point at depends on what else is already loaded, and that is a
@@ -385,7 +386,9 @@ def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None, in
     client = client or get_client()
     body = {'include_global_state': False, 'include_aliases': False,
             'ignore_index_settings': ','.join(IGNORED_SETTINGS), 'index_settings': dict(RESTORED_SETTINGS)}
-    if indices:
+    if indices is not None:
+        if not indices:
+            raise ValueError('restore of {}: no index to restore'.format(said(name)))
         body['indices'] = ','.join(indices)
     if rename_to:
         body.update(rename_to)

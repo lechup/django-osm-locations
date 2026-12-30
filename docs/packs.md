@@ -172,7 +172,9 @@ replaces a part's indexes by their token). The directory is asked too, since
 the snapshot's name is the pack's own. One of all, or of a name of the
 operator's own (`eu-...` is no part), holds what was exported;
 `locations_export_snapshot` refuses a name the loader would, before it merges
-anything, and `--any-part` loads one made before, whatever part it says. A
+anything -- and indexes it would, of names no pack has or two of a type and
+part (a group country built twice) -- and `--any-part` loads one made
+before, whatever part it says. A
 stamp is a time that is, an hour ahead at most (the clock of the machine
 that built it), not one to come, which the cleanup would keep as the newest
 build. Of a prefix more than one way -- a newer type's name holding a known

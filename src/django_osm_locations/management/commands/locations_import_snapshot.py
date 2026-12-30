@@ -184,6 +184,17 @@ class Command(BaseCommand):
         """
         from ...search.indexes import INDEXES, SETTINGS
 
+        # the cheap first: the status reads every index's metadata
+        most = len(INDEXES) * (len(PACK_TOKENS) + 1)
+        if len(indexes) > most:
+            raise CommandError(
+                'Snapshot {} holds {} indexes, more than this version\'s {} types of its every country '
+                'could be ({}): it is not loaded.'.format(said(name), len(indexes), len(INDEXES), most))
+        again = twice(indexes, packed)
+        if again:
+            raise CommandError(
+                'Snapshot {} holds two of a type and part: {}. It is not loaded: both would answer '
+                'every search.'.format(said(name), ', '.join(again)))
         each = SETTINGS['index']['number_of_shards']
         try:
             status = client.snapshot.status(repository=repository, snapshot=name)
@@ -198,16 +209,6 @@ class Command(BaseCommand):
                 'Snapshot {} holds indexes of more shards than {}, every pack index\'s, or of none said: {}. '
                 'It is not loaded: a restore takes them from the cluster\'s limit.'.format(
                     said(name), each, ', '.join('{} ({})'.format(index, said(shards[index])) for index in over)))
-        again = twice(indexes, packed)
-        if again:
-            raise CommandError(
-                'Snapshot {} holds two of a type and part: {}. It is not loaded: both would answer '
-                'every search.'.format(said(name), ', '.join(again)))
-        most = len(INDEXES) * (len(PACK_TOKENS) + 1)
-        if len(indexes) > most:
-            raise CommandError(
-                'Snapshot {} holds {} indexes, more than this version\'s {} types of its every country '
-                'could be ({}): it is not loaded.'.format(said(name), len(indexes), len(INDEXES), most))
 
     class NotSearched(CommandError):
         """A pack in the cluster with indexes under no alias."""
@@ -310,7 +311,12 @@ class Command(BaseCommand):
                 'Partly loaded: {}. Delete those indexes first.'.format(', '.join(clashes)))
 
         self.stdout.write('restoring {} index(es) from {}'.format(len(indexes), name))
-        restore(name, client=client, repository=repository, rename_to=rename, indices=checked)
+        try:
+            restore(name, client=client, repository=repository, rename_to=rename, indices=checked)
+        except Exception as error:
+            # what the cluster says of a pack quotes the pack
+            raise CommandError('The cluster did not take the restore of {} on: {}. Nothing is loaded.'.format(
+                said(name), said(error)))
         # Nothing goes under an alias, and nothing older is retired, until
         # every primary is active: until then what is loaded keeps answering.
         try:
@@ -319,7 +325,7 @@ class Command(BaseCommand):
             raise CommandError(
                 '{} did not finish restoring, so nothing was put under the aliases and '
                 'whatever was loaded before still answers: {}. Delete {} and load it '
-                'again.'.format(name, error, ', '.join(indexes)))
+                'again.'.format(said(name), said(error), ', '.join(indexes)))
         aliased = point_aliases(indexes, client=client, prefix=prefix)
         if len(aliased) < len(indexes):
             raise CommandError(

@@ -17,11 +17,14 @@ from ...search.snapshots import (
     describe,
     indexes_for,
     merge,
+    not_a_packs,
     not_of,
     pack_metadata,
+    packed_under,
     parts_said,
     register_repository,
     repository_for,
+    twice,
 )
 
 
@@ -73,7 +76,20 @@ class Command(BaseCommand):
         repository, location = repository_for(country, root=options['root'])
         name = options['name'] or self.default_name(country)
         # what the loader would refuse, said now, not after the merge and
-        # the snapshot: a pack named for a part holds that part alone
+        # the snapshot: names it does not read as a pack's, of this prefix,
+        # two of a type and part, and a pack named for a part holds that part alone
+        odd = not_a_packs(indexes, prefix)
+        if odd or packed_under(indexes) != prefix:
+            raise CommandError(
+                "The indexes of {} are not named as a pack's of the prefix {} -- {} -- so "
+                'locations_import_snapshot would refuse it, or load it under another.'.format(
+                    country or 'every country', prefix, ', '.join(odd or indexes)))
+        again = twice(indexes, prefix)
+        if again:
+            raise CommandError(
+                'Two indexes of a type and part are under the aliases: {}. locations_import_snapshot '
+                'would refuse it: point the alias at one (locations_build_group_country retires '
+                'none it replaces), and delete the other.'.format(', '.join(again)))
         shape = _pack_shape(prefix)
         tokens = {shape.fullmatch(index).group('token') for index in indexes if shape.fullmatch(index)}
         for part in parts_said(name, location):
