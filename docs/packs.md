@@ -148,9 +148,61 @@ Every pack carries the version of this package that built it and the oldest
 that can load it, `PACKS_LOAD_WITH` in `django_osm_locations/__init__.py`.
 `locations_import_snapshot` prints both, and refuses a pack that needs a newer
 version than the one installed; `--ignore-version` loads it regardless, though
-what an older reader makes of a newer index is not known. Packs made before
+what an older reader makes of a newer index is not known -- and leaves out
+its indexes of a type this version does not know. Packs made before
 0.2.4 say nothing and load as before; every one of them loads with 0.2.0 or
-later.
+later. A version it cannot read (`latest`) is one it does not know, and is
+refused the same way.
+
+A restore makes an index of every name a snapshot holds, so only a pack is
+loaded: a snapshot taken whole (`SUCCESS`), all of whose indexes are named as
+a pack's are, `<prefix>-<type>-[<token>-]<stamp>`, of the types this version
+knows; one of a country no importer of this version makes (`PACK_TOKENS`)
+is said, a newer version's country, and loads. One holding any other name is
+refused before
+anything is restored, the names given: a foreign or crafted one would make
+another application's indexes in the cluster, or another site's of a stamp
+to come. A pack whose name or directory says a part -- `de-2026-12-20`, a
+directory `us-ca` -- holds that part's indexes alone, and its states of
+`PACK_TOKENS` (`us` may hold `us-ca`'s), since loading a part replaces the one
+loaded before: a
+`de` pack of Poland's indexes would replace Poland, and an index of
+everything in it would not be replaced by the next `de` pack (the next
+replaces a part's indexes by their token). The directory is asked too, since
+the snapshot's name is the pack's own. One of all, or of a name of the
+operator's own (`eu-...` is no part), holds what was exported;
+`locations_export_snapshot` refuses a name the loader would, before it merges
+anything -- and indexes it would, of names no pack has or two of a type and
+part (a group country built twice) -- and `--any-part` loads one made
+before, whatever part it says. A
+stamp is a time that is, an hour ahead at most (the clock of the machine
+that built it), not one to come, which the cleanup would keep as the newest
+build. Of a prefix more than one way -- a newer type's name holding a known
+one's, `places-streets` -- a pack is refused, rather than read under the
+wrong prefix; a prefix is one OpenSearch allows (`położenia` and `loc@prod`
+are), with nothing a terminal would run. Nor is a pack bigger than this
+package makes one: of an index of more than one shard (as the index's own
+metadata in it says, which is what a restore makes), of two of a type and
+part, or of more indexes than this version's types of its every country
+could be -- a restore takes its shards from the cluster's limit, which every
+other application shares. Only the names checked are restored, without the settings of
+where their shards may go and how they recover, blocks, pipelines, hiding,
+lifecycle policies, slow logs, what is read at start, the shards a write
+waits for, scoring of its own, how shards are stored and their translog --
+none of which this package sets -- and with this package's replicas (none):
+a crafted pack's would leave the shards unassigned or unopened, the indexes
+unwritable, unsearchable, unlisted or deleted, log every search, or run a
+scoring script of its own at every search, in the cluster. Its analysis
+and its mapping are its own, as they must be -- a pack of an older version
+is searched with what it was indexed with, and 0.2, 0.4.0 and 0.4.24 each
+analysed text otherwise -- and so are the limits of a search
+(`index.max_*`): a crafted pack's analyser, a pattern of its own, would run
+at every search of its indexes. Load packs of a source you trust: the
+releases of this repository, downloaded with `gh release download` and
+checked with `sha256sum -c SHA256SUMS`, as above. What a pack says of itself is printed with
+nothing a terminal would run. And one whose indexes did not all go
+under an alias, so that it would not be searched, says so and fails, rather
+than report the aliases serving.
 
 `PACKS_LOAD_WITH` is raised with any change an older reader would get wrong, a
 mapping or the pack's layout. It has been 0.2.0 since the mappings last
