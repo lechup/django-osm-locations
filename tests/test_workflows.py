@@ -44,6 +44,13 @@ def test_the_tests_end_and_run_once_for_a_pull_request():
     assert re.search(r'^\s+push:\s*\n\s+branches:\s*\[master\]', text, re.M)
 
 
-def test_and_for_a_code_releases_tag():
-    # a filter of branches alone runs nothing for a tag: v0.4.28 would go out untested
-    assert re.search(r"^\s+tags:\s*\['v\*'\]", workflow('tests.yml'), re.M)
+def test_and_for_a_code_releases_tag_not_a_packs():
+    # a filter of branches alone runs nothing for a tag: v0.4.28 would go out
+    # untested; and v* is the Vatican's pack too, va-2026-12-12
+    import fnmatch
+
+    patterns = re.search(r"^\s+tags:\s*\[([^\]]*)\]", workflow('tests.yml'), re.M).group(1)
+    patterns = [p.strip().strip("'\"") for p in patterns.split(',')]
+    tested = [tag for tag in ('v0.4.28', 'v1.0.0', 'va-2026-12-12', 'vn-2027-01-01', 'pl-2026-12-17', 'packs')
+              if any(fnmatch.fnmatchcase(tag, p) for p in patterns)]
+    assert tested == ['v0.4.28', 'v1.0.0']

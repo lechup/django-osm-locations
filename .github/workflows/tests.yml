@@ -4,12 +4,13 @@ name: tests
 
 # master's pushes, a code release's tag, and pull requests: a branch of this
 # repository's own was tested twice, once as a push and once as its pull
-# request. A release's tag is tested against the newest dependencies of the
-# day it is made; a pack's tag (pl-2026-12-17, packs) holds no code to test
+# request. A release's tag (v0.4.28) is tested against the newest
+# dependencies of the day it is made; a pack's (pl-2026-12-17, va-2026-12-12,
+# packs) holds no code of its own, and is not
 on:
   push:
     branches: [master]
-    tags: ['v*']
+    tags: ['v[0-9]*']
   pull_request:
 
 # it installs the newest release of every dependency and runs it: with a
