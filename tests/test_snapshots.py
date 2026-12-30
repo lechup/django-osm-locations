@@ -1050,6 +1050,11 @@ class TestASiteOfItsOwnPrefix:
 
     def test_names_that_say_nothing_or_disagree_give_none(self):
         assert snapshots.packed_under(['i']) is None
+
+    def test_a_prefix_holding_a_types_name_is_the_whole_of_it(self):
+        assert snapshots.packed_under(['myapp-places-places-pl-1', 'myapp-places-streets-pl-1']) == 'myapp-places'
+        assert snapshots.packed_under(['dev-streets-countries-pl-1']) == 'dev-streets'
+        assert snapshots.packed_under(['a-places-pl-1', 'b-places-pl-1']) is None
         assert snapshots.packed_under(self.PACKED + self.LOADED) is None
 
     def test_under_its_own_prefix_nothing_is_renamed(self):
@@ -1211,7 +1216,7 @@ class TestALoadedPackIsAPack:
     is loaded, of a snapshot taken whole, by a reader that knows it can.
     """
 
-    def _load(self, monkeypatch, indices, state='SUCCESS', metadata=None, *args, client=None):
+    def _load(self, monkeypatch, indices, state='SUCCESS', metadata=None, *args, client=None, prefix='locations'):
         from io import StringIO
 
         from django.core.management import call_command
@@ -1219,7 +1224,7 @@ class TestALoadedPackIsAPack:
 
         client = client or FakeClient()
         monkeypatch.setattr(command, 'get_client', lambda: client)
-        monkeypatch.setattr(command, 'get_index_prefix', lambda: 'locations')
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: prefix)
         client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
             'snapshot': snapshot, 'state': state, 'indices': indices, 'metadata': metadata,
             'shards': {'successful': 1, 'total': 1}}]}
@@ -1266,6 +1271,20 @@ class TestALoadedPackIsAPack:
         client, out = self._load(monkeypatch, ['locations-places-pl-20261120000000'], 'SUCCESS',
                                  {'version': '9.1.0', 'loads_with': 'latest'}, '--ignore-version')
         assert client.snapshot.restored
+
+    @pytest.mark.parametrize('prefix', ['myapp-places', 'acme-addresses', 'locations'])
+    def test_a_site_of_a_prefix_holding_a_types_name_loads_its_own(self, monkeypatch, prefix):
+        indices = ['{}-{}-pl-20261120000000'.format(prefix, name) for name in ('places', 'streets', 'addresses')]
+        client, out = self._load(monkeypatch, indices, prefix=prefix)
+        assert client.snapshot.restored
+        assert 'restored under' not in out
+
+    def test_and_another_sites_pack_under_its_own(self, monkeypatch):
+        indices = ['myapp-places-places-pl-20261120000000', 'myapp-places-streets-pl-20261120000000']
+        client, out = self._load(monkeypatch, indices)
+        assert 'restored under locations-, not myapp-places- as packed' in out
+        (_, body, _), = client.snapshot.restored
+        assert body['rename_pattern'] == '^myapp\\-places-(.+)$'
 
     def test_one_restored_and_not_searched_says_so(self, monkeypatch):
         from django.core.management.base import CommandError

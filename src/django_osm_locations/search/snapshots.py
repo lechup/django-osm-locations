@@ -475,17 +475,28 @@ def packed_under(indexes):
     published pack, whose names are ``<prefix>-<type>-<token>-<stamp>``.
 
     None when the names say nothing of it, or disagree.
+
+    A prefix can hold a type's name -- ``myapp-places``: then
+    ``myapp-places-streets-pl-1`` could be of ``myapp`` too, and so could
+    every index of the pack. Of the prefixes all its names could have, the
+    longest: a token is a country's or a state's code, never a type's name.
     """
-    found = set()
+    common = None
     for index in indexes:
-        for name in sorted(INDEXES, key=len, reverse=True):
-            at = index.find('-{}-'.format(name))
-            if at > 0:
-                found.add(index[:at])
-                break
-        else:
+        could = {index[:at] for name in INDEXES
+                 for at in _all(index, '-{}-'.format(name)) if at > 0}
+        common = could if common is None else common & could
+        if not common:
             return None
-    return found.pop() if len(found) == 1 else None
+    return max(common, key=len) if common else None
+
+
+def _all(text, part):
+    """Every place ``part`` is found at in ``text``."""
+    at = text.find(part)
+    while at >= 0:
+        yield at
+        at = text.find(part, at + 1)
 
 
 def not_a_packs(indexes, packed):
