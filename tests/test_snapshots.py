@@ -69,7 +69,9 @@ class FakeSnapshot:
         return {'snapshots': [{'snapshot': snapshot, 'state': state,
                                'indices': self.indices, 'shards': {'successful': 1, 'total': 1}}]}
 
-    def status(self, repository, snapshot):
+    def status(self, repository, snapshot, params=None):
+        self.status_params = params
+        self.status_retried_on_timeout = self.transport.retry_on_timeout
         found = self.get(repository, snapshot)['snapshots'][0]
         return {'snapshots': [{'snapshot': snapshot, 'indices': {
             index: {'shards_stats': {'total': self.shards.get(index, 1)}} for index in found.get('indices') or []}}]}
@@ -1599,15 +1601,22 @@ class TestALoadedPackIsAPack:
             self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
         assert client.snapshot.restored == []
 
+    def test_its_shards_are_read_with_the_restores_seconds(self, monkeypatch):
+        # of every shard's files, on a disk maybe still writing the pack out: as the restore is
+        client = FakeClient()
+        self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+        assert client.snapshot.status_params == {'request_timeout': snapshots.RESTORE_REQUEST_TIMEOUT}
+        assert client.snapshot.status_retried_on_timeout is False and client.transport.retry_on_timeout is True
+
     def test_nor_one_whose_shards_cannot_be_read(self, monkeypatch):
         from django.core.management.base import CommandError
 
         client = FakeClient()
-        client.snapshot.status = lambda repository, snapshot: {'snapshots': [{'indices': {}}]}
+        client.snapshot.status = lambda repository, snapshot, params: {'snapshots': [{'indices': {}}]}
         with pytest.raises(CommandError, match='or of none said'):
             self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
 
-        def unreadable(repository, snapshot):
+        def unreadable(repository, snapshot, params):
             raise RuntimeError('snapshot_missing_exception')
 
         client.snapshot.status = unreadable
@@ -1634,7 +1643,7 @@ class TestALoadedPackIsAPack:
         indices = ['locations-{}-{}-20261120000000'.format(kind, token) for kind in INDEXES for token in tokens]
         client = FakeClient()
         read = []
-        client.snapshot.status = lambda repository, snapshot: read.append(snapshot)
+        client.snapshot.status = lambda repository, snapshot, params: read.append(snapshot)
         with pytest.raises(CommandError, match='more than this version'):
             self._load(monkeypatch, indices, name='all-2026-11-20', client=client)
         # refused before the cluster reads every index's metadata

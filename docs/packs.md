@@ -192,7 +192,14 @@ waits for, scoring of its own, how shards are stored and their translog --
 none of which this package sets -- and with this package's replicas (none):
 a crafted pack's would leave the shards unassigned or unopened, the indexes
 unwritable, unsearchable, unlisted or deleted, log every search, or run a
-script of its own at every search, in the cluster. What a pack says of itself is printed with
+scoring script of its own at every search, in the cluster. Its analysis
+and its mapping are its own, as they must be -- a pack of an older version
+is searched with what it was indexed with, and 0.2, 0.4.0 and 0.4.24 each
+analysed text otherwise -- and so are the limits of a search
+(`index.max_*`): a crafted pack's analyser, a pattern of its own, would run
+at every search of its indexes. Load packs of a source you trust: the
+releases of this repository, downloaded with `gh release download` and
+checked with `sha256sum -c SHA256SUMS`, as above. What a pack says of itself is printed with
 nothing a terminal would run. And one whose indexes did not all go
 under an alias, so that it would not be searched, says so and fails, rather
 than report the aliases serving.

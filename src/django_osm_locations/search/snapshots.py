@@ -350,7 +350,10 @@ def wait_for(name, client=None, repository=DEFAULT_REPOSITORY, interval=3,
 #: or deleted, every search logged with what was asked, or a script of its
 #: run at every search, in the cluster it is loaded into. None is one this
 #: package sets (indexes.SETTINGS). Their replicas are this package's
-#: (RESTORED_SETTINGS).
+#: (RESTORED_SETTINGS). Their analysis, its limits and their mapping are
+#: kept: a pack of an older version is searched with what it was indexed
+#: with -- and so a crafted one's analyser runs at its every search; a pack
+#: is of a source trusted (docs/packs.md).
 IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.allocation.*', 'index.unassigned.*',
                     'index.priority', 'index.blocks.*',
                     'index.default_pipeline', 'index.final_pipeline', 'index.search.default_pipeline',

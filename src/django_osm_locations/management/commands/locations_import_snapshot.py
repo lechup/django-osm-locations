@@ -15,19 +15,20 @@ from django.core.management.base import BaseCommand, CommandError
 from ... import __version__
 from ...search.client import get_client, get_index_prefix
 from ...search.snapshots import (
-    DEFAULT_REPOSITORY,
     DATED,
+    DEFAULT_REPOSITORY,
     DEFAULT_REPOSITORY_PATH,
+    PACK_TOKENS,
+    RESTORE_REQUEST_TIMEOUT,
+    _asked_once,
     describe,
     forget_repository,
-    PACK_TOKENS,
     not_a_packs,
     not_of,
     of_types_unknown,
     pack_tokens,
-    parts_said,
-    twice,
     packed_under,
+    parts_said,
     point_aliases,
     register_repository,
     renamed,
@@ -35,6 +36,7 @@ from ...search.snapshots import (
     restore,
     retire_older,
     said,
+    twice,
     version_tuple,
     wait_for_restore,
 )
@@ -197,7 +199,11 @@ class Command(BaseCommand):
                 'every search.'.format(said(name), ', '.join(again)))
         each = SETTINGS['index']['number_of_shards']
         try:
-            status = client.snapshot.status(repository=repository, snapshot=name)
+            # it reads every shard's files, of a pack maybe still being written
+            # out to the disk: given the restore's seconds, asked once
+            with _asked_once(client):
+                status = client.snapshot.status(repository=repository, snapshot=name,
+                                                params={'request_timeout': RESTORE_REQUEST_TIMEOUT})
         except Exception as error:
             raise CommandError('The shards of snapshot {} cannot be read: {}. It is not loaded.'.format(
                 said(name), said(error)))
