@@ -12,7 +12,6 @@ whether its town is part of the key, is its own (street_name, KEY_BY_SETTLEMENT)
 """
 import csv
 import io
-import itertools
 import os
 import re
 from contextlib import contextmanager
@@ -68,6 +67,19 @@ def learned_names(rows, check):
 #: the river. A row of a fresh import is in none yet. As the recalculation
 #: scopes an address (ADDRESS_SCOPE).
 NOT_ANOTHERS = "coalesce(nullif({a}.country[1][2], ''), {a}.country[2][2], '') IN ('', %s)"
+
+
+def _resumed(first, rest):
+    """
+    The batch ``first`` taken from ``rest``, then the rest: closed, as _load
+    closes what it reads, ``rest`` is too -- PRG's copy of 7.3 GB goes when a
+    step fails, not when the traceback lets go of it.
+    """
+    try:
+        yield first
+        yield from rest
+    finally:
+        getattr(rest, 'close', lambda: None)()
 
 
 class PointRegister(Registry):
@@ -171,7 +183,7 @@ class PointRegister(Registry):
         if first is None:
             say('  no points read: the addresses it added before, and the postcodes it gave, are kept as they were')
             return 0
-        points = itertools.chain([first], points)
+        points = _resumed(first, points)
         with transaction.atomic(), connection.cursor() as cursor:
             # one process: each worker of a query over millions would take its
             # own work_mem for each of its sorts, on a machine of 16 GB, and the
