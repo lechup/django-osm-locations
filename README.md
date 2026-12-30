@@ -123,7 +123,7 @@ page in a browser here -- by DNS rebinding, since OpenSearch does not check
 the `Host` it is asked by. And on Docker before 28 (the docker.io of many
 distributions) it keeps out only what goes through the port: a host on the
 same network can route to the container's own address, unless a `DOCKER-USER`
-rule drops it ([development](docs/development.md#two-stacks) has one). Stop the trial
+rule drops it ([development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md#two-stacks) has one). Stop the trial
 cluster when it is not needed (`docker stop opensearch`); one that stays
 needs its security plugin on.
 
