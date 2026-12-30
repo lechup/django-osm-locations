@@ -279,6 +279,42 @@ class TestWhatA404Costs:
         old_slugs.quick_client()
         assert given == [{'timeout': old_slugs.REQUEST_TIMEOUT, 'retry_on_timeout': False, 'max_retries': 0}]
 
+    def test_a_node_that_refuses_leaves_it_to_the_next(self, monkeypatch, settings):
+        from django_osm_locations.search import old_slugs
+
+        given = []
+        monkeypatch.setattr(old_slugs, 'get_client', lambda **kwargs: given.append(kwargs['max_retries']))
+        settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://a:9200', 'http://b:9200', 'http://c:9200']
+        old_slugs.quick_client()
+        settings.LOCATIONS_OPENSEARCH_CLIENT_KWARGS = {'hosts': ['http://d:9200', 'http://e:9200']}
+        old_slugs.quick_client()
+        assert given == [2, 1]
+
+    def test_with_a_real_client_once_a_node_each(self, settings):
+        # as the transport has it: each node once, a timeout not again
+        from django_osm_locations.search import old_slugs
+
+        settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://127.0.0.1:9', 'http://127.0.0.1:9']
+        client = old_slugs.quick_client()
+        assert client.transport.max_retries == 1
+        assert client.transport.retry_on_timeout is False
+
+    def test_a_client_that_fails_as_it_is_built_leaves_the_404(self, monkeypatch, caplog):
+        from django.http import HttpResponseNotFound
+        from django.test import RequestFactory
+        from opensearchpy.exceptions import TransportError
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        def sniffs():
+            raise TransportError('N/A', 'Unable to sniff hosts.')
+
+        monkeypatch.setattr(old_slugs, 'quick_client', sniffs)
+        response = OldSlugRedirectMiddleware(lambda request: HttpResponseNotFound())(RequestFactory().get('/a/b/'))
+        assert response.status_code == 404
+        assert 'not looked up' in caplog.text
+
     def test_and_a_failure_is_not_kept(self, monkeypatch):
         from opensearchpy.exceptions import ConnectionError
 

@@ -89,13 +89,13 @@ class PlaceSubdomainMiddleware:
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
                 # cutting the id off finds whichever Wieliczka has the bare slug
-                from opensearchpy.exceptions import TransportError
+                from opensearchpy.exceptions import OpenSearchException
 
                 from .search.old_slugs import resolve_old_slug
 
                 try:
                     new = resolve_old_slug(request.subdomain, types=['places'])
-                except TransportError as error:
+                except OpenSearchException as error:
                     # what follows, as when nothing is found: the cluster does
                     # not make a 404 a 500
                     logger.warning('Old place slug %s not looked up: %s', request.subdomain, error)
@@ -174,8 +174,8 @@ class OldSlugRedirectMiddleware:
     ``LOCATIONS_OLD_SLUG_SEGMENTS`` last: an old slug before more segments
     than that is not looked at -- that are no slugs of today's are resolved,
     under the place of the subdomain if there is one; the request is
-    redirected when any of them resolved. A cluster that does not answer
-    leaves the 404 as it was. See search.old_slugs.resolve_old_slug.
+    redirected when any of them resolved. A cluster that does not answer, or
+    fails (an OpenSearchException), leaves the 404 as it was. See search.old_slugs.resolve_old_slug.
     """
 
     def __init__(self, get_response):
@@ -185,7 +185,7 @@ class OldSlugRedirectMiddleware:
         response = self.get_response(request)
         if response.status_code != 404:
             return response
-        from opensearchpy.exceptions import TransportError
+        from opensearchpy.exceptions import OpenSearchException
 
         from .search.old_slugs import SLUG_SHAPED, quick_client, resolve_old_slug
 
@@ -195,10 +195,11 @@ class OldSlugRedirectMiddleware:
         shaped = [i for i, segment in enumerate(segments) if SLUG_SHAPED.match(segment)]
         asked = get_old_slug_segments()
         for i in shaped[-asked:] if asked else ():
-            client = client or quick_client()
             try:
+                # built here: one that sniffs on start asks the cluster already
+                client = client or quick_client()
                 new = resolve_old_slug(segments[i], within=within, client=client)
-            except TransportError as error:
+            except OpenSearchException as error:
                 # once: a cluster that does not answer one search would not
                 # answer the next either, and the 404 stays one
                 logger.warning('Old slugs of %s not looked up: %s', request.path, error)

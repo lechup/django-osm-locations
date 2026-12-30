@@ -27,7 +27,7 @@ from django.core.cache import cache
 
 from ..conf import get_old_slug_cache_timeout
 from ..utils.slugify import slugify
-from .client import get_client, get_index_prefix
+from .client import get_client, get_hosts, get_index_prefix
 from .indexes import INDEXES
 
 #: ``<slug>-<number>``: the shape of an old slug. Today's slugs can have it
@@ -68,8 +68,16 @@ REQUEST_TIMEOUT = 5
 
 
 def quick_client():
-    """A client for the searches of a 404: given REQUEST_TIMEOUT, and no retry."""
-    return get_client(timeout=REQUEST_TIMEOUT, retry_on_timeout=False, max_retries=0)
+    """
+    A client for the searches of a 404: given REQUEST_TIMEOUT, and not again
+    when it runs out. A node that refuses is still left for the next, each
+    node once, as the client does: one node of three down is no 404.
+    """
+    from django.conf import settings
+
+    hosts = (getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}).get('hosts') or get_hosts()
+    nodes = len(hosts) if isinstance(hosts, (list, tuple)) else 1
+    return get_client(timeout=REQUEST_TIMEOUT, retry_on_timeout=False, max_retries=max(0, nodes - 1))
 
 def resolve_old_slug(slug, types=None, within=None, client=None):
     """
@@ -82,8 +90,8 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
     and followed when exactly one location fits.
 
     Searched with ``client``, or a quick_client: a cluster that does not
-    answer raises its TransportError, after one search, and nothing is kept
-    of it in the cache.
+    answer raises its error (an OpenSearchException), after one search, and
+    nothing is kept of it in the cache.
     """
     if not slug or len(slug) > LONGEST:
         return None
