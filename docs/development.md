@@ -48,7 +48,21 @@ alone: PostgreSQL's user and password are fixed (`locations`, a superuser)
 and OpenSearch asks for none, so anyone who reached them could read, change
 or delete every database, index and snapshot -- and Docker's publishing goes
 around the host's firewall. `LOCATIONS_BIND=0.0.0.0` publishes them on every
-interface, for a machine where nobody else is on the network.
+interface, for a machine where nobody else is on the network -- both stacks
+at once, the test stack too whenever it is next brought up.
+
+A container keeps the binding it was created with: `restart`, `start` and
+`docker start` leave one made before this on every interface. The first
+`docker compose ... up` after it recreates both containers of a stack, which
+restarts them (the data is in volumes, and stays) -- and nearly every `make`
+target runs `local-up` first, `make country-db` `up -d postgis`. So bring the
+local stack up once when no import, reindex or queue is running, and look:
+
+```bash
+docker compose -f docker-compose.local.yml up -d
+docker port locations-local-postgis-1      # 5432/tcp -> 127.0.0.1:55433
+docker port locations-local-opensearch-1   # 9200/tcp -> 127.0.0.1:59201
+```
 
 ```bash
 make local-up                      # persistent PostGIS + OpenSearch
