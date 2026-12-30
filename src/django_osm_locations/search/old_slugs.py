@@ -80,6 +80,11 @@ PAUSE = 30
 #: end of a request's seconds would time out on a cluster that is well.
 SHORTEST_TRY = 0.5
 
+#: The fewest seconds left that a try is begun with, the last given them
+#: all: a try of SHORTEST_TRY that timed out leaves a little less than it,
+#: and the next node would not be asked.
+LEAST_LEFT = SHORTEST_TRY * 0.8
+
 #: Searches unanswered late in their requests' seconds, in PAUSE seconds,
 #: that pause the process as one unanswered with all of them does: a cluster
 #: slow to answer -- a second each -- answers a 404's first searches, and
@@ -216,13 +221,14 @@ class Searches:
         error, unanswered = None, True
         for tried in range(self.tries):
             left = self.deadline - monotonic()
-            if left < SHORTEST_TRY:
+            if left < LEAST_LEFT:
                 break
             if tried == 0 and left < whole:
                 # its seconds were spent in part before: what is not answered
                 # in the rest says nothing of the cluster
                 unanswered = False
-            last = tried == self.tries - 1
+            # the last, or one after which no try of SHORTEST_TRY is left: all
+            last = tried == self.tries - 1 or left < SHORTEST_TRY + LEAST_LEFT
             try:
                 return self.client.search(
                     request_timeout=left if last else max(SHORTEST_TRY, left / 2), **kwargs)

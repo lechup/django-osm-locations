@@ -320,7 +320,7 @@ class TestWhatA404Costs:
         found = {'hits': {'hits': []}}
         searches, given, clock = self.cluster(monkeypatch, settings, [found], hosts=1, seconds=5)
         searches.search(index='i', body={})
-        clock[0] = 104.6
+        clock[0] = 104.7
         with pytest.raises(ConnectionTimeout, match='spent'):
             searches.search(index='i', body={})
         refused = TransportError(400, 'search_phase_execution_exception', None)
@@ -430,6 +430,41 @@ class TestWhatA404Costs:
             searches.search(index='i', body={})
         assert given == [2.5, 2.5]
         assert old_slugs._Clock.paused_till == clock[0] + old_slugs.PAUSE
+
+    def test_a_second_of_them_still_asks_the_next_node(self, monkeypatch, settings):
+        # a try of half a second that timed out leaves a little less than it: the next node is asked
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        clock, given, found = [100.0], [], {'hits': {'hits': []}}
+        answers = [ConnectionTimeout('TIMEOUT', 'black-holed', None), found]
+
+        class Cluster:
+            def search(self, **kwargs):
+                given.append(round(kwargs['request_timeout'], 2))
+                answer = answers.pop(0)
+                if isinstance(answer, Exception):
+                    clock[0] += kwargs['request_timeout'] + 0.01
+                    raise answer
+                return answer
+
+        monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(old_slugs, 'quick_client', Cluster)
+        settings.LOCATIONS_OLD_SLUG_TIMEOUT = 1
+        settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://a:9200', 'http://b:9200']
+        assert old_slugs.Searches().search(index='i', body={}) == found
+        assert given == [0.5, 0.49]
+        assert old_slugs._Clock.paused_till == float('-inf')
+
+    def test_and_less_than_a_try_and_the_next_is_given_to_one(self, monkeypatch, settings):
+        found = {'hits': {'hits': []}}
+        searches, given, clock = self.cluster(monkeypatch, settings, [found, found], hosts=2, seconds=5)
+        searches.search(index='i', body={})
+        clock[0] = 104.2
+        searches.search(index='i', body={})
+        # 0.8 left: not a half-second try and less after it, but all of them
+        assert given == pytest.approx([2.5, 0.8])
 
     def test_a_process_has_one_client_so_a_dead_node_stays_so(self, monkeypatch, settings):
         # and its connections are kept: not made again for each 404
@@ -573,7 +608,7 @@ class TestWhatA404Costs:
         searches.search(index='i', body={})
         # from the first search on: each half of what is left
         assert given == pytest.approx([2.5, 1.5, 0.9])
-        clock[0] = 105.6
+        clock[0] = 105.7
         with pytest.raises(ConnectionTimeout, match='spent'):
             searches.search(index='i', body={})
         clock[0] = 100.0

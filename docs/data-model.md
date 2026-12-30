@@ -718,7 +718,8 @@ more. The searches of one 404, the subdomain's too, are given five seconds
 together (`LOCATIONS_OLD_SLUG_TIMEOUT`, a second at least), counted from
 the first: a search is tried once a node, twice of one, on the next node
 when one does not answer or answers 502-504 -- each try half of what is
-left, the last all of it, half a second at least -- and a node that failed
+left, the last all of it, half a second at least (less than nine tenths of
+one left, all of it to one try) -- and a node that failed
 is not asked again for 30 seconds: the process has one client. A try's seconds bound its connecting and its reading each, so a
 node slow at both can take twice them; a host's name is resolved by the
 system, outside them -- give the cluster's nodes by address where its
