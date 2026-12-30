@@ -69,11 +69,16 @@ MISS_TIMEOUT = 300
 #: every 404 of an outage would say it, a scanner's thousand a second.
 SAY_EVERY = 60
 
-#: Seconds no 404 of this process searches after one's search failed: each
-#: would wait its seconds out, and a few 404s a second would hold every
-#: worker of a site whose cluster drops packets. An answer in the cache is
-#: still given.
+#: Seconds no 404 of this process searches after the cluster could not be
+#: reached: each would wait its seconds out, and a few 404s a second would
+#: hold every worker of a site whose cluster drops packets. An answer in the
+#: cache is still given. A request's own seconds spent, or an error the
+#: cluster answers with, pause nothing.
 PAUSE = 30
+
+#: The fewest seconds a try of a search is given: less, and a search near the
+#: end of a request's seconds would time out on a cluster that is well.
+SHORTEST_TRY = 0.5
 
 
 class _Clock:
@@ -84,24 +89,35 @@ class _Clock:
 
 def quick_client():
     """
-    A client for the searches of a 404: given LOCATIONS_OLD_SLUG_TIMEOUT,
-    and not again when it runs out. A node that refuses is still left for
-    the next, each node once, as the client does: one node of three down is
-    no 404.
+    A client for the searches of a 404: tried again on the next node when a
+    node does not answer, or answers 502-504, as many times as _tries says,
+    each try a share of LOCATIONS_OLD_SLUG_TIMEOUT -- so one node of three
+    down, or slow, is no 404, and the tries together take no longer.
     """
     # no sniffing: the first sniff is made as the client is built, given the
     # client's timeout, of every node twice
-    return get_client(timeout=get_old_slug_timeout() / _nodes(), retry_on_timeout=False,
-                      max_retries=_nodes() - 1, sniff_on_start=False, sniff_on_connection_fail=False,
+    return get_client(timeout=get_old_slug_timeout() / _tries(), retry_on_timeout=True,
+                      max_retries=_tries() - 1, sniff_on_start=False, sniff_on_connection_fail=False,
                       sniffer_timeout=None)
 
 
-def _nodes():
-    """How many nodes the client is given: the hosts of its settings."""
+def _tries():
+    """
+    How many tries a search is given: one a node, the hosts of the client's
+    settings, and two of one -- a 503 of a load balancer is not the end.
+    """
     from django.conf import settings
 
     hosts = (getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}).get('hosts') or get_hosts()
-    return max(1, len(hosts)) if isinstance(hosts, (list, tuple)) else 1
+    return max(2, len(hosts) if isinstance(hosts, (list, tuple)) else 1)
+
+
+def _spent():
+    """The error of a request whose seconds are spent: a timeout, as a search's."""
+    from opensearchpy.exceptions import ConnectionTimeout
+
+    # what a ConnectionTimeout says is its info's
+    return ConnectionTimeout('TIMEOUT', 'spent', Exception("the request's seconds for old slugs are spent"))
 
 
 class Searches:
@@ -110,15 +126,15 @@ class Searches:
     and OldSlugRedirectMiddleware's: a client for resolve_old_slug.
 
     They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together, each what is
-    left -- shared by the nodes, which a search that cannot connect tries
-    one by one, each its time again; the client is built at the first, so an
+    left, shared by its tries; the client is built at the first, so an
     answer in the cache needs no cluster; and after one fails, or the time is
-    spent, none is tried -- by no request of this process for PAUSE seconds.
+    spent, none is tried. A cluster that could not be reached is not asked
+    by any request of this process for PAUSE seconds.
     """
 
     def __init__(self):
         self.deadline = monotonic() + get_old_slug_timeout()
-        self.nodes = _nodes()
+        self.tries = _tries()
         self.client = None
         self.failed = False
 
@@ -131,24 +147,33 @@ class Searches:
         return searches
 
     def search(self, **kwargs):
-        from opensearchpy.exceptions import ConnectionError, ConnectionTimeout, OpenSearchException
+        from opensearchpy.exceptions import ConnectionError, OpenSearchException
 
         if self.failed:
             raise ConnectionError('N/A', 'a search of this request failed already', None)
         if monotonic() < _Clock.paused_till:
             self.failed = True
-            raise ConnectionError('N/A', 'a search failed less than {} s ago'.format(PAUSE), None)
-        try:
-            if self.client is None and self.deadline > monotonic():
-                # a client that sniffs asks the cluster as it is built
+            raise ConnectionError('N/A', 'the cluster was not reached less than {} s ago'.format(PAUSE), None)
+        if self.client is None:
+            try:
                 self.client = quick_client()
-            left = self.deadline - monotonic()
-            if left <= 0:
-                raise ConnectionTimeout('TIMEOUT', 'the seconds of this request are spent', None)
-            return self.client.search(request_timeout=left / self.nodes, **kwargs)
-        except OpenSearchException:
+            except OpenSearchException:
+                self.failed = True
+                raise
+        each = (self.deadline - monotonic()) / self.tries
+        if each < SHORTEST_TRY:
+            # the request's own seconds, which pause nothing
+            self.failed = True
+            raise _spent()
+        try:
+            return self.client.search(request_timeout=each, **kwargs)
+        except ConnectionError:
+            # not reached, after every try: a refused connection, or none in time
             self.failed = True
             _Clock.paused_till = monotonic() + PAUSE
+            raise
+        except OpenSearchException:
+            self.failed = True
             raise
 
 

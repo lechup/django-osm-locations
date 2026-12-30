@@ -290,3 +290,30 @@ class TestAnOldPlaceSlugWithTheClusterDown:
         assert response.status_code == 404
         assert len(asked) == 1
         assert caplog.text.count('not looked up') == 1
+
+    def test_but_the_paths_answers_in_the_cache_are_given(self, monkeypatch):
+        from django.core.handlers.exception import convert_exception_to_response
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        class Down:
+            def search(self, **kwargs):
+                raise ConnectionError('N/A', 'refused', None)
+
+        def view(request):
+            from django.http import HttpResponse
+
+            return HttpResponse('ok')
+
+        known = {old_slugs._key('lipowa-1', None, 'nowhere-25986049'): 'lipowa'}
+        monkeypatch.setattr(old_slugs, 'quick_client', Down)
+        monkeypatch.setattr(old_slugs.cache, 'get', known.get)
+        stack = convert_exception_to_response(OldSlugRedirectMiddleware(
+            convert_exception_to_response(PlaceSubdomainMiddleware(view))))
+        request = RequestFactory().get('/ulica/lipowa-1/', HTTP_HOST='nowhere-25986049.example.com')
+        with override_settings(ROOT_URL='example.com',
+                               MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
+            response = stack(request)
+        assert response['Location'] == '/ulica/lipowa/'

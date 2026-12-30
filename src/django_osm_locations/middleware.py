@@ -192,20 +192,20 @@ class OldSlugRedirectMiddleware:
         segments = request.path.split('/')
         changed = False
         # the subdomain's, if it asked: their seconds are given to both, and
-        # what failed there is not asked again
+        # once a search failed none is made -- an answer in the cache is
+        # still given, for every segment
         searches = Searches.of(request)
-        if searches.failed:
-            return response
+        told = False
         shaped = [i for i, segment in enumerate(segments) if SLUG_SHAPED.match(segment)]
         asked = get_old_slug_segments()
         for i in shaped[-asked:] if asked else ():
             try:
                 new = resolve_old_slug(segments[i], within=within, client=searches)
             except OpenSearchException as error:
-                # once: a cluster that does not answer one search would not
-                # answer the next either, and the 404 stays one
-                say_unanswered(request.path, error)
-                return response
+                if not told:
+                    say_unanswered(request.path, error)
+                    told = True
+                continue
             if new:
                 segments[i], changed = new, True
         if not changed:
