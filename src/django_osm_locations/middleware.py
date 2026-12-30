@@ -2,6 +2,7 @@ from django.conf import settings
 from django.db.models import F
 from django.http import Http404, HttpResponsePermanentRedirect
 from django.utils.encoding import iri_to_uri
+from django.utils.http import escape_leading_slashes
 
 from .conf import get_reserved_subdomains, old_slug_redirects
 from .models import Place
@@ -157,11 +158,17 @@ class OldSlugRedirectMiddleware:
     otherwise: ``boza-wola-bramki`` to ``boza-wola`` (search.former_slugs).
 
     Only a 404 is looked at, so a request that finds its page costs nothing.
-    Every segment of the path that could be a slug and is no slug of today's
-    is resolved -- whatever the project's URLs are -- under the place of the
-    subdomain, if there is one; the request is redirected when any of them
-    resolved. See search.old_slugs.resolve_old_slug.
+    The last SEGMENTS segments of the path that could be slugs and are no
+    slugs of today's are resolved -- whatever the project's URLs are -- under
+    the place of the subdomain, if there is one; the request is redirected
+    when any of them resolved. See search.old_slugs.resolve_old_slug.
     """
+
+    #: How many of a path's last segments shaped like slugs a 404 asks about.
+    #: A location's slug is at its URL's end, and each costs searches over
+    #: every index and an entry in the cache: every segment was, and one
+    #: request for /a1/a2/.../a1000/ made two thousand searches.
+    SEGMENTS = 3
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -175,13 +182,16 @@ class OldSlugRedirectMiddleware:
         within = getattr(request, 'subdomain', None) or None
         segments = request.path.split('/')
         changed = False
-        for i, segment in enumerate(segments):
-            if SLUG_SHAPED.match(segment):
-                new = resolve_old_slug(segment, within=within)
-                if new:
-                    segments[i], changed = new, True
+        shaped = [i for i, segment in enumerate(segments) if SLUG_SHAPED.match(segment)]
+        for i in shaped[-self.SEGMENTS:]:
+            new = resolve_old_slug(segments[i], within=within)
+            if new:
+                segments[i], changed = new, True
         if not changed:
             return response
-        url = iri_to_uri('/'.join(segments))
+        # a path begun //evil.example/<old slug> is not sent to evil.example:
+        # a Location of //host is another site to a browser, as Django's
+        # CommonMiddleware knows
+        url = escape_leading_slashes(iri_to_uri('/'.join(segments)))
         query = request.META.get('QUERY_STRING')
         return HttpResponsePermanentRedirect(url + ('?' + query if query else ''))

@@ -185,3 +185,89 @@ class TestTheMiddleware:
     def test_the_subdomain_narrows_the_name_alone(self, redirects, client):
         response = client.get('/ulica/lipowa-123/', HTTP_HOST='wola.testserver')
         assert response['Location'] == '/ulica/lipowa-wola/'
+
+
+class Searches:
+    """A cluster that has nothing, and counts what it was asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    def search(self, index, body, **kwargs):
+        self.asked.append(body['query'])
+        return {'hits': {'hits': []}}
+
+
+class TestWhatA404Costs:
+    """What anyone can ask for, bounded: a redirect elsewhere, searches, the cache."""
+
+    @staticmethod
+    def through(monkeypatch, path, resolved):
+        from django.core.handlers.wsgi import WSGIRequest
+        from django.http import HttpResponseNotFound
+        from django.test import RequestFactory
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        asked = []
+
+        def resolve(slug, within=None, **kwargs):
+            asked.append(slug)
+            return resolved.get(slug)
+
+        monkeypatch.setattr(old_slugs, 'resolve_old_slug', resolve)
+        # as a WSGI server passes it: the test client would read //host/ as a host
+        request = WSGIRequest(RequestFactory()._base_environ(PATH_INFO=path, REQUEST_METHOD='GET'))
+        response = OldSlugRedirectMiddleware(lambda request: HttpResponseNotFound())(request)
+        return response, asked
+
+    def test_a_path_begun_with_two_slashes_stays_on_this_site(self, monkeypatch):
+        response, _ = self.through(monkeypatch, '//evil.example/old-1', {'old-1': 'new'})
+        assert response.status_code == 301
+        assert response['Location'] == '/%2Fevil.example/new'
+
+    def test_a_path_begun_with_one_is_as_it_was(self, monkeypatch):
+        response, _ = self.through(monkeypatch, '/ulica/old-1/', {'old-1': 'new'})
+        assert response['Location'] == '/ulica/new/'
+
+    def test_only_the_last_segments_of_a_long_path_are_asked_about(self, monkeypatch):
+        path = '/' + '/'.join('a{}'.format(n) for n in range(1000)) + '/'
+        response, asked = self.through(monkeypatch, path, {})
+        assert response.status_code == 404
+        assert asked == ['a997', 'a998', 'a999']
+
+    def test_a_segment_longer_than_a_slug_is_none(self):
+        from django_osm_locations.search.old_slugs import resolve_old_slug
+
+        client = Searches()
+        assert resolve_old_slug('a-' + '9' * 5000, client=client) is None
+        assert resolve_old_slug('a' * 256, client=client) is None
+        assert client.asked == []
+
+    def test_nor_is_a_number_no_id_can_be(self, settings):
+        from django_osm_locations.search.old_slugs import resolve_old_slug
+
+        settings.CACHES = {'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}}
+        client = Searches()
+        assert resolve_old_slug('florianska-' + '9' * 30, client=client) is None
+        assert not any('osm.' in str(query) for query in client.asked)
+
+    def test_nothing_found_is_kept_for_minutes_not_a_day(self, monkeypatch):
+        from django_osm_locations.search import old_slugs
+
+        kept = []
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        monkeypatch.setattr(old_slugs.cache, 'set', lambda key, value, timeout: kept.append((value, timeout)))
+        assert old_slugs.resolve_old_slug('wp-admin', client=Searches()) is None
+        assert kept == [('', old_slugs.MISS_TIMEOUT)]
+
+    def test_what_is_found_for_a_day(self, monkeypatch):
+        from django_osm_locations.search import old_slugs
+
+        kept = []
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        monkeypatch.setattr(old_slugs.cache, 'set', lambda key, value, timeout: kept.append((value, timeout)))
+        monkeypatch.setattr(old_slugs, '_resolve', lambda *args: 'florianska-krakow')
+        assert old_slugs.resolve_old_slug('florianska-25986049', client=Searches()) == 'florianska-krakow'
+        assert kept == [('florianska-krakow', 24 * 3600)]

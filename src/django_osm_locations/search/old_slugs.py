@@ -52,6 +52,15 @@ SAME_NAME_ALONE = 0.9
 
 LONG_MAX = 2 ** 63 - 1
 
+#: The longest slug there is: slugs are cut to it. A longer segment is none
+#: -- and int() of more than 4,300 digits raises (Python 3.11 and later),
+#: which made a 404 a 500.
+LONGEST = 255
+
+#: How long, at most, an answer of nothing is kept: a scanner's junk would
+#: otherwise fill a small cache for a day, and push out what is worth keeping.
+MISS_TIMEOUT = 300
+
 
 def resolve_old_slug(slug, types=None, within=None, client=None):
     """
@@ -63,7 +72,7 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
     more, the object deleted from OSM, is looked for by its name under it,
     and followed when exactly one location fits.
     """
-    if not slug:
+    if not slug or len(slug) > LONGEST:
         return None
     key = 'django-osm-locations:old-slug:' + hashlib.md5('{}|{}|{}'.format(
         ','.join(sorted(types or [])), within or '', slug).encode('utf-8')).hexdigest()
@@ -71,7 +80,8 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
     if cached is not None:
         return cached or None
     found = _resolve(slug, types, within, client or get_client())
-    cache.set(key, found or '', get_old_slug_cache_timeout())
+    timeout = get_old_slug_cache_timeout()
+    cache.set(key, found or '', timeout if found else min(timeout, MISS_TIMEOUT))
     return found
 
 
@@ -97,7 +107,8 @@ def _resolve(slug, types, within, client):
     match = OLD_SLUG.match(slug)
     if not match:
         return None
-    name, number = match.group('name'), int(match.group('number'))
+    name, digits = match.group('name'), match.group('number')
+    number = int(digits) if len(digits) <= len(str(LONG_MAX)) else LONG_MAX + 1
     if number <= LONG_MAX:
         # wherever it is now: the id says which, and the street may have
         # changed place since

@@ -707,9 +707,12 @@ MIDDLEWARE = [
 ]
 ```
 
-On a 404 it looks at every segment of the path shaped like a slug that is no
-slug of today's, whatever the project's URLs are, and answers 301 with the
-slugs the locations have now. A slug an earlier pack gave is followed by
+On a 404 it looks at the last three segments of the path shaped like a slug
+that are no slugs of today's, whatever the project's URLs are, and answers 301
+with the slugs the locations have now (`OldSlugRedirectMiddleware.SEGMENTS`:
+each costs searches over every index, and every segment of a path of a
+thousand was asked). A path begun `//`, which a browser would take for another
+site, is redirected as a path of this one. A slug an earlier pack gave is followed by
 `former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed
 by the number: it is still on the location, or on the one it was merged into,
 and the name in front of it says which object of that number it is. When the
@@ -732,8 +735,10 @@ under the subdomain's place.
 
 The resolver reads the indexes, not the database, so it works with nothing but
 published packs. It needs the OpenSearch settings and Django's default cache,
-in which it keeps each answer — found or not — for
-`LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` seconds, a day by default. What it can
+in which it keeps each answer for `LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` seconds, a
+day by default, and one that found nothing for five minutes at most, so that a
+scanner's junk does not fill the cache for a day. A segment longer than a
+slug can be (255) is none. What it can
 follow depends on what the pack carries: the OSM ids of merged rows (packs
 built before 0.2.0 have none; `locations_repair_merged_ids <country>
 <extract.osm.pbf>` reads them back from the extract, matched by name to where
