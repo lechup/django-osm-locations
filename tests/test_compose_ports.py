@@ -6,6 +6,7 @@ host's firewall.
 import glob
 import os
 import re
+import subprocess
 
 import pytest
 
@@ -48,19 +49,21 @@ def published(path):
     return found
 
 
-def composed():
-    """Every compose file of the checkout."""
-    names = set()
-    for pattern in ('docker-compose*.yml', 'docker-compose*.yaml', 'compose*.yml', 'compose*.yaml'):
-        names.update(os.path.basename(path) for path in glob.glob(os.path.join(ROOT, pattern)))
-    return sorted(names)
+#: The stacks: compose files of the repository. A developer's own beside
+#: them -- docker-compose.yml is ignored by git -- are theirs.
+STACKS = ['docker-compose.local.yml', 'docker-compose.test.yml']
 
 
-def test_the_stacks_are_found():
-    assert {'docker-compose.local.yml', 'docker-compose.test.yml'} <= set(composed())
+def test_the_stacks_are_every_compose_file_of_the_repository():
+    try:
+        tracked = subprocess.run(['git', 'ls-files', '--', '*compose*.y*ml'], cwd=ROOT, capture_output=True,
+                                 text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip('not a git checkout')
+    assert sorted(path for path in tracked if '/' not in path) == STACKS
 
 
-@pytest.mark.parametrize('path', composed())
+@pytest.mark.parametrize('path', STACKS)
 def test_every_port_of_a_stack_is_this_machines_alone(path):
     ports = published(path)
     assert ports

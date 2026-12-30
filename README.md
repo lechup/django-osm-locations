@@ -122,19 +122,12 @@ index: 127.0.0.1 keeps the network out, not this machine's other users, nor a
 page in a browser here -- by DNS rebinding, since OpenSearch does not check
 the `Host` it is asked by. And on Docker before 28 (the docker.io of many
 distributions) it keeps out only what goes through the port: a host on the
-same network can route to the container's own address, unless a rule drops
-new connections to it from elsewhere -- to its address alone: the default
-bridge holds every other plain `docker run`, whose published ports such a
-rule of its whole network would close too:
-
-```bash
-ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' opensearch)
-sudo iptables -I DOCKER-USER -d "$ip/32" ! -s 172.17.0.0/16 \
-  -m conntrack --ctstate NEW -j DROP   # gone after a reboot unless saved
-```
-
-Its address may change when the container is made again: the rule goes with
-it (`sudo iptables -D DOCKER-USER ...` as it was inserted).
+same network can route to the container's own address. Docker 28 or later
+closes that; with an older one keep the trial off networks you do not trust,
+or add a rule of Docker's
+[packet filtering](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
+for the container's address, checked again at every start -- its address on
+the default bridge is given again each time.
 
 Stop the trial cluster when it is not needed (`docker stop opensearch`); one
 that stays needs its security plugin on.

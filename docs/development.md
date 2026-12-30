@@ -51,7 +51,8 @@ around the host's firewall. That keeps the network out, not this machine:
 its other users, and a page in a browser on it -- by DNS rebinding, since
 OpenSearch does not check the `Host` it is asked by -- still reach them. On a
 machine of several users, or browsing the web while the stack runs, stop it
-when it is not needed (`make local-stop`). Its security plugin is off: on, it
+when it is not needed (`make local-stop`, and `make test-down` for the test
+stack). Its security plugin is off: on, it
 needs certificates or a demo admin password, and https and credentials in
 `OPENSEARCH` and `LOCATIONS_OPENSEARCH_CLIENT_KWARGS`, none of which the
 stack sets up.
