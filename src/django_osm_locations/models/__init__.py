@@ -238,3 +238,21 @@ class Address(LocationMergableBase, LocationBase, LocationOSMBase):
                     return pair[1]
         return ""
 
+
+
+class RegistryEdition(models.Model):
+    """
+    The data of a country's register the addresses in this database were
+    added from (registries.Registry.record_edition), by its code: the date
+    they are of, which the export puts in the snapshot's metadata with the
+    registers whose houses it holds, for the pack's NOTICE. Here and not
+    beside the register's file, which the next import of another database
+    replaces.
+    """
+    code = models.CharField(max_length=16, unique=True)
+    data_date = models.DateField()
+    read = models.DateTimeField()
+    url = models.TextField(blank=True, default='')
+
+    def __str__(self):
+        return '{} of {}'.format(self.code, self.data_date)

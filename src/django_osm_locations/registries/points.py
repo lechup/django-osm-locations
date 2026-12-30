@@ -20,6 +20,7 @@ from django.contrib.gis.geos import Point
 from django.db import DatabaseError, connection, transaction
 
 from ..utils.duplicates import SAME_HOUSE_METRES
+from ..utils.recalc_scope import within_reach
 from . import Registry
 
 #: The key a house is paired by: the text lower-cased, with no spaces, dots,
@@ -248,10 +249,10 @@ class PointRegister(Registry):
                 osms, cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES + (('registry_keys',) if cls.NAME_SEPARATOR else ())))
+            if path is not None:
+                # what a pack built of it says it is as of (registries.notice)
+                cls.record_edition(path)
         cls._let_go_of_buffers(buffers)
-        if path is not None:
-            # what a pack built of it says it is as of (registries.notice)
-            cls.record_edition(path, say=say)
         end = datetime.now()
         say('Addresses of {} added: {}, took: {}\n'.format(cls.attribution, end, end - start))
         return added
@@ -509,7 +510,9 @@ class PointRegister(Registry):
         FROM registry_houses p
         CROSS JOIN LATERAL (SELECT ST_Transform(p.g, 4326) AS at) w
         JOIN "locations_street" s
-          ON s.lines && ST_Expand(w.at, 0.002)
+          -- a box of its metres at the house's latitude: one of 0.002 degrees
+          -- held 128 m east and west in Poland, and 72 m in Lapland
+          ON s.lines && {box}
          AND ST_DWithin(s.lines::geography, w.at::geography, {metres})
         WHERE p.street_id <> '' AND s.name <> '' AND NOT s.is_merged{{theirs}}
           AND NOT EXISTS (SELECT 1 FROM registry_pairs x WHERE x.pid = p.id)
@@ -518,7 +521,7 @@ class PointRegister(Registry):
           AND NOT EXISTS (SELECT 1 FROM registry_names n
                           WHERE n.settlement_id = p.settlement_id AND n.street_id = p.street_id)
         GROUP BY p.settlement_id, p.street_id, s.name
-    """.format(metres=BESIDE_METRES)
+    """.format(metres=BESIDE_METRES, box=within_reach('w.at', BESIDE_METRES))
 
     #: Its houses OSM has not, with the name OSM gives their street.
     MISSING = """

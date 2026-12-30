@@ -5,7 +5,6 @@ houses paired by either language, one point for each address, and named.
 import csv
 import gzip
 import io
-import json
 import os
 import zlib
 from datetime import date, datetime
@@ -343,7 +342,7 @@ class TestTheImport:
 
 @pytest.mark.django_db
 class TestItsEdition:
-    def test_noted_once_its_addresses_are_added(self, importer, settings, tmp_path, monkeypatch):
+    def test_noted_in_the_database_with_its_addresses(self, importer, settings, tmp_path):
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         os.makedirs(os.path.dirname(Ryhti.path()))
         write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
@@ -351,95 +350,148 @@ class TestItsEdition:
         os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
         assert Ryhti.edition() is None
         Ryhti.add_addresses(importer, say=lambda *a: None)
-        assert Ryhti.edition()['data_date'] == date(2026, 12, 29)
-        assert Ryhti.edition()['url'] == Ryhti.url
+        assert Ryhti.edition() == {'data_date': date(2026, 12, 29), 'url': Ryhti.url}
 
-
-class TestTheNotice:
-    def test_of_a_pack_without_registers_osms_alone(self, settings, tmp_path):
-        from django_osm_locations.registries import notice
-
-        settings.LOCATIONS_DATA_DIR = str(tmp_path)
-        text = notice('se', 'se-2026-12-30')
-        assert text.startswith('se-2026-12-30: a pack of django-osm-locations')
-        assert 'Open Database License (ODbL) 1.0' in text and 'Added from' not in text
-        assert 'were added from' not in text
-
-    def test_names_each_register_as_its_licence_asks(self, settings, tmp_path):
-        from django_osm_locations.registries import notice
+    def test_not_where_its_addresses_are_not_added(self, importer, settings, tmp_path, monkeypatch):
+        from django_osm_locations.registries.points import PointRegister
 
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         os.makedirs(os.path.dirname(Ryhti.path()))
-        path = write_register(tmp_path, [], mtime=datetime(2026, 12, 29, 6).timestamp())
-        Ryhti.record_edition(path)
-        text = notice('fi', 'fi-{}'.format(date.today()))
+        write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)])
+        os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
+
+        def fails(*args, **kwargs):
+            raise RuntimeError('pairing failed')
+
+        monkeypatch.setattr(PointRegister, '_pair', classmethod(fails))
+        with pytest.raises(RuntimeError):
+            Ryhti.add_addresses(importer, say=lambda *a: None)
+        assert Ryhti.edition() is None
+
+
+class FakeSearch:
+    """A cluster that holds ``houses`` of each register, and a snapshot whose metadata is ``metadata``."""
+
+    def __init__(self, houses=None, metadata=None):
+        self.houses, self.asked = houses or {}, []
+
+        class Snapshots:
+            @staticmethod
+            def get(repository, snapshot):
+                self.asked.append((repository, snapshot))
+                return {'snapshots': [{'snapshot': snapshot, 'metadata': metadata}]}
+
+        self.snapshot = Snapshots()
+
+    def search(self, index, body):
+        self.asked.append((index, body['aggs']['registries']['terms']['field']))
+        return {'aggregations': {'registries': {'buckets': [
+            {'key': code, 'doc_count': count} for code, count in self.houses.items()]}}}
+
+
+@pytest.mark.django_db
+class TestTheExport:
+    def test_says_which_registers_its_houses_come_from_and_of_when(self):
+        from django.utils import timezone
+
+        from django_osm_locations.models import RegistryEdition
+        from django_osm_locations.registries import exported_registries
+
+        RegistryEdition.objects.create(code='RYHTI', data_date=date(2026, 12, 29), read=timezone.now())
+        client = FakeSearch({'RYHTI': 1094393, 'PRG': 3})
+        assert exported_registries(['locations-addresses-fi-1', 'locations-places-fi-1'], client) == {
+            'RYHTI': {'houses': 1094393, 'data_date': '2026-12-29'},
+            'PRG': {'houses': 3, 'data_date': None}}
+        assert client.asked == [('locations-addresses-fi-1,locations-places-fi-1', 'registry')]
+
+    def test_and_says_none_where_it_holds_none(self):
+        from django_osm_locations.registries import exported_registries
+
+        assert exported_registries(['locations-addresses-se-1'], FakeSearch()) == {}
+
+    def test_puts_it_in_the_snapshot(self):
+        from django_osm_locations.registries import snapshot_registries
+
+        held = {'RYHTI': {'houses': 5, 'data_date': '2026-12-29'}}
+        client = FakeSearch(metadata={'version': '0.4.28', 'registries': held})
+        assert snapshot_registries('fi', 'fi-2026-12-30', client=client) == held
+        assert client.asked == [('locations-fi', 'fi-2026-12-30')]
+
+    def test_which_an_earlier_one_did_not(self):
+        from django_osm_locations.registries import snapshot_registries
+
+        assert snapshot_registries('fi', 'fi-2026-12-20', client=FakeSearch(metadata={'version': '0.4.27'})) is None
+        assert snapshot_registries('fi', 'fi-2026-12-20', client=FakeSearch(metadata=None)) is None
+
+
+RYHTI_HELD = {'RYHTI': {'houses': 1094393, 'data_date': '2026-12-29'}}
+
+
+class TestTheNotice:
+    def test_of_a_pack_without_registers_osms_alone(self):
+        from django_osm_locations.registries import notice
+
+        text = notice('se', 'se-2026-12-30')
+        assert text.startswith('se-2026-12-30: a pack of django-osm-locations')
+        assert 'Open Database License (ODbL) 1.0' in text and 'were added from' not in text
+
+    def test_names_each_register_as_its_licence_asks(self):
+        from django_osm_locations.registries import notice
+
+        text = notice('fi', 'fi-2026-12-30', RYHTI_HELD)
         for line in ('Credit: Lähde: Syke Ryhti',
                      'Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), '
                      'https://creativecommons.org/licenses/by/4.0/',
                      'Data: ' + Ryhti.url, 'Data as of: 2026-12-29', 'one point for each address'):
             assert line in text
 
-    def test_without_a_date_where_none_was_noted(self, settings, tmp_path):
-        from django_osm_locations.registries import notice
+    def test_none_its_houses_do_not_come_from(self):
+        from django_osm_locations.registries import credited, notice
 
-        settings.LOCATIONS_DATA_DIR = str(tmp_path)
-        text = notice('pl', 'pl-2026-12-30')
-        assert 'Credit: PRG, GUGiK' in text and 'Data as of' not in text
+        assert 'were added from' not in notice('fi', 'fi-2026-12-30', {})
+        assert credited('fi', {}) == ''
 
-    @staticmethod
-    def noted(read):
-        os.makedirs(os.path.dirname(Ryhti.path()), exist_ok=True)
-        with open(Ryhti.edition_path(), 'w') as file:
-            json.dump({'code': 'RYHTI', 'data_date': '2027-01-04', 'read': read, 'url': Ryhti.url}, file)
+    def test_by_its_country_without_a_date_where_its_snapshot_says_nothing(self):
+        from django_osm_locations.registries import credited, notice
 
-    def test_nor_one_an_import_noted_after_the_pack_was_made(self, settings, tmp_path):
-        from django_osm_locations.registries import notice
+        text = notice('fi', 'fi-2026-12-20')
+        assert 'Credit: Lähde: Syke Ryhti' in text and 'Data as of' not in text
+        assert credited('fi') == credited('fi', RYHTI_HELD)
+        assert 'Credit: PRG, GUGiK' in notice('pl', 'pl-2026-12-30')
 
-        settings.LOCATIONS_DATA_DIR = str(tmp_path)
-        self.noted('2027-01-05T09:00:00')
-        assert 'Data as of' not in notice('fi', 'fi-2026-12-30')
-        assert 'Data as of: 2027-01-04' in notice('fi', 'fi-2027-01-05')
-
-    def test_and_none_made_where_its_licence_asks_for_one(self, settings, tmp_path, monkeypatch):
+    def test_and_none_made_where_its_licence_asks_for_a_date(self, monkeypatch):
         from django_osm_locations.registries import NoticeError, notice
 
-        settings.LOCATIONS_DATA_DIR = str(tmp_path)
         monkeypatch.setattr(Ryhti, 'needs_date', True)
         with pytest.raises(NoticeError, match='Syke Ryhti.*locations_add_registry_addresses finland'):
             notice('fi', 'fi-2026-12-30')
-        self.noted('2027-01-05T09:00:00')
-        with pytest.raises(NoticeError, match='fi-2026-12-30'):
-            notice('fi', 'fi-2026-12-30')
+        with pytest.raises(NoticeError, match='fi-2026-12-30 gives none'):
+            notice('fi', 'fi-2026-12-30', {'RYHTI': {'houses': 5, 'data_date': None}})
+        assert 'Data as of: 2026-12-29' in notice('fi', 'fi-2026-12-30', RYHTI_HELD)
+
+    def test_nor_of_a_register_this_code_does_not_know(self):
+        from django_osm_locations.registries import NoticeError, notice
+
+        with pytest.raises(NoticeError, match='BEV'):
+            notice('at', 'at-2027-01-10', {'BEV': {'houses': 5, 'data_date': '2027-01-02'}})
 
 
 class TestTheNoticeOfAPackPackedAgain:
-    def test_the_one_it_brings(self, settings, tmp_path):
+    def test_the_one_it_brings(self, tmp_path):
         from django_osm_locations.registries import pack_notice
 
-        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
         brought = 'fi-2026-12-30: a pack of django-osm-locations\n\n  Data as of: 2026-12-29\n'
         (tmp_path / 'NOTICE').write_text(brought, encoding='utf-8')
-        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30') == brought
+        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30', {'RYHTI': {'data_date': None}}) == brought
 
-    def test_not_one_of_another_pack(self, settings, tmp_path):
+    def test_not_one_of_another_pack(self, tmp_path):
         from django_osm_locations.registries import notice, pack_notice
 
-        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
         (tmp_path / 'NOTICE').write_text('fi-2026-12-20: a pack of django-osm-locations\n', encoding='utf-8')
-        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30') == notice('fi', 'fi-2026-12-30')
+        assert pack_notice(str(tmp_path), 'fi', 'fi-2026-12-30', RYHTI_HELD) == notice(
+            'fi', 'fi-2026-12-30', RYHTI_HELD)
 
-    def test_nor_where_it_brings_none(self, settings, tmp_path):
+    def test_nor_where_it_brings_none(self, tmp_path):
         from django_osm_locations.registries import notice, pack_notice
 
-        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
         assert pack_notice(str(tmp_path), 'pl', 'pl-2026-12-30') == notice('pl', 'pl-2026-12-30')
-
-
-@pytest.mark.parametrize('name,made', [
-    ('pl-2026-12-17', date(2026, 12, 17)), ('us-ca-2026-10-18', date(2026, 10, 18)),
-    ('pl-2026-13-01', None), ('pl', None), ('', None),
-])
-def test_a_packs_date_as_its_name_says(name, made):
-    from django_osm_locations.registries import pack_date
-
-    assert pack_date(name) == made

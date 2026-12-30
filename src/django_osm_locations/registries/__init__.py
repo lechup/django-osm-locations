@@ -17,9 +17,7 @@ addresses once OSM's are written; ``locations_add_registry_addresses`` adds
 them again to a database already imported. LOCATIONS_REGISTRY_ADDRESSES =
 False leaves every register out.
 """
-import json
 import os
-import re
 from datetime import date, datetime
 
 from django.conf import settings
@@ -85,45 +83,40 @@ class Registry:
         return datetime.fromtimestamp(os.path.getmtime(path)).date()
 
     @classmethod
-    def edition_path(cls):
-        return cls.path() + '.edition.json'
+    def record_edition(cls, path):
+        """
+        Note in the database what of it its addresses there were added from,
+        the date of its data (RegistryEdition): the export puts it in the
+        snapshot's metadata (exported_registries), for the pack's NOTICE.
+        With the addresses, in their transaction: the date of the data the
+        database holds, whatever another import reads after.
+        """
+        from django.utils import timezone
 
-    @classmethod
-    def record_edition(cls, path, say=print):
-        """
-        Note what of it the import added addresses from, beside the file: a
-        pack's NOTICE says so, made after the database it was added to is
-        gone. Written whole or not at all; where it cannot be, said, and the
-        addresses added stay.
-        """
+        from ..models import RegistryEdition
+
         try:
             day = cls.data_date(path)
         except Exception:
             # a file it cannot tell the date of: the day it was downloaded
             day = Registry.data_date(path)
-        record = {'code': cls.code, 'data_date': day.isoformat(),
-                  'read': datetime.now().isoformat(timespec='seconds'), 'url': cls.url}
-        new = cls.edition_path() + '.new'
-        try:
-            with open(new, 'w') as file:
-                json.dump(record, file)
-            os.replace(new, cls.edition_path())
-        except OSError as exc:
-            say('  the date of its data could not be noted for the NOTICE of its pack: {}'.format(exc))
+        RegistryEdition.objects.update_or_create(
+            code=cls.code, defaults={'data_date': day, 'read': timezone.now(), 'url': cls.url})
 
     @classmethod
     def edition(cls):
         """
-        What record_edition noted: ``{'data_date': date, 'read': datetime,
-        ...}``, or None where it noted nothing.
+        What record_edition noted in this database: ``{'data_date': date,
+        'url': ...}``, or None where it noted nothing, or the database has no
+        such table (repair-packs.sh opens one with no tables at all).
         """
+        from django.db import DatabaseError
+
+        from ..models import RegistryEdition
+
         try:
-            with open(cls.edition_path()) as file:
-                record = json.load(file)
-            record['data_date'] = date.fromisoformat(record['data_date'])
-            record['read'] = datetime.fromisoformat(record['read'])
-            return record
-        except (OSError, ValueError, KeyError, TypeError):
+            return RegistryEdition.objects.filter(code=cls.code).values('data_date', 'url').first()
+        except DatabaseError:
             return None
 
     @classmethod
@@ -187,17 +180,42 @@ def registers_of(token):
     return [registry for _code, registry in sorted(found.items())]
 
 
-#: A pack's name ends in the day it was made: pl-2026-12-17, us-ca-2026-10-18.
-PACK_DATE = re.compile(r'-(\d{4}-\d{2}-\d{2})$')
+def exported_registries(indexes, client):
+    """
+    What the export of ``indexes`` puts in its snapshot's metadata of the
+    registers its addresses were added from: ``{code: {'houses': n,
+    'data_date': '2026-12-29' or None}}``, by the houses of each in the
+    indexes, and the date of their data as this database noted it
+    (Registry.edition). A pack says so of its own data, which neither its
+    country's importer nor a later import on the machine can.
+    """
+    found = client.search(index=','.join(indexes), body={
+        'size': 0, 'aggs': {'registries': {'terms': {'field': 'registry', 'size': 100}}}})
+    every = known()
+    held = {}
+    for bucket in found.get('aggregations', {}).get('registries', {}).get('buckets', []):
+        registry = every.get(bucket['key'])
+        edition = registry.edition() if registry is not None else None
+        held[bucket['key']] = {'houses': bucket['doc_count'],
+                               'data_date': edition['data_date'].isoformat() if edition else None}
+    return held
 
 
-def pack_date(name):
-    """The day the pack ``name`` was made, as its name says; None where it says none."""
-    found = PACK_DATE.search(name or '')
-    try:
-        return date.fromisoformat(found.group(1)) if found else None
-    except ValueError:
-        return None
+def snapshot_registries(token, name, client=None):
+    """
+    The registers the snapshot ``name`` of ``token`` says its data hold
+    (exported_registries), from its metadata in the cluster; None where it
+    says nothing, exported before it did.
+    """
+    from ..search.client import get_client
+    from ..search.snapshots import repository_for
+
+    client = client or get_client()
+    repository, _ = repository_for(token)
+    found = client.snapshot.get(repository=repository, snapshot=name)
+    metadata = ((found.get('snapshots') or [{}])[0].get('metadata')) or {}
+    registries = metadata.get('registries')
+    return registries if isinstance(registries, dict) else None
 
 
 #: What every pack says first: what it is derived from, and its licence.
@@ -215,30 +233,46 @@ class NoticeError(Exception):
     """A pack's NOTICE that cannot say what its licences ask it to."""
 
 
-def notice(token, name):
+def pack_registers(token, registries=None):
+    """
+    ``[(registry, date of its data or None)]`` of a pack of ``token``: those
+    whose houses its snapshot says it holds (snapshot_registries), with the
+    dates it gives; where it says nothing, those its country's import adds
+    addresses from, with none -- credited rather than left out unsaid.
+    NoticeError where it holds a register this code does not know.
+    """
+    if registries is None:
+        return [(registry, None) for registry in registers_of(token)]
+    every = known()
+    found = []
+    for code in sorted(registries):
+        registry = every.get(code)
+        if registry is None:
+            raise NoticeError('the pack holds houses of {}, a register this code does not know: '
+                              'pack it with the code that built it'.format(code))
+        day = (registries[code] or {}).get('data_date')
+        found.append((registry, date.fromisoformat(day) if day else None))
+    return found
+
+
+def notice(token, name, registries=None):
     """
     The NOTICE of the pack ``name`` of ``token``: OSM's attribution, and for
-    each register its import adds addresses from the credit its licence asks
-    for word for word, the licence, where its data are, what was done with
-    them, and the date of the data the import read (Registry.edition), where
-    it noted one. Not one noted after the day the pack was made, which is
-    another import's, of other data. NoticeError where a register's licence
-    asks for a date and there is none.
+    each register it holds houses of (pack_registers) the credit its licence
+    asks for word for word, the licence, where its data are, what was done
+    with them, and the date of its data, where the snapshot gives one.
+    NoticeError where a register's licence asks for a date and there is none.
     """
     text = OSM_NOTICE.format(name=name)
-    found = registers_of(token)
+    found = pack_registers(token, registries)
     if not found:
         return text
-    made = pack_date(name)
     text += '\nAddresses OpenStreetMap does not have were added from:\n'
-    for registry in found:
-        edition = registry.edition()
-        if edition is not None and made is not None and edition['read'].date() > made:
-            edition = None
-        if edition is None and registry.needs_date:
+    for registry, day in found:
+        if day is None and registry.needs_date:
             raise NoticeError(
-                '{} asks for the date of its data, and no import on this machine noted the date of the data of {}: '
-                'the import notes it as it adds the addresses (locations_import, '
+                '{} asks for the date of its data, and {} gives none: the export puts it in the snapshot '
+                'from the database its addresses were added to, which noted it (locations_import, '
                 'or locations_add_registry_addresses {})'.format(
                     registry.attribution, name, ' or '.join(importers_of(token)) or token))
         lines = ['', registry.title or registry.attribution,
@@ -246,21 +280,21 @@ def notice(token, name):
                  '  Licence: {}'.format(registry.licence) + (', {}'.format(registry.licence_url)
                                                              if registry.licence_url else ''),
                  '  Data: {}'.format(registry.url)]
-        if edition is not None:
-            lines.append('  Data as of: {}'.format(edition['data_date'].isoformat()))
+        if day is not None:
+            lines.append('  Data as of: {}'.format(day.isoformat()))
         lines.append('  Changes: {}'.format(registry.changes))
         text += '\n'.join(lines) + '\n'
     return text
 
 
-def pack_notice(directory, token, name):
+def pack_notice(directory, token, name, registries=None):
     """
     The NOTICE of the pack ``name`` made of the snapshot in ``directory``:
     the one it brings where it was unpacked there to be packed again
-    (repair-packs.sh), which says what it said of the data, whatever was
-    imported since; otherwise notice(). Not one of another pack -- one
-    loaded to be judged against this, or one before it --, which names
-    another on its first line.
+    (repair-packs.sh), which says what it said of the data, with the dates
+    the export of a database gave, which the export of a repair has not;
+    otherwise notice(). Not one of another pack -- one loaded to be judged
+    against this, or one before it --, which names another on its first line.
     """
     try:
         with open(os.path.join(directory, 'NOTICE'), encoding='utf-8') as file:
@@ -269,16 +303,17 @@ def pack_notice(directory, token, name):
         text = ''
     if text.startswith(OSM_NOTICE.format(name=name).split('\n', 1)[0] + '\n'):
         return text
-    return notice(token, name)
+    return notice(token, name, registries)
 
 
-def credited(token):
+def credited(token, registries=None):
     """
     What the release notes of a pack of ``token`` -- pl, us-ca -- say of the
-    registers its country's import adds addresses from: '' where it adds
-    none. By the country and not by a database, which a pack is made long
-    after, or from another country's: a licence's credit is not left to
-    what happens to be there to ask.
+    registers it holds houses of (pack_registers): '' where it holds none.
+    Where its snapshot does not say, those its country's import adds
+    addresses from, and not those a database happens to hold, which a pack
+    is made long after, or from another country's: a licence's credit is not
+    left to what happens to be there to ask.
     """
     return '\n'.join('Addresses OSM does not have from {}: {}.'.format(registry.attribution, registry.url)
-                     for registry in registers_of(token))
+                     for registry, _day in pack_registers(token, registries))

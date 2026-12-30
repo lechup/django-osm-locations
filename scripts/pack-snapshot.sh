@@ -88,11 +88,23 @@ NAME=$(basename "$SOURCE")
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 REGISTERS=$(DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings} "${PYTHON:-python3}" -c 'import sys, django; django.setup()
-from django_osm_locations.registries import credited, pack_notice
-text = pack_notice(sys.argv[4], sys.argv[1], sys.argv[2])
-with open(sys.argv[3], "w", encoding="utf-8") as file:
+from django_osm_locations.registries import credited, pack_notice, snapshot_registries
+token, name, out, source = sys.argv[1:5]
+# what its snapshot says of its registers, in the cluster it was exported to
+try:
+    found = snapshot_registries(token, name)
+except Exception as exc:
+    found = None
+    print("{}: its registers could not be read from the cluster ({}), credited by its country, "
+          "with no dates".format(name, exc), file=sys.stderr)
+else:
+    if found is None:
+        print("{}: its snapshot does not say which registers its houses come from, credited by "
+              "its country, with no dates".format(name), file=sys.stderr)
+text = pack_notice(source, token, name, found)
+with open(out, "w", encoding="utf-8") as file:
     file.write(text)
-print(credited(sys.argv[1]))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/NOTICE" "$SOURCE") || {
+print(credited(token, found))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/NOTICE" "$SOURCE") || {
     echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, or write its NOTICE:" >&2
     echo "run it with the PYTHON of the checkout that built it" >&2
     exit 1

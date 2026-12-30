@@ -506,9 +506,14 @@ OSM's attribution and licence, and for each register the credit its licence
 asks for word for word, the licence, where its data are, what was done with
 them — only the houses OSM has not added, named as OSM names their street,
 and its postcodes given to OSM's houses without one — and the date of its
-data. The date is the one the last import on the machine that packs it read
-and noted (`registries/<file>.edition.json` in `LOCATIONS_DATA_DIR`), not one
-an import noted after the day the pack was made, which is of other data; a
-register whose licence asks for it is not packed without one. A pack packed
-again (`repair-packs.sh`) keeps the `NOTICE` it brings, which says what it
-said of the data, whatever was imported since.
+data. Which registers, and the dates, the snapshot says of its own data:
+`locations_export_snapshot` puts in its metadata the registers whose houses
+its indexes hold, and the date of their data the import noted in the
+database it was exported from (`RegistryEdition`), not what was imported on
+the machine since; `pack-snapshot.sh` reads them from the cluster. A
+snapshot that says nothing of them, exported by an earlier version or from a
+cluster that cannot be asked, credits the registers its country's import
+adds addresses from, with no date; a register whose licence asks for the
+date is not packed without one. A pack packed again (`repair-packs.sh`),
+whose export has no database to give the dates, keeps the `NOTICE` it
+brings.

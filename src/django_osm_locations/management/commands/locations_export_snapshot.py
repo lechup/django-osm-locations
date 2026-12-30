@@ -8,6 +8,7 @@ all of it for anyone who only wants to search.
 """
 from django.core.management.base import BaseCommand, CommandError
 
+from ...registries import exported_registries
 from ...search.client import get_client, get_index_prefix
 from ...search.snapshots import (
     DEFAULT_REPOSITORY_PATH,
@@ -90,6 +91,9 @@ class Command(BaseCommand):
 
         # what built it travels inside it, for the loader to check
         metadata = pack_metadata()
+        # and the registers its houses were added from, with the date of
+        # their data as this database noted it, for the pack's NOTICE
+        metadata['registries'] = exported_registries(indexes, client)
         state = create(
             name, indexes, client=client, repository=repository,
             on_progress=report if options.get('verbosity', 1) > 1 else None,

@@ -475,8 +475,9 @@ it after, unless it runs inside its caller's transaction.
 Ryhti's file, a gzip of 350 MB Syke makes each morning, is read as it is.
 A point with no position is left out, and counted, as is one of Ryhti's with
 no number or street. The date of the data the import read, PRG's in its zip
-and Ryhti's in its gzip, is noted beside the file, for the pack's `NOTICE`
-(see [The data's licence](packs.md#the-datas-licence)).
+and Ryhti's in its gzip, is noted in the database with the addresses
+(`RegistryEdition`), and the export puts it in the snapshot, for the pack's
+`NOTICE` (see [The data's licence](packs.md#the-datas-licence)).
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.
