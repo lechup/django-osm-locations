@@ -145,6 +145,10 @@ class FakeClient:
         self.snapshot.transport = self.transport
         self.cluster = FakeCluster(healths)
 
+    def search(self, index, body):
+        """Houses of no register: the export asks which it holds (registries.exported_registries)."""
+        return {'aggregations': {'registries': {'buckets': []}}}
+
 
 ALIASES = {
     'locations-streets': ['locations-streets-pl-20260101', 'locations-streets-dk-20260101'],
@@ -941,6 +945,8 @@ class TestWhatBuiltThePack:
         assert body['metadata']['package'] == 'django-osm-locations'
         assert body['metadata']['version'] == __version__
         assert body['metadata']['loads_with'] == PACKS_LOAD_WITH
+        # and the registers its houses come from: of these, none
+        assert body['metadata']['registries'] == {}
 
     def test_a_snapshot_without_metadata_asks_for_none(self):
         client = FakeClient()

@@ -15,6 +15,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.db.models.expressions import RawSQL
 
+from ..registries import registry_editions
 from ..utils.progress import progress
 from .client import get_client, get_index_prefix
 from .indexes import INDEXES
@@ -168,7 +169,13 @@ class Reindexer:
         return int(self.client.count(index=self.alias)['count'])
 
     def create(self):
-        self.client.indices.create(index=self.index_name, body=self.index.body())
+        body = self.index.body()
+        # the dates of the registers' data its rows were added from, to go
+        # with it into its snapshot, for the pack's NOTICE
+        editions = registry_editions()
+        if editions:
+            body['mappings']['_meta'] = {'registries': editions}
+        self.client.indices.create(index=self.index_name, body=body)
         return self.index_name
 
     def _batches(self, total=None):

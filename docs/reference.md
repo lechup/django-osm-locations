@@ -24,7 +24,7 @@ needs one, as the last column says.
 | `LOCATIONS_SHOW_PROGRESS` | `None`: when stderr is a terminal | draw progress bars always (`True`) or never (`False`) |
 | `LOCATIONS_LAND_POLYGONS_TABLE` | `None` | the table of land polygons the clip reads and `locations_load_land_polygons` writes; needed to clip borders |
 | `LOCATIONS_WIKIDATA_POPULATION` | `True` | `False` turns off the Wikidata population step of `locations_recalculate_all` |
-| `LOCATIONS_REGISTRY_ADDRESSES` | `True` | `False` leaves out the addresses a country's register adds, Poland's PRG (see [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)) |
+| `LOCATIONS_REGISTRY_ADDRESSES` | `True` | `False` leaves out the addresses a country's register adds, Poland's PRG and Finland's Ryhti (see [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)) |
 
 The package also reads `DEBUG` (the long commands turn Django's query log off
 when it is on), `MIDDLEWARE` (the subdomain middleware asks the old-slug

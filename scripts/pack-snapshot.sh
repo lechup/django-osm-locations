@@ -77,26 +77,49 @@ if [ -n "$WHEELS" ] && ! ldconfig -p 2>/dev/null | grep -q 'libgdal\.so'; then
     export GEOS_LIBRARY_PATH=${GEOS_LIBRARY_PATH:-$(ls "$WHEELS"/shapely.libs/libgeos_c*.so* 2>/dev/null | head -1)}
     export LD_LIBRARY_PATH=$WHEELS/shapely.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 fi
+PARENT=$(dirname "$SOURCE")
+NAME=$(basename "$SOURCE")
+# The pack's NOTICE: OSM's attribution, and each register's credit, licence,
+# data and their date, as their licences ask. Inside the pack, where it is
+# unpacked, and beside its parts; written here and not in the snapshot's
+# directory, which is the cluster's. One the directory holds, of a pack
+# unpacked there, is left out of the tar
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
 REGISTERS=$(DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings} "${PYTHON:-python3}" -c 'import sys, django; django.setup()
-from django_osm_locations.registries import credited
-print(credited(sys.argv[1]))' "$COUNTRY_TOKEN") || {
-    echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, for the notes' credit:" >&2
+from django_osm_locations.registries import credited, notice, snapshot_registries
+token, name, out = sys.argv[1:4]
+# what its snapshot says of its registers, in the cluster it was exported to
+try:
+    found = snapshot_registries(token, name)
+except Exception as exc:
+    found = None
+    print("{}: its registers could not be read from the cluster ({}), credited by its country, "
+          "with no dates".format(name, exc), file=sys.stderr)
+else:
+    if found is None:
+        print("{}: its snapshot does not say which registers its houses come from, credited by "
+              "its country, with no dates".format(name), file=sys.stderr)
+text = notice(token, name, found)
+with open(out, "w", encoding="utf-8") as file:
+    file.write(text)
+print(credited(token, found))' "$COUNTRY_TOKEN" "$SNAPSHOT" "$STAGE/NOTICE") || {
+    echo "could not tell which registers $COUNTRY_TOKEN's addresses come from, or write its NOTICE:" >&2
     echo "run it with the PYTHON of the checkout that built it" >&2
     exit 1
 }
-
-PARENT=$(dirname "$SOURCE")
-NAME=$(basename "$SOURCE")
 
 rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT"
 
 echo "packing $SOURCE"
-tar -C "$PARENT" -cf - "$NAME" \
+tar -C "$PARENT" --exclude="$NAME/NOTICE" -cf - "$NAME" -C "$STAGE" NOTICE \
+        --transform "s,^NOTICE\$,$NAME/NOTICE," \
     | gzip -6 \
     | split -b "$PART_SIZE" -d -a 2 - "$OUTPUT/$SNAPSHOT.tar.gz.part"
 
 ( cd "$OUTPUT" && sha256sum "$SNAPSHOT".tar.gz.part* > SHA256SUMS )
+cp "$STAGE/NOTICE" "$OUTPUT/NOTICE"
 
 # What built it, for the notes: the same code that exported it, as the pack's
 # own metadata says (locations_import_snapshot --list shows that too).
@@ -125,4 +148,7 @@ Countries merge: load another one afterwards and both are searched together.
 Derived from OpenStreetMap data and published under the Open Database
 License. © OpenStreetMap contributors.${REGISTERS:+
 $REGISTERS}
+
+NOTICE, beside the parts and inside the pack, gives the licences and credits
+of its data.
 NOTES
