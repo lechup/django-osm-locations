@@ -6,6 +6,7 @@ host's firewall.
 import glob
 import os
 import re
+import shlex
 import subprocess
 
 import pytest
@@ -65,6 +66,13 @@ def test_the_stacks_are_every_compose_file_of_the_repository():
 
 
 @pytest.mark.parametrize('path', STACKS)
+def test_and_of_no_file_besides(path):
+    # what extends or includes another file publishes that file's ports too
+    text = open(os.path.join(ROOT, path)).read()
+    assert not re.search(r'^\s*(?:extends|include)\s*:', text, re.MULTILINE), path
+
+
+@pytest.mark.parametrize('path', STACKS)
 def test_every_port_of_a_stack_is_this_machines_alone(path):
     ports = published(path)
     assert ports
@@ -72,12 +80,35 @@ def test_every_port_of_a_stack_is_this_machines_alone(path):
         assert port.startswith('${LOCATIONS_BIND:-127.0.0.1}:'), port
 
 
+def words_of(line):
+    """
+    A line's commands, each its words, as a shell splits them: at ;, &&,
+    || and | outside quotes. Words lose the quotes, and the commas and
+    brackets of a list of arguments. A line no shell would read (a quote
+    unclosed, of prose) is split at spaces and those.
+    """
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split, lexer.commenters = True, ''
+        tokens = list(lexer)
+    except ValueError:
+        tokens = re.findall(r'[^\s\'"]+|[;|&]+', line)
+    command = []
+    for token in tokens:
+        if re.fullmatch(r'[;|&]+', token):
+            if command:
+                yield command
+            command = []
+            continue
+        command += [word for word in re.split(r'[,\[\]()]+', token) if word]
+    if command:
+        yield command
+
+
 def commands(text):
     """
     The commands of a text, each its words: lines continued by a backslash,
-    and a YAML folded scalar's (run: >, options: >-), joined; split at ;,
-    &&, || and |. Words are what is between spaces, quotes, commas and
-    brackets -- of a list of arguments too.
+    and a YAML folded scalar's (run: >, options: >-), joined.
     """
     text = text.replace('\\\n', ' ')
     lines, folded = [], None
@@ -91,16 +122,21 @@ def commands(text):
         if re.fullmatch(r'\s*(?:-\s+)?[\w-]+:\s*>[-+]?\s*', line):
             folded = indent
     for line in lines:
-        for command in re.split(r';|&&|\|\|?', line):
-            words = re.findall(r'[^\s\'",\[\]()]+', command)
-            if words:
-                yield words
+        options = None
+        for words in words_of(line):
+            # a service's options are of one line, its ||s quoted or not
+            if words[0] == 'options:' or options is not None:
+                options = (options or []) + words
+                continue
+            yield words
+        if options:
+            yield options
 
 
 def containers(text):
     """The commands of a text that run a container, and a service's options."""
     for words in commands(text):
-        runs = any(word in ('docker', 'podman') for word in words) and any(
+        runs = any(re.search(r'(?:^|[^\w])(?:docker|podman)$', word, re.I) for word in words) and any(
             word in ('run', 'create') for word in words)
         if runs or words[0] == 'options:':
             yield words
@@ -109,14 +145,14 @@ def containers(text):
 def run_published(text):
     """
     What a text's containers publish with -p or --publish, however written:
-    grouped (-dp), attached (-p9200:9200, --publish=), across lines, in a
-    list of arguments, of no host's address (-p 9200, -p $PORT:9200, every
+    grouped (-dp), attached (-p9200:9200, -p=, --publish=), across lines, in
+    a list of arguments, of no host's address (-p 9200, -p $PORT:9200, every
     interface's). A -p of another program's (mkdir -p, psql -p) is not one.
     """
     found = []
     for words in containers(text):
         for at, word in enumerate(words):
-            flag = re.fullmatch(r'-[a-zA-Z]*p(.*)', word) or re.fullmatch(r'--publish(?:=(.*))?', word)
+            flag = re.fullmatch(r'-[a-zA-Z]*p=?(.*)', word) or re.fullmatch(r'--publish(?:=(.*))?', word)
             if not flag:
                 continue
             value = flag.group(1) or (words[at + 1] if at + 1 < len(words) else '')
@@ -129,19 +165,34 @@ def the_whole_host(text):
     """Whether a text's containers publish every port they have, or are given the host's network."""
     for words in containers(text):
         for at, word in enumerate(words):
-            if re.fullmatch(r'-[a-zA-Z]*P[a-zA-Z]*|--publish-all|--net(?:work)?=host', word):
+            if re.fullmatch(r'(?:-[a-zA-Z]*P[a-zA-Z]*|--publish-all)(?:=true)?|--net(?:work)?=host', word):
                 return True
-            if word in ('--net', '--network') and words[at + 1:at + 2] == ['host']:
+            if word in ('--net', '--network', '--net=', '--network=') and words[at + 1:at + 2] == ['host']:
                 return True
     return False
 
 
 def running():
-    """What can run a container: the workflows, the scripts, the Makefile -- and what the docs say to run."""
-    paths = glob.glob(os.path.join(ROOT, '.github', 'workflows', '*'))
-    paths += [path for path in glob.glob(os.path.join(ROOT, 'scripts', '*')) if os.path.isfile(path)]
-    paths += glob.glob(os.path.join(ROOT, 'docs', '*.md'))
-    return paths + [os.path.join(ROOT, 'Makefile'), os.path.join(ROOT, 'README.md')]
+    """
+    What can run a container: every text file git tracks -- the workflows,
+    the scripts, the Makefile, the tests, what the docs say to run -- but
+    this one, whose examples are what it refuses.
+    """
+    try:
+        tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True,
+                                 check=True).stdout.decode().split('\0')
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip('not a git checkout')
+    for name in tracked:
+        path = os.path.join(ROOT, name)
+        if not name or os.path.abspath(path) == os.path.abspath(__file__) or not os.path.isfile(path):
+            continue
+        if os.path.getsize(path) > 2 ** 20:
+            continue
+        with open(path, 'rb') as file:
+            head = file.read(8192)
+        if b'\0' not in head:
+            yield path
 
 
 def test_and_the_runners_opensearch_too():
@@ -172,6 +223,11 @@ def test_and_whatever_else_runs_a_container():
     ('docker run -d -p 9200 img', ['9200']),
     ('docker run -p "$PORT:9200" img', ['$PORT:9200']),
     ('docker run -p 9200/udp img', ['9200/udp']),
+    ('docker run -d -p=9200:9200 img', ['9200:9200']),
+    ('"$DOCKER" run -p 9200:9200 img', ['9200:9200']),
+    # after a quoted operator, of a service's options or a command's arguments
+    ('options: >-\n  --health-cmd "curl -fs x || exit 1"\n  -p 9300:9300\n', ['9300:9300']),
+    ('docker run -e "X=a;b" -p 9200:9200 img', ['9200:9200']),
     # what is no container's
     ('mkdir -p /mnt/snapshots && systemd-run -p MemoryMax=4G x', []),
     ('docker run -d img\npsql -h 127.0.0.1 -p 55433 -U x', []),
@@ -185,7 +241,10 @@ def test_a_docker_run_is_read_however_written(text, ports):
 @pytest.mark.parametrize('text', ['docker run -d -P img', 'docker run --publish-all img',
                                   'docker run --net=host img', 'docker run --network host img',
                                   'docker run -dP img', 'docker run -d \\\n  -P img',
-                                  'options: >-\n  --network host\n'])
+                                  'options: >-\n  --network host\n',
+                                  'docker run --network="host" img', 'docker run --publish-all=true img',
+                                  'docker run -P=true img',
+                                  'options: >-\n  --health-cmd "curl x || exit 1"\n  --network host\n'])
 def test_and_the_whole_host_is_seen(text):
     assert the_whole_host(text)
 
