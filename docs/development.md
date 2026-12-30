@@ -98,18 +98,19 @@ made again -- in the `DOCKER-USER` chain: what is routed to a container goes
 through `FORWARD`, which a rule of ufw's or of `INPUT` never sees.
 
 ```bash
-# the subnet of each stack's network -- there while its containers are
-# stopped too: <project>_default, of the project Compose names it (the
-# test stack's of the checkout's directory, or COMPOSE_PROJECT_NAME; one
-# started with -p foo: docker compose -p foo -f "$f" config)
+# each stack's network -- there while its containers are stopped too:
+# <project>_default, of the project Compose names it (the test stack's of
+# the checkout's directory, or COMPOSE_PROJECT_NAME; one started with -p
+# foo: docker compose -p foo -f "$f" config). New connections to its
+# subnet from elsewhere dropped, the replies to the containers' own let
+# by -- added once, however often this is run
 for f in docker-compose.local.yml docker-compose.test.yml; do
   n="$(docker compose -f "$f" config | sed -n 's/^name: //p')_default"
-  echo "$n $(docker network inspect "$n" -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}')"
+  s="$(docker network inspect "$n" -f '{{(index .IPAM.Config 0).Subnet}}')" || continue
+  rule="-d $s ! -s $s -m conntrack --ctstate NEW -j DROP"
+  sudo iptables -C DOCKER-USER $rule 2>/dev/null || sudo iptables -I DOCKER-USER $rule
+  echo "$n: $s"
 done
-# one a subnet: new connections from elsewhere dropped, the replies to the
-# containers' own let by -- added once, however often this is run
-rule="-d 172.20.0.0/16 ! -s 172.20.0.0/16 -m conntrack --ctstate NEW -j DROP"
-sudo iptables -C DOCKER-USER $rule 2>/dev/null || sudo iptables -I DOCKER-USER $rule
 ```
 
 Such a rule closes what `LOCATIONS_BIND=0.0.0.0` opens too, and is gone
@@ -117,15 +118,21 @@ after a reboot unless saved (`iptables-save`, or the distribution's own). It
 is a subnet's, not a stack's: a `down` (`make test-down`, `make test-reset`,
 `make local-down`, `make local-reset`) removes the stack's network, and
 Docker may give that subnet to another project's next, whose published
-ports the rule would close, while the stack's new one has none. After a
-`down` and `up`, delete it, every copy --
-`while sudo iptables -D DOCKER-USER $rule 2>/dev/null; do :; done` -- and
-add it again for the subnet the loop prints.
+ports the rule would close, while the stack's new one has none. Before the
+next `up`, delete the old subnet's rule, as it is listed, and every copy of
+it; after the `up`, run the loop again:
+
+```bash
+sudo iptables -S DOCKER-USER     # -A DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 ...
+sudo iptables -D DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 -m conntrack --ctstate NEW -j DROP
+```
 
 The scripts and the examples reach OpenSearch at `127.0.0.1`, not
 `localhost`: curl tries `::1` first, which Docker no longer holds, and
 another program listening there -- an ssh tunnel to a server's cluster --
-would get their requests, the deletes too.
+would get their requests, the deletes too. A copy of a script made before
+this, one a long run of its own reads, still says `localhost`: copy it
+again before the stack is made again on 127.0.0.1.
 
 ```bash
 make local-up                      # persistent PostGIS + OpenSearch
