@@ -74,7 +74,8 @@ another worktree, an old branch -- that runs `up` (`make shell`, `make
 dbshell`, `make country-db`) recreates them on every interface again, and
 restarts them. Bring it up only from checkouts that have this. The test
 stack's project is named after the checkout's directory (`locations` here,
-so `locations-postgis-1`): each checkout has its own, on the same ports.
+so `locations-postgis-1`) unless `-p` or `COMPOSE_PROJECT_NAME` named it
+otherwise: each checkout has its own, on the same ports.
 
 127.0.0.1 is only what Docker publishes on the host. Docker Engine before 28
 let a machine of the same network route to a container's own address on its
@@ -85,12 +86,19 @@ through `FORWARD`, which a rule of ufw's or of `INPUT` never sees.
 
 ```bash
 # the subnet of each running container of both stacks, from this checkout
+# (with the -p or COMPOSE_PROJECT_NAME a stack was started with, if any)
 for c in $(docker compose -f docker-compose.local.yml ps -q) \
          $(docker compose -f docker-compose.test.yml ps -q); do
   docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}}{{end}}' "$c"
 done
-sudo iptables -I DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 -j DROP   # one a subnet
+# one a subnet: new connections from elsewhere dropped, the replies to the
+# containers' own let by
+sudo iptables -I DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 \
+  -m conntrack --ctstate NEW -j DROP
 ```
+
+Such a rule closes what `LOCATIONS_BIND=0.0.0.0` opens too, and is gone
+after a reboot unless saved (`iptables-save`, or the distribution's own).
 
 The scripts and the examples reach OpenSearch at `127.0.0.1`, not
 `localhost`: curl tries `::1` first, which Docker no longer holds, and

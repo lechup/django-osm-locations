@@ -175,8 +175,8 @@ The export writes into the repository `locations-pl`, `<root>/pl`, and the
 pack script refuses a directory holding more than one snapshot. Where that
 repository still holds one (an earlier export, or the pack loaded from it),
 delete it first through the cluster, not by its files:
-`curl -XDELETE localhost:9200/_snapshot/locations-pl/pl-2026-12-17`
-(`curl localhost:9200/_snapshot/locations-pl/_all` lists them). That deletes
+`curl -XDELETE 127.0.0.1:9200/_snapshot/locations-pl/pl-2026-12-17`
+(`curl 127.0.0.1:9200/_snapshot/locations-pl/_all` lists them). That deletes
 its files, not the indexes restored from it.
 
 `--former-slugs` is the dump of the pack the build replaces, where there is

@@ -18,10 +18,12 @@ def get_hosts():
     Where OpenSearch lives.
 
     ``LOCATIONS_OPENSEARCH_HOSTS`` is a list of host dicts or URLs, e.g.
-    ``['http://localhost:9200']``.
+    ``['http://127.0.0.1:9200']``, the default: not localhost, which is tried
+    as ::1 first, where Docker's 127.0.0.1 publishing holds nothing and
+    another program -- a tunnel to another cluster -- may listen.
     """
     hosts = getattr(settings, 'LOCATIONS_OPENSEARCH_HOSTS', None)
-    return list(hosts) if hosts else ['http://localhost:9200']
+    return list(hosts) if hosts else ['http://127.0.0.1:9200']
 
 
 def get_index_prefix():

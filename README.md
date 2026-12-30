@@ -79,7 +79,7 @@ DATABASES = {
     }
 }
 
-LOCATIONS_OPENSEARCH_HOSTS = ["http://localhost:9200"]
+LOCATIONS_OPENSEARCH_HOSTS = ["http://127.0.0.1:9200"]
 ```
 
 ```python
