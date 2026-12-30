@@ -117,6 +117,12 @@ docker run -d --name opensearch -p 127.0.0.1:9200:9200 \
     opensearchproject/opensearch:2.18.0
 ```
 
+With its security plugin off, whoever reaches it can read or delete every
+index: 127.0.0.1 keeps the network out, not this machine's other users, nor a
+page in a browser here -- by DNS rebinding, since OpenSearch does not check
+the `Host` it is asked by. Stop the trial cluster when it is not needed
+(`docker stop opensearch`); one that stays needs its security plugin on.
+
 Download the pack, check it, unpack it, and load it:
 
 ```bash

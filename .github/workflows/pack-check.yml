@@ -97,7 +97,7 @@ jobs:
             -e DISABLE_INSTALL_DEMO_CONFIG=true -e "OPENSEARCH_JAVA_OPTS=-Xms3g -Xmx3g" \
             -e path.repo=/snapshots --ulimit nofile=65536:65536 \
             -v /mnt/snapshots:/snapshots opensearchproject/opensearch:2.18.0
-          timeout 300 bash -c 'until curl -fsS http://localhost:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
+          timeout 300 bash -c 'until curl -fsS http://127.0.0.1:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
       - name: The old pack, then the new one
         # the token for the releases' downloads, which the script hands to gh
         env:

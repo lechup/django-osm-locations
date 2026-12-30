@@ -51,7 +51,10 @@ around the host's firewall. That keeps the network out, not this machine:
 its other users, and a page in a browser on it -- by DNS rebinding, since
 OpenSearch does not check the `Host` it is asked by -- still reach them. On a
 machine of several users, or browsing the web while the stack runs, stop it
-when it is not needed, or turn OpenSearch's security plugin on.
+when it is not needed (`make local-stop`). Its security plugin is off: on, it
+needs certificates or a demo admin password, and https and credentials in
+`OPENSEARCH` and `LOCATIONS_OPENSEARCH_CLIENT_KWARGS`, none of which the
+stack sets up.
 `LOCATIONS_BIND=0.0.0.0` publishes them on every
 interface, for a machine where nobody else is on the network -- both stacks
 at once, the test stack too whenever it is next brought up. Put it in the
