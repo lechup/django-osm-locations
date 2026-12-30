@@ -707,16 +707,52 @@ MIDDLEWARE = [
 ]
 ```
 
-On a 404 it looks at every segment of the path shaped like a slug that is no
-slug of today's, whatever the project's URLs are, and answers 301 with the
-slugs the locations have now. A slug an earlier pack gave is followed by
+On a 404 it looks at the segments of the path shaped like a slug that are no
+slugs of today's, whatever the project's URLs are, and answers 301 with the
+slugs the locations have now. Only the last eight are asked about
+(`LOCATIONS_OLD_SLUG_SEGMENTS`): each costs up to four searches over every
+index, and every segment of a path of a thousand was asked. So an old slug
+followed by more than seven other segments shaped like slugs -- words,
+numbers, today's slugs -- is not redirected; a project with deeper URLs sets
+more. The searches of one 404, the subdomain's too, are given five seconds
+together (`LOCATIONS_OLD_SLUG_TIMEOUT`, a second at least), counted from
+the first: a search is tried once a node, twice of one, on the next node
+when one does not answer or answers 502-504 -- each try half of what is
+left, the last all of it, half a second at least (less than nine tenths of
+one left, all of it to one try) -- and a node that failed
+is not asked again for 30 seconds: the process has one client. A try's
+seconds bound its connecting and each read of the answer, not the whole
+try, so a node slow at both can take twice them, and one that sends its
+answer a little at a time -- a proxy that misbehaves so -- is bound by
+nothing: the seconds are what the tries are given; a host's name is resolved by the
+system, outside them -- give the cluster's nodes by address where its
+resolver may hang. An answer in the cache needs no
+cluster, and is given even after a search failed. A cluster that does not
+answer in them leaves the 404 as it was, said in the log once a minute; one
+that gave a search no answer in any try -- not reached, not answering in
+time, answering 502-504, as one hung behind a load balancer does -- with
+nearly all of a request's seconds is not asked by any 404 of that process
+for the next 30 seconds (a few a second would hold every worker otherwise),
+and so do three searches unanswered late in their requests' seconds within
+half a minute, of half the 404s that searched in it at least -- a cluster
+slow to answer, which answers a 404's first searches and not its later
+ones, not one that stalled for a moment among hundreds -- while one such, and an answer of an
+error, pause nothing. After a pause one 404 asks again, and the others of
+the process look nothing up until it is answered or its seconds are spent:
+on a threaded server each would wait them out, and hold a thread, after
+every pause. A node marked dead is asked again after 30 seconds. The client of a 404 does not sniff. A path begun
+`//`, which a browser would take for another site, is redirected as a path of
+this one. A slug an earlier pack gave is followed by
 `former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed
 by the number: it is still on the location, or on the one it was merged into,
 and the name in front of it says which object of that number it is. When the
 object is gone from OSM, the name alone is looked for under the place of the
 subdomain, and followed when one location fits. An old place slug as a
 subdomain is resolved the same way, before the subdomain middleware falls
-back to cutting the number off.
+back to cutting the number off -- once the cluster said it is no old slug:
+while the cluster is not asked (failing, or its process pausing the
+lookups, or another 404 asking again after a pause) it is a 404, as the
+bare slug may be a namesake, and a 301 to it is kept by browsers.
 
 ```python
 from django_osm_locations.search.old_slugs import resolve_old_slug
@@ -732,8 +768,10 @@ under the subdomain's place.
 
 The resolver reads the indexes, not the database, so it works with nothing but
 published packs. It needs the OpenSearch settings and Django's default cache,
-in which it keeps each answer — found or not — for
-`LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` seconds, a day by default. What it can
+in which it keeps each answer for `LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` seconds, a
+day by default, and one that found nothing for five minutes at most, so that a
+scanner's junk does not fill the cache for a day. A segment longer than a
+slug can be (255) is none. What it can
 follow depends on what the pack carries: the OSM ids of merged rows (packs
 built before 0.2.0 have none; `locations_repair_merged_ids <country>
 <extract.osm.pbf>` reads them back from the extract, matched by name to where

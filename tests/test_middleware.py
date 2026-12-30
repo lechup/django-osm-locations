@@ -234,3 +234,87 @@ class TestWhatIsLeft:
         self.place('Bielsko-Biała', 'bielsko-biala')
         with pytest.raises(Http404):
             self.answer('bielsko-biala-2.example.com')
+
+
+@pytest.mark.django_db
+class TestAnOldPlaceSlugWithTheClusterDown:
+    """The subdomain's old slug, not looked up: a 404, not a 500."""
+
+
+    def test_a_404_not_a_301_to_the_namesake(self, monkeypatch, caplog):
+        # the bare slug's is another Wieliczka, maybe: a 301 to it, kept by
+        # browsers and search engines for good, is not for a cluster that blinked
+        from django.http import Http404
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.search import old_slugs
+
+        def down(slug, **kwargs):
+            raise ConnectionError('N/A', 'refused', None)
+
+        monkeypatch.setattr(old_slugs, 'resolve_old_slug', down)
+        TestWhatIsLeft.place(None, 'Wieliczka', 'wieliczka')
+        with override_settings(MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
+            with pytest.raises(Http404):
+                TestWhatIsLeft.answer(None, 'wieliczka-25986049.example.com')
+        assert 'not looked up' in caplog.text
+
+    def test_and_the_path_is_not_asked_about_again(self, monkeypatch, caplog):
+        # one search, one wait: the 404 the subdomain raises reaches the path's middleware
+        from django.core.handlers.exception import convert_exception_to_response
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        asked = []
+
+        class Down:
+            def search(self, **kwargs):
+                asked.append(kwargs)
+                raise ConnectionError('N/A', 'refused', None)
+
+        def view(request):
+            from django.http import HttpResponse
+
+            return HttpResponse('ok')
+
+        monkeypatch.setattr(old_slugs, 'quick_client', Down)
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        stack = convert_exception_to_response(OldSlugRedirectMiddleware(
+            convert_exception_to_response(PlaceSubdomainMiddleware(view))))
+        request = RequestFactory().get('/ulica/lipowa-1/', HTTP_HOST='nowhere-25986049.example.com')
+        with override_settings(ROOT_URL='example.com',
+                               MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
+            response = stack(request)
+        assert response.status_code == 404
+        # the subdomain's search, its two tries of the one node, and none for the path
+        assert len(asked) == 2
+        assert caplog.text.count('not looked up') == 1
+
+    def test_but_the_paths_answers_in_the_cache_are_given(self, monkeypatch):
+        from django.core.handlers.exception import convert_exception_to_response
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        class Down:
+            def search(self, **kwargs):
+                raise ConnectionError('N/A', 'refused', None)
+
+        def view(request):
+            from django.http import HttpResponse
+
+            return HttpResponse('ok')
+
+        known = {old_slugs._key('lipowa-1', None, 'nowhere-25986049'): 'lipowa'}
+        monkeypatch.setattr(old_slugs, 'quick_client', Down)
+        monkeypatch.setattr(old_slugs.cache, 'get', known.get)
+        stack = convert_exception_to_response(OldSlugRedirectMiddleware(
+            convert_exception_to_response(PlaceSubdomainMiddleware(view))))
+        request = RequestFactory().get('/ulica/lipowa-1/', HTTP_HOST='nowhere-25986049.example.com')
+        with override_settings(ROOT_URL='example.com',
+                               MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
+            response = stack(request)
+        assert response['Location'] == '/ulica/lipowa/'
