@@ -334,11 +334,14 @@ def wait_for(name, client=None, repository=DEFAULT_REPOSITORY, interval=3,
         time.sleep(interval)
 
 
-def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None):
+def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None, indices=None):
     """
     Start restoring a snapshot. It returns once the cluster has taken the
     restore on, not when the restore is done: `wait_for_restore` is what
     waits for that, and nothing may be put under an alias before it returns.
+
+    ``indices``, the names as packed, restores those alone: the ones checked,
+    whatever the snapshot of that name holds by the time it is restored.
 
     Aliases are deliberately not restored from the snapshot. What the alias
     should point at depends on what else is already loaded, and that is a
@@ -346,6 +349,8 @@ def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None):
     """
     client = client or get_client()
     body = {'include_global_state': False, 'include_aliases': False}
+    if indices:
+        body['indices'] = ','.join(indices)
     if rename_to:
         body.update(rename_to)
     # Held open, a restore of this size outlives the client timeout in the
@@ -504,13 +509,13 @@ def not_a_packs(indexes, packed):
     Those of ``indexes`` no pack packed under ``packed`` holds: a pack's are
     ``<packed>-<type>-[<token>-]<stamp>``, of the types this version knows,
     a token a country's code or a state's (``pl``, ``us-ca``:
-    index_token_for) and a stamp the 14 digits new_index_suffix writes and
-    retire_older reads. A restore makes an index of every name a snapshot
+    index_token_for, as locations_index_cleanup reads it) and a stamp the 14
+    digits new_index_suffix writes and retire_older reads. A restore makes an index of every name a snapshot
     holds, so a foreign or crafted one would make another application's
     indexes, or another site's future ones, in the cluster it is loaded into.
     """
     types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
-    shape = re.compile(r'{}-(?:{})-(?:[a-z]{{2}}(?:-[a-z0-9]+)?-)?[0-9]{{14}}'.format(re.escape(packed), types))
+    shape = re.compile(r'{}-(?:{})-(?:[a-z]{{2}}(?:-[a-z]{{2}})?-)?[0-9]{{14}}'.format(re.escape(packed), types))
     return [index for index in indexes if not shape.fullmatch(index)]
 
 

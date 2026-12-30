@@ -186,8 +186,8 @@ class Command(BaseCommand):
         snapshot = self._snapshot(client, repository, location, name)
         # a snapshot whose taking failed, or did not finish, is no pack
         if snapshot.get('state') != 'SUCCESS':
-            raise CommandError('Snapshot {} is {}, not SUCCESS: it is not loaded. Unpack the pack '
-                               'again, or download it again.'.format(name, snapshot.get('state') or 'of no state'))
+            raise CommandError('Snapshot {} is {!r}, not SUCCESS: it is not loaded. Unpack the pack '
+                               'again, or download it again.'.format(name, snapshot.get('state')))
         indexes = sorted(snapshot.get('indices') or [])
         if not indexes:
             raise CommandError('Snapshot {} holds no indexes.'.format(name))
@@ -199,9 +199,10 @@ class Command(BaseCommand):
             raise CommandError(
                 'Snapshot {} holds indexes no pack of this version has: {}. It is not loaded: a '
                 'restore would make them in the cluster, beside whatever else is there. A pack made '
-                'by a newer version may need it.'.format(name, ', '.join(odd)))
+                'by a newer version may need it.'.format(name, ', '.join(repr(index) for index in odd)))
         # under this site's prefix, not the one it was packed under: another
         # site sharing the cluster reads the aliases of that one
+        checked = indexes
         indexes, rename = renamed(indexes, packed, prefix)
         if rename:
             self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
@@ -213,7 +214,7 @@ class Command(BaseCommand):
                 'Partly loaded: {}. Delete those indexes first.'.format(', '.join(clashes)))
 
         self.stdout.write('restoring {} index(es) from {}'.format(len(indexes), name))
-        restore(name, client=client, repository=repository, rename_to=rename)
+        restore(name, client=client, repository=repository, rename_to=rename, indices=checked)
         # Nothing goes under an alias, and nothing older is retired, until
         # every primary is active: until then what is loaded keeps answering.
         try:

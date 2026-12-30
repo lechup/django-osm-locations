@@ -1242,6 +1242,9 @@ class TestALoadedPackIsAPack:
         ['locations-places-pl-202611200000001'],
         # another site's, of a prefix holding a type's name, under this one's
         ['myapp-places-places-pl-29991231235959', 'myapp-streets-pl-20261120000000'],
+        # a token no country's or state's: it would not be replaced, nor cleaned up
+        ['locations-places-pl-x1-20261120000000'],
+        ['P-places-us-places-29991231235959', 'P-streets-pl-20261120000000'],
         # what $ and \\d would let by
         ['locations-places-pl-20261120000000\n'],
         ['locations-places-pl-\u0662\u0660\u0662\u0666\u0661\u0661\u0662\u0660\u0660\u0660\u0660\u0660\u0660\u0660'],
@@ -1293,6 +1296,21 @@ class TestALoadedPackIsAPack:
         assert 'restored under locations-, not myapp-places- as packed' in out
         (_, body, _), = client.snapshot.restored
         assert body['rename_pattern'] == '^myapp\\-places-(.+)$'
+
+    def test_only_what_was_checked_is_restored(self, monkeypatch):
+        # whatever the snapshot of that name holds by the time it is restored
+        indices = ['locations-places-pl-20261120000000', 'locations-streets-pl-20261120000000']
+        client, _ = self._load(monkeypatch, indices)
+        (_, body, _), = client.snapshot.restored
+        assert body['indices'] == ','.join(indices)
+
+    def test_a_name_is_said_as_it_is(self, monkeypatch):
+        # a terminal's escapes in a crafted name are not run by the terminal
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError) as raised:
+            self._load(monkeypatch, ['x\x1b[2K\x1b[1Arestored OK'])
+        assert '\x1b' not in str(raised.value) and "'x\\x1b[2K" in str(raised.value)
 
     def test_one_restored_and_not_searched_says_so(self, monkeypatch):
         from django.core.management.base import CommandError
