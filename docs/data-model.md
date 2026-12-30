@@ -707,12 +707,17 @@ MIDDLEWARE = [
 ]
 ```
 
-On a 404 it looks at the last three segments of the path shaped like a slug
-that are no slugs of today's, whatever the project's URLs are, and answers 301
-with the slugs the locations have now (`OldSlugRedirectMiddleware.SEGMENTS`:
-each costs searches over every index, and every segment of a path of a
-thousand was asked). A path begun `//`, which a browser would take for another
-site, is redirected as a path of this one. A slug an earlier pack gave is followed by
+On a 404 it looks at the segments of the path shaped like a slug that are no
+slugs of today's, whatever the project's URLs are, and answers 301 with the
+slugs the locations have now. Only the last eight are asked about
+(`LOCATIONS_OLD_SLUG_SEGMENTS`): each costs up to four searches over every
+index, and every segment of a path of a thousand was asked. So an old slug
+followed by more than seven other segments shaped like slugs -- words,
+numbers, today's slugs -- is not redirected; a project with deeper URLs sets
+more. The searches are given five seconds, once, with no retry, and a cluster
+that does not answer leaves the 404 as it was, said in the log. A path begun
+`//`, which a browser would take for another site, is redirected as a path of
+this one. A slug an earlier pack gave is followed by
 `former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed
 by the number: it is still on the location, or on the one it was merged into,
 and the name in front of it says which object of that number it is. When the

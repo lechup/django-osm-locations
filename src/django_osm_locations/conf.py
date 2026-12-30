@@ -59,6 +59,19 @@ def get_old_slug_cache_timeout():
     return int(getattr(settings, 'LOCATIONS_OLD_SLUG_CACHE_TIMEOUT', 24 * 3600))
 
 
+def get_old_slug_segments():
+    """
+    How many of a 404's path's last segments shaped like slugs are asked
+    about, as old slugs.
+
+    Set ``LOCATIONS_OLD_SLUG_SEGMENTS``. Eight by default: a location's slug
+    is near its URL's end -- ``/ulica/<slug>/zdjecia/strona/2/`` -- and each
+    costs up to four searches; every segment was, and one request for
+    /a1/a2/.../a1000/ made two thousand.
+    """
+    return max(0, int(getattr(settings, 'LOCATIONS_OLD_SLUG_SEGMENTS', 8)))
+
+
 def get_reserved_subdomains():
     """
     Subdomains that are never treated as a place slug.

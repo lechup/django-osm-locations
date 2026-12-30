@@ -235,7 +235,66 @@ class TestWhatA404Costs:
         path = '/' + '/'.join('a{}'.format(n) for n in range(1000)) + '/'
         response, asked = self.through(monkeypatch, path, {})
         assert response.status_code == 404
-        assert asked == ['a997', 'a998', 'a999']
+        assert asked == ['a{}'.format(n) for n in range(992, 1000)]
+
+    def test_an_old_slug_before_a_page_of_photos_is_followed(self, monkeypatch):
+        response, _ = self.through(monkeypatch, '/polska/malopolskie/wieliczka-777/ulica/lipowa/12/zdjecia/strona/2/',
+                                   {'wieliczka-777': 'wieliczka'})
+        assert response['Location'] == '/polska/malopolskie/wieliczka/ulica/lipowa/12/zdjecia/strona/2/'
+
+    def test_a_project_of_deeper_urls_asks_about_more(self, monkeypatch, settings):
+        settings.LOCATIONS_OLD_SLUG_SEGMENTS = 2
+        _, asked = self.through(monkeypatch, '/a/b/c/d/', {})
+        assert asked == ['c', 'd']
+        settings.LOCATIONS_OLD_SLUG_SEGMENTS = 0
+        _, asked = self.through(monkeypatch, '/a/b/c/d/', {})
+        assert asked == []
+
+    def test_a_cluster_that_does_not_answer_leaves_the_404_after_one_search(self, monkeypatch, caplog):
+        from django.http import HttpResponseNotFound
+        from django.test import RequestFactory
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        asked = []
+
+        def resolve(slug, within=None, client=None, **kwargs):
+            asked.append(client)
+            raise ConnectionTimeout('TIMEOUT', 'timed out', None)
+
+        monkeypatch.setattr(old_slugs, 'resolve_old_slug', resolve)
+        monkeypatch.setattr(old_slugs, 'quick_client', lambda: 'the quick one')
+        response = OldSlugRedirectMiddleware(lambda request: HttpResponseNotFound())(RequestFactory().get('/a/b/c/'))
+        assert response.status_code == 404
+        assert asked == ['the quick one']
+        assert 'not looked up' in caplog.text
+
+    def test_its_searches_are_given_seconds_once(self, monkeypatch):
+        from django_osm_locations.search import old_slugs
+
+        given = []
+        monkeypatch.setattr(old_slugs, 'get_client', lambda **kwargs: given.append(kwargs))
+        old_slugs.quick_client()
+        assert given == [{'timeout': old_slugs.REQUEST_TIMEOUT, 'retry_on_timeout': False, 'max_retries': 0}]
+
+    def test_and_a_failure_is_not_kept(self, monkeypatch):
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.search import old_slugs
+
+        kept = []
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        monkeypatch.setattr(old_slugs.cache, 'set', lambda *args: kept.append(args))
+
+        class Down:
+            def search(self, **kwargs):
+                raise ConnectionError('N/A', 'refused', None)
+
+        with pytest.raises(ConnectionError):
+            old_slugs.resolve_old_slug('florianska-25986049', client=Down())
+        assert kept == []
 
     def test_a_segment_longer_than_a_slug_is_none(self):
         from django_osm_locations.search.old_slugs import resolve_old_slug

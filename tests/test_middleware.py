@@ -234,3 +234,24 @@ class TestWhatIsLeft:
         self.place('Bielsko-Biała', 'bielsko-biala')
         with pytest.raises(Http404):
             self.answer('bielsko-biala-2.example.com')
+
+
+@pytest.mark.django_db
+class TestAnOldPlaceSlugWithTheClusterDown:
+    """The subdomain's old slug, not looked up: what follows answers, not a 500."""
+
+    def test_the_bare_slug_still_answers(self, monkeypatch, caplog):
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.search import old_slugs
+
+        def down(slug, **kwargs):
+            raise ConnectionError('N/A', 'refused', None)
+
+        monkeypatch.setattr(old_slugs, 'resolve_old_slug', down)
+        TestWhatIsLeft.place(None, 'Wieliczka', 'wieliczka')
+        with override_settings(MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
+            response, _ = TestWhatIsLeft.answer(None, 'wieliczka-25986049.example.com')
+        assert response.status_code == 301
+        assert response['Location'] == 'http://wieliczka.example.com/'
+        assert 'not looked up' in caplog.text

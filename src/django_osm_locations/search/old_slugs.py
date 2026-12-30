@@ -61,6 +61,15 @@ LONGEST = 255
 #: otherwise fill a small cache for a day, and push out what is worth keeping.
 MISS_TIMEOUT = 300
 
+#: Seconds a search of a 404 is given, once: a cluster that does not answer
+#: held a worker for up to two minutes a search (30 s, three retries), then
+#: made the 404 a 500.
+REQUEST_TIMEOUT = 5
+
+
+def quick_client():
+    """A client for the searches of a 404: given REQUEST_TIMEOUT, and no retry."""
+    return get_client(timeout=REQUEST_TIMEOUT, retry_on_timeout=False, max_retries=0)
 
 def resolve_old_slug(slug, types=None, within=None, client=None):
     """
@@ -71,6 +80,10 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
     a place subdomain's: an old slug whose number is nowhere in the data any
     more, the object deleted from OSM, is looked for by its name under it,
     and followed when exactly one location fits.
+
+    Searched with ``client``, or a quick_client: a cluster that does not
+    answer raises its TransportError, after one search, and nothing is kept
+    of it in the cache.
     """
     if not slug or len(slug) > LONGEST:
         return None
@@ -79,7 +92,7 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
     cached = cache.get(key)
     if cached is not None:
         return cached or None
-    found = _resolve(slug, types, within, client or get_client())
+    found = _resolve(slug, types, within, client or quick_client())
     timeout = get_old_slug_cache_timeout()
     cache.set(key, found or '', timeout if found else min(timeout, MISS_TIMEOUT))
     return found

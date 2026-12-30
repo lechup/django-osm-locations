@@ -1,11 +1,15 @@
+import logging
+
 from django.conf import settings
 from django.db.models import F
 from django.http import Http404, HttpResponsePermanentRedirect
 from django.utils.encoding import iri_to_uri
 from django.utils.http import escape_leading_slashes
 
-from .conf import get_reserved_subdomains, old_slug_redirects
+from .conf import get_old_slug_segments, get_reserved_subdomains, old_slug_redirects
 from .models import Place
+
+logger = logging.getLogger(__name__)
 
 #: Which of the rows with one slug answers: the one that keeps the bare slug
 #: when slugs are derived (locations_recalculate_slugs._rank), so London,
@@ -85,9 +89,17 @@ class PlaceSubdomainMiddleware:
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
                 # cutting the id off finds whichever Wieliczka has the bare slug
+                from opensearchpy.exceptions import TransportError
+
                 from .search.old_slugs import resolve_old_slug
 
-                new = resolve_old_slug(request.subdomain, types=['places'])
+                try:
+                    new = resolve_old_slug(request.subdomain, types=['places'])
+                except TransportError as error:
+                    # what follows, as when nothing is found: the cluster does
+                    # not make a 404 a 500
+                    logger.warning('Old place slug %s not looked up: %s', request.subdomain, error)
+                    new = None
                 if new:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
@@ -158,17 +170,13 @@ class OldSlugRedirectMiddleware:
     otherwise: ``boza-wola-bramki`` to ``boza-wola`` (search.former_slugs).
 
     Only a 404 is looked at, so a request that finds its page costs nothing.
-    The last SEGMENTS segments of the path that could be slugs and are no
-    slugs of today's are resolved -- whatever the project's URLs are -- under
-    the place of the subdomain, if there is one; the request is redirected
-    when any of them resolved. See search.old_slugs.resolve_old_slug.
+    Of the path's segments shaped like slugs, the last eight -- the
+    ``LOCATIONS_OLD_SLUG_SEGMENTS`` last: an old slug before more segments
+    than that is not looked at -- that are no slugs of today's are resolved,
+    under the place of the subdomain if there is one; the request is
+    redirected when any of them resolved. A cluster that does not answer
+    leaves the 404 as it was. See search.old_slugs.resolve_old_slug.
     """
-
-    #: How many of a path's last segments shaped like slugs a 404 asks about.
-    #: A location's slug is at its URL's end, and each costs searches over
-    #: every index and an entry in the cache: every segment was, and one
-    #: request for /a1/a2/.../a1000/ made two thousand searches.
-    SEGMENTS = 3
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -177,14 +185,24 @@ class OldSlugRedirectMiddleware:
         response = self.get_response(request)
         if response.status_code != 404:
             return response
-        from .search.old_slugs import SLUG_SHAPED, resolve_old_slug
+        from opensearchpy.exceptions import TransportError
+
+        from .search.old_slugs import SLUG_SHAPED, quick_client, resolve_old_slug
 
         within = getattr(request, 'subdomain', None) or None
         segments = request.path.split('/')
-        changed = False
+        changed, client = False, None
         shaped = [i for i, segment in enumerate(segments) if SLUG_SHAPED.match(segment)]
-        for i in shaped[-self.SEGMENTS:]:
-            new = resolve_old_slug(segments[i], within=within)
+        asked = get_old_slug_segments()
+        for i in shaped[-asked:] if asked else ():
+            client = client or quick_client()
+            try:
+                new = resolve_old_slug(segments[i], within=within, client=client)
+            except TransportError as error:
+                # once: a cluster that does not answer one search would not
+                # answer the next either, and the 404 stays one
+                logger.warning('Old slugs of %s not looked up: %s', request.path, error)
+                return response
             if new:
                 segments[i], changed = new, True
         if not changed:
