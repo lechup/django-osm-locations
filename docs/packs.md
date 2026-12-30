@@ -150,7 +150,17 @@ that can load it, `PACKS_LOAD_WITH` in `django_osm_locations/__init__.py`.
 version than the one installed; `--ignore-version` loads it regardless, though
 what an older reader makes of a newer index is not known. Packs made before
 0.2.4 say nothing and load as before; every one of them loads with 0.2.0 or
-later.
+later. A version it cannot read (`latest`) is one it does not know, and is
+refused the same way.
+
+A restore makes an index of every name a snapshot holds, so only a pack is
+loaded: a snapshot taken whole (`SUCCESS`), all of whose indexes are named as
+a pack's are, `<prefix>-<type>-[<token>-]<stamp>`, of the types this version
+knows. One holding any other name is refused before anything is restored,
+the names given: a foreign or crafted one would make another application's
+indexes in the cluster, or another site's of a stamp to come. And one whose
+indexes did not all go under an alias, so that it would not be searched,
+says so and fails, rather than report the aliases serving.
 
 `PACKS_LOAD_WITH` is raised with any change an older reader would get wrong, a
 mapping or the pack's layout. It has been 0.2.0 since the mappings last

@@ -488,6 +488,19 @@ def packed_under(indexes):
     return found.pop() if len(found) == 1 else None
 
 
+def not_a_packs(indexes, packed):
+    """
+    Those of ``indexes`` no pack packed under ``packed`` holds: a pack's are
+    ``<packed>-<type>-[<token>-]<stamp>``, of the types this version knows.
+    A restore makes an index of every name a snapshot holds, so a foreign or
+    crafted one would make another application's indexes, or another site's
+    future ones, in the cluster it is loaded into.
+    """
+    types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
+    shape = re.compile(r'^{}-(?:{})-(?:[a-z0-9]+(?:-[a-z0-9]+)*-)?\d+$'.format(re.escape(packed), types))
+    return [index for index in indexes if not shape.match(index)]
+
+
 def renamed(indexes, packed, prefix):
     """
     ``(names, rename)``: what the pack's indexes are called once restored

@@ -19,6 +19,7 @@ from ...search.snapshots import (
     DEFAULT_REPOSITORY_PATH,
     describe,
     forget_repository,
+    not_a_packs,
     packed_under,
     point_aliases,
     register_repository,
@@ -183,14 +184,24 @@ class Command(BaseCommand):
                 return
             name = names[-1]
         snapshot = self._snapshot(client, repository, location, name)
+        # a snapshot whose taking failed, or did not finish, is no pack
+        if snapshot.get('state') != 'SUCCESS':
+            raise CommandError('Snapshot {} is {}, not SUCCESS: it is not loaded. Unpack the pack '
+                               'again, or download it again.'.format(name, snapshot.get('state') or 'of no state'))
         indexes = sorted(snapshot.get('indices') or [])
         if not indexes:
             raise CommandError('Snapshot {} holds no indexes.'.format(name))
         self._check_version(name, snapshot.get('metadata') or {}, options)
+        # a restore makes an index of every name it holds: only a pack's
+        packed = packed_under(indexes)
+        odd = not_a_packs(indexes, packed) if packed else indexes
+        if odd:
+            raise CommandError(
+                'Snapshot {} holds indexes no pack of this version has: {}. It is not loaded: a '
+                'restore would make them in the cluster, beside whatever else is there. A pack made '
+                'by a newer version may need it.'.format(name, ', '.join(odd)))
         # under this site's prefix, not the one it was packed under: another
-        # site sharing the cluster reads the aliases of that one (names that
-        # say nothing of a prefix are restored as they are)
-        packed = packed_under(indexes) or prefix
+        # site sharing the cluster reads the aliases of that one
         indexes, rename = renamed(indexes, packed, prefix)
         if rename:
             self.stdout.write('  restored under {}-, not {}- as packed'.format(prefix, packed))
@@ -213,6 +224,11 @@ class Command(BaseCommand):
                 'whatever was loaded before still answers: {}. Delete {} and load it '
                 'again.'.format(name, error, ', '.join(indexes)))
         aliased = point_aliases(indexes, client=client, prefix=prefix)
+        if len(aliased) < len(indexes):
+            raise CommandError(
+                '{} restored, but only {} of its {} indexes went under an alias, so it is not searched: '
+                '{}. Delete them, and load it with the version that made it.'.format(
+                    name, len(aliased), len(indexes), ', '.join(indexes)))
         for index in indexes:
             self.stdout.write('  {}'.format(index))
         for index in retire_older(indexes, client=client, prefix=prefix):
@@ -364,7 +380,9 @@ class Command(BaseCommand):
         """
         self.stdout.write('{}: {}'.format(name, describe(metadata)))
         needs = metadata.get('loads_with')
-        if not needs or version_tuple(needs) <= version_tuple(__version__):
+        # one it cannot read ('latest', 'v0.9') is no less than this version:
+        # it is a reader it does not know, newer or not
+        if not needs or (version_tuple(needs) and version_tuple(needs) <= version_tuple(__version__)):
             return
         if options.get('ignore_version'):
             self.stdout.write('  loading it anyway with {} (--ignore-version)'.format(__version__))

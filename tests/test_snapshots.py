@@ -55,12 +55,14 @@ class FakeSnapshot:
         #: reports IN_PROGRESS before it reports SUCCESS
         self.states = list(states or ['SUCCESS'])
         self.gets = 0
+        #: what the snapshot holds: a pack's index, as the loader wants
+        self.indices = ['locations-places-pl-20260101']
 
     def get(self, repository, snapshot):
         self.gets += 1
         state = self.states[min(self.gets - 1, len(self.states) - 1)]
         return {'snapshots': [{'snapshot': snapshot, 'state': state,
-                               'indices': ['i'], 'shards': {'successful': 1, 'total': 1}}]}
+                               'indices': self.indices, 'shards': {'successful': 1, 'total': 1}}]}
 
     def create_repository(self, repository, body):
         if self.fail_register:
@@ -1201,3 +1203,74 @@ class TestAGroupWithAPartOutOfSearch:
         with pytest.raises(CommandError, match='us-al-2026-10-18 is in the cluster, but under no alias'):
             call_command('locations_import_snapshot', '--group', 'us')
         assert loaded == ['us-wy']
+
+
+class TestALoadedPackIsAPack:
+    """
+    A restore makes an index of every name a snapshot holds: a pack's alone
+    is loaded, of a snapshot taken whole, by a reader that knows it can.
+    """
+
+    def _load(self, monkeypatch, indices, state='SUCCESS', metadata=None, *args, client=None):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = client or FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: 'locations')
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': snapshot, 'state': state, 'indices': indices, 'metadata': metadata,
+            'shards': {'successful': 1, 'total': 1}}]}
+        out = StringIO()
+        call_command('locations_import_snapshot', 'pl-2026-11-20', *args, stdout=out)
+        return client, out.getvalue()
+
+    @pytest.mark.parametrize('indices', [
+        ['locations-places-pl-20261120000000', 'evil'],
+        ['other-application-index'],
+        ['locations-places-pl-20261120000000', 'locations-gardens-pl-20261120000000'],
+        ['locations-places-pl-20261120000000', 'locations-places-pl-20261120000000x'],
+    ])
+    def test_one_holding_other_indexes_is_refused_before_anything_is_restored(self, monkeypatch, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, indices, client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('indices', [
+        ['locations-places-pl-20261120000000', 'locations-place-subareas-pl-20261120000000'],
+        ['locations-streets-us-ca-20261120000000'],
+        ['locations-places-20261120000000'],
+    ])
+    def test_a_packs_own_are_loaded(self, monkeypatch, indices):
+        client, out = self._load(monkeypatch, indices)
+        assert client.snapshot.restored
+
+    @pytest.mark.parametrize('state', ['PARTIAL', 'FAILED', 'IN_PROGRESS', None])
+    def test_one_not_taken_whole_is_refused(self, monkeypatch, state):
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match='not SUCCESS'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], state)
+
+    def test_one_whose_reader_it_cannot_read_needs_a_newer_one(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match='needs django-osm-locations latest or later'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], 'SUCCESS',
+                       {'version': '9.1.0', 'loads_with': 'latest'})
+        client, out = self._load(monkeypatch, ['locations-places-pl-20261120000000'], 'SUCCESS',
+                                 {'version': '9.1.0', 'loads_with': 'latest'}, '--ignore-version')
+        assert client.snapshot.restored
+
+    def test_one_restored_and_not_searched_says_so(self, monkeypatch):
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        monkeypatch.setattr(command, 'point_aliases', lambda indexes, client, prefix: [])
+        with pytest.raises(CommandError, match='only 0 of its 1 indexes went under an alias'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'])
