@@ -47,7 +47,7 @@ CONTAINER=${CONTAINER:-locations-local-postgis-1}
 MAIN_DB=${MAIN_DB:-locations}
 TEMPLATE=locations_template
 LOGS=${LOGS:-local/logs}
-OPENSEARCH=${OPENSEARCH:-http://localhost:59201}
+OPENSEARCH=${OPENSEARCH:-http://127.0.0.1:59201}
 mkdir -p "$LOGS"
 
 psql() { docker exec -i "$CONTAINER" psql -v ON_ERROR_STOP=1 -U locations -d "${DB:-postgres}" -At "$@"; }

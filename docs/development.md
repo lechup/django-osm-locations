@@ -49,7 +49,11 @@ and OpenSearch asks for none, so anyone who reached them could read, change
 or delete every database, index and snapshot -- and Docker's publishing goes
 around the host's firewall. `LOCATIONS_BIND=0.0.0.0` publishes them on every
 interface, for a machine where nobody else is on the network -- both stacks
-at once, the test stack too whenever it is next brought up.
+at once, the test stack too whenever it is next brought up. Put it in the
+checkout's `.env` (ignored by git, read by every compose command run there),
+not in one shell's environment: an `up` that sees another value than the
+container was made with -- the queue's unit, another terminal -- recreates
+it, and restarts it under whatever was running.
 
 A container keeps the binding it was created with: `restart`, `start` and
 `docker start` leave one made before this on every interface. The first
@@ -72,8 +76,19 @@ and restarts them. Bring a stack up only from checkouts that have this.
 
 127.0.0.1 is only what Docker publishes on the host. Docker Engine before 28
 let a machine of the same network route to a container's own address on its
-bridge (here `172.20.0.0/16`) past that; such an engine needs its own
-firewall rule for the bridge subnets.
+bridge past that; such an engine needs its own firewall rule for every
+stack's subnet, which Docker picks from its pool and may change when the
+network is made again:
+
+```bash
+docker network inspect locations-local_default locations-test_default \
+  --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'
+```
+
+The scripts and the examples reach OpenSearch at `127.0.0.1`, not
+`localhost`: curl tries `::1` first, which Docker no longer holds, and
+another program listening there -- an ssh tunnel to a server's cluster --
+would get their requests, the deletes too.
 
 ```bash
 make local-up                      # persistent PostGIS + OpenSearch

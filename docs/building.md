@@ -149,7 +149,7 @@ A failed step stops the script and leaves the database. `FROM=clip`,
 keeps the database and the indexes at the end, for inspection. The script
 works against the local stack: it reaches PostgreSQL through
 `docker exec locations-local-postgis-1` (`CONTAINER`) and OpenSearch at
-`localhost:59201` (`OPENSEARCH`).
+`127.0.0.1:59201` (`OPENSEARCH`).
 
 ## The steps by hand
 

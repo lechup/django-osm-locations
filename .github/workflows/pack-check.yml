@@ -36,8 +36,9 @@ jobs:
         env:
           POSTGRES_USER: locations
           POSTGRES_PASSWORD: locations
+        # this runner's alone, as the stacks': the credentials are fixed
         ports:
-          - 55433:5432
+          - 127.0.0.1:55433:5432
         options: >-
           --health-cmd "pg_isready -U locations"
           --health-interval 2s --health-timeout 3s --health-retries 30

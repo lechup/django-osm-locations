@@ -21,7 +21,7 @@
 set -euo pipefail
 OLD=$1 NEW=$2 DIR=$3
 REPO=${REPO:-lechup/django-osm-locations}
-OPENSEARCH=${OPENSEARCH:-http://localhost:59201}
+OPENSEARCH=${OPENSEARCH:-http://127.0.0.1:59201}
 SNAPSHOTS=${SNAPSHOTS:-/mnt/snapshots}
 DOWNLOADS=${DOWNLOADS:-/mnt/downloads}
 # a run of its own: the checks append, and the old pack replays samples found there
