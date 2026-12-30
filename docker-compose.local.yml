@@ -20,7 +20,7 @@ services:
       POSTGRES_PASSWORD: locations
     ports:
       # this machine's alone: user and password are fixed, the user a
-      # superuser (LOCATIONS_BIND=0.0.0.0 publishes it on every interface)
+      # superuser (LOCATIONS_BIND=0.0.0.0 publishes it on every IPv4 interface)
       - "${LOCATIONS_BIND:-127.0.0.1}:${LOCATIONS_LOCAL_DB_PORT:-55433}:5432"
     volumes:
       - postgis-data:/var/lib/postgresql/data

@@ -57,7 +57,8 @@ needs certificates or a demo admin password, and https and credentials in
 `OPENSEARCH` and `LOCATIONS_OPENSEARCH_CLIENT_KWARGS`, none of which the
 stack sets up.
 `LOCATIONS_BIND=0.0.0.0` publishes them on every
-interface, for a machine where nobody else is on the network -- both stacks
+IPv4 interface (the short form of before published on IPv6 too, which
+nothing does now), for a machine where nobody else is on the network -- both stacks
 at once, the test stack too whenever it is next brought up. Put it in the
 checkout's `.env` (ignored by git, read by every compose command run there),
 not in one shell's environment: an `up` that sees another value than the
@@ -99,26 +100,27 @@ through `FORWARD`, which a rule of ufw's or of `INPUT` never sees.
 ```bash
 # the subnet of each stack's network -- there while its containers are
 # stopped too: <project>_default, of the project Compose names it (the
-# test stack's of the checkout's directory, or the -p or
-# COMPOSE_PROJECT_NAME it was started with)
+# test stack's of the checkout's directory, or COMPOSE_PROJECT_NAME; one
+# started with -p foo: docker compose -p foo -f "$f" config)
 for f in docker-compose.local.yml docker-compose.test.yml; do
   n="$(docker compose -f "$f" config | sed -n 's/^name: //p')_default"
   echo "$n $(docker network inspect "$n" -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}')"
 done
 # one a subnet: new connections from elsewhere dropped, the replies to the
-# containers' own let by
-sudo iptables -I DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 \
-  -m conntrack --ctstate NEW -j DROP
+# containers' own let by -- added once, however often this is run
+rule="-d 172.20.0.0/16 ! -s 172.20.0.0/16 -m conntrack --ctstate NEW -j DROP"
+sudo iptables -C DOCKER-USER $rule 2>/dev/null || sudo iptables -I DOCKER-USER $rule
 ```
 
 Such a rule closes what `LOCATIONS_BIND=0.0.0.0` opens too, and is gone
 after a reboot unless saved (`iptables-save`, or the distribution's own). It
 is a subnet's, not a stack's: a `down` (`make test-down`, `make test-reset`,
-`make local-down`) removes the stack's network, and Docker may give that
-subnet to another project's next, whose published ports the rule would
-close, while the stack's new one has none. After a `down` and `up`, delete
-it -- `sudo iptables -D DOCKER-USER` and the same arguments -- and add it
-again for the subnet the loop prints.
+`make local-down`, `make local-reset`) removes the stack's network, and
+Docker may give that subnet to another project's next, whose published
+ports the rule would close, while the stack's new one has none. After a
+`down` and `up`, delete it, every copy --
+`while sudo iptables -D DOCKER-USER $rule 2>/dev/null; do :; done` -- and
+add it again for the subnet the loop prints.
 
 The scripts and the examples reach OpenSearch at `127.0.0.1`, not
 `localhost`: curl tries `::1` first, which Docker no longer holds, and
