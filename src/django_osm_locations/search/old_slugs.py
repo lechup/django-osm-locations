@@ -68,7 +68,18 @@ MISS_TIMEOUT = 300
 #: Seconds between two lines in the log of a cluster that does not answer:
 #: every 404 of an outage would say it, a scanner's thousand a second.
 SAY_EVERY = 60
-_said = [float('-inf')]
+
+#: Seconds no 404 of this process searches after one's search failed: each
+#: would wait its seconds out, and a few 404s a second would hold every
+#: worker of a site whose cluster drops packets. An answer in the cache is
+#: still given.
+PAUSE = 30
+
+
+class _Clock:
+    """When this process last said so, and till when it does not search."""
+    said = float('-inf')
+    paused_till = float('-inf')
 
 
 def quick_client():
@@ -78,7 +89,11 @@ def quick_client():
     the next, each node once, as the client does: one node of three down is
     no 404.
     """
-    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=False, max_retries=_nodes() - 1)
+    # no sniffing: the first sniff is made as the client is built, given the
+    # client's timeout, of every node twice
+    return get_client(timeout=get_old_slug_timeout() / _nodes(), retry_on_timeout=False,
+                      max_retries=_nodes() - 1, sniff_on_start=False, sniff_on_connection_fail=False,
+                      sniffer_timeout=None)
 
 
 def _nodes():
@@ -98,7 +113,7 @@ class Searches:
     left -- shared by the nodes, which a search that cannot connect tries
     one by one, each its time again; the client is built at the first, so an
     answer in the cache needs no cluster; and after one fails, or the time is
-    spent, none is tried.
+    spent, none is tried -- by no request of this process for PAUSE seconds.
     """
 
     def __init__(self):
@@ -120,6 +135,9 @@ class Searches:
 
         if self.failed:
             raise ConnectionError('N/A', 'a search of this request failed already', None)
+        if monotonic() < _Clock.paused_till:
+            self.failed = True
+            raise ConnectionError('N/A', 'a search failed less than {} s ago'.format(PAUSE), None)
         try:
             if self.client is None and self.deadline > monotonic():
                 # a client that sniffs asks the cluster as it is built
@@ -130,15 +148,16 @@ class Searches:
             return self.client.search(request_timeout=left / self.nodes, **kwargs)
         except OpenSearchException:
             self.failed = True
+            _Clock.paused_till = monotonic() + PAUSE
             raise
 
 
 def say_unanswered(path, error):
     """In the log, once a minute at most, that old slugs were not looked up."""
     now = monotonic()
-    if now - _said[0] < SAY_EVERY:
+    if now - _Clock.said < SAY_EVERY:
         return
-    _said[0] = now
+    _Clock.said = now
     # repr: a path's %0A is a newline by now, and would write a line of its own
     logger.warning('Old slugs not looked up, for %r and any other in the next %d s: %s',
                    path[:200], SAY_EVERY, error)

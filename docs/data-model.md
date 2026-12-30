@@ -718,7 +718,9 @@ more. The searches of one 404, the subdomain's too, are given five seconds
 together (`LOCATIONS_OLD_SLUG_TIMEOUT`), with no retry after a timeout and
 each node once when one refuses; an answer in the cache needs no cluster. A
 cluster that does not answer in them leaves the 404 as it was, said in the
-log once a minute. A path begun
+log once a minute, and no 404 of that process searches for the next 30
+seconds: a few a second would hold every worker otherwise. The client of a
+404 does not sniff. A path begun
 `//`, which a browser would take for another site, is redirected as a path of
 this one. A slug an earlier pack gave is followed by
 `former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed

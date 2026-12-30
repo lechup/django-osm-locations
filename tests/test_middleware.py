@@ -240,11 +240,6 @@ class TestWhatIsLeft:
 class TestAnOldPlaceSlugWithTheClusterDown:
     """The subdomain's old slug, not looked up: a 404, not a 500."""
 
-    @pytest.fixture(autouse=True)
-    def nothing_said_yet(self, monkeypatch):
-        from django_osm_locations.search import old_slugs
-
-        monkeypatch.setattr(old_slugs, '_said', [float('-inf')])
 
     def test_a_404_not_a_301_to_the_namesake(self, monkeypatch, caplog):
         # the bare slug's is another Wieliczka, maybe: a 301 to it, kept by
