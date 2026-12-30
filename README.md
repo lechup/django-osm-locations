@@ -122,10 +122,18 @@ index: 127.0.0.1 keeps the network out, not this machine's other users, nor a
 page in a browser here -- by DNS rebinding, since OpenSearch does not check
 the `Host` it is asked by. And on Docker before 28 (the docker.io of many
 distributions) it keeps out only what goes through the port: a host on the
-same network can route to the container's own address, unless a `DOCKER-USER`
-rule drops it ([development](https://github.com/lechup/django-osm-locations/blob/master/docs/development.md#two-stacks) has one). Stop the trial
-cluster when it is not needed (`docker stop opensearch`); one that stays
-needs its security plugin on.
+same network can route to the container's own address, unless a rule drops
+new connections to its network from elsewhere:
+
+```bash
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}}{{end}}' opensearch
+# 172.17.0.2/16: the default bridge's network, 172.17.0.0/16
+sudo iptables -I DOCKER-USER -d 172.17.0.0/16 ! -s 172.17.0.0/16 \
+  -m conntrack --ctstate NEW -j DROP   # gone after a reboot unless saved
+```
+
+Stop the trial cluster when it is not needed (`docker stop opensearch`); one
+that stays needs its security plugin on.
 
 Download the pack, check it, unpack it, and load it:
 
