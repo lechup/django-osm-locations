@@ -43,7 +43,12 @@ imports:
 | local | `docker-compose.local.yml` | 55433, 8 GB limit | 59201, 3 GB heap, `path.repo` `/snapshots` from `local/snapshots` | real imports, packs and the demo |
 
 Both use `postgis/postgis:16-3.4` and `opensearchproject/opensearch:2.18.0`,
-with OpenSearch's security plugin off.
+with OpenSearch's security plugin off, and publish their ports on 127.0.0.1
+alone: PostgreSQL's user and password are fixed (`locations`, a superuser)
+and OpenSearch asks for none, so anyone who reached them could read, change
+or delete every database, index and snapshot -- and Docker's publishing goes
+around the host's firewall. `LOCATIONS_BIND=0.0.0.0` publishes them on every
+interface, for a machine where nobody else is on the network.
 
 ```bash
 make local-up                      # persistent PostGIS + OpenSearch

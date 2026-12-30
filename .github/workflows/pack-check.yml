@@ -91,7 +91,7 @@ jobs:
         # as docker-compose.local.yml runs it; its indexes on /, the
         # unpacked snapshots on /mnt
         run: |
-          docker run -d --name opensearch -p 59201:9200 \
+          docker run -d --name opensearch -p 127.0.0.1:59201:9200 \
             -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true \
             -e DISABLE_INSTALL_DEMO_CONFIG=true -e "OPENSEARCH_JAVA_OPTS=-Xms3g -Xmx3g" \
             -e path.repo=/snapshots --ulimit nofile=65536:65536 \

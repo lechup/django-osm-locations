@@ -13,7 +13,7 @@ services:
       POSTGRES_USER: locations
       POSTGRES_PASSWORD: locations
     ports:
-      - "${LOCATIONS_TEST_DB_PORT:-55432}:5432"
+      - "${LOCATIONS_BIND:-127.0.0.1}:${LOCATIONS_TEST_DB_PORT:-55432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U locations -d locations_test"]
       interval: 2s
@@ -34,7 +34,7 @@ services:
       # where tests write and restore snapshots: tests/test_two_sites_one_cluster.py
       path.repo: /tmp/snapshots
     ports:
-      - "${LOCATIONS_TEST_OPENSEARCH_PORT:-59200}:9200"
+      - "${LOCATIONS_BIND:-127.0.0.1}:${LOCATIONS_TEST_OPENSEARCH_PORT:-59200}:9200"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
       interval: 5s
