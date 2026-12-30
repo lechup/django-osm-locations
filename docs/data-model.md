@@ -715,18 +715,23 @@ index, and every segment of a path of a thousand was asked. So an old slug
 followed by more than seven other segments shaped like slugs -- words,
 numbers, today's slugs -- is not redirected; a project with deeper URLs sets
 more. The searches of one 404, the subdomain's too, are given five seconds
-together (`LOCATIONS_OLD_SLUG_TIMEOUT`, half a second at least), counted
-from the first: a search is tried once a node, twice of one, on the next
-node when one does not answer or answers 502-504 -- each try half of what
-is left, the last all of it, half a second at least -- and a node that
-failed is not asked again by that 404. An answer in the cache needs no
+together (`LOCATIONS_OLD_SLUG_TIMEOUT`, a second at least), counted from
+the first: a search is tried once a node, twice of one, on the next node
+when one does not answer or answers 502-504 -- each try half of what is
+left, the last all of it, half a second at least -- and a node that failed
+is not asked again until the client's pool brings it back: the process has
+one client. A try's seconds bound its connecting and its reading each, so a
+node slow at both can take twice them; a host's name is resolved by the
+system, outside them -- give the cluster's nodes by address where its
+resolver may hang. An answer in the cache needs no
 cluster, and is given even after a search failed. A cluster that does not
 answer in them leaves the 404 as it was, said in the log once a minute; one
-that could not be reached at all -- a connection refused, or not made in
-time -- with nearly all of a request's seconds is not asked by any 404 of
-that process for the next 30 seconds (a few a second would hold every
-worker otherwise), while a slow one, and seconds a request had spent before,
-pause nothing. The client of a 404 does not sniff. A path begun
+that gave a search no answer in any try -- not reached, not answering in
+time, answering 502-504, as one hung behind a load balancer does -- with
+nearly all of a request's seconds is not asked by any 404 of that process
+for the next 30 seconds (a few a second would hold every worker otherwise),
+while seconds a request had spent before, and an answer of an error, pause
+nothing. The client of a 404 does not sniff. A path begun
 `//`, which a browser would take for another site, is redirected as a path of
 this one. A slug an earlier pack gave is followed by
 `former_slugs`, whatever its shape. One shaped `<slug>-<number>` is followed

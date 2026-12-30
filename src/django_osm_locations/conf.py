@@ -7,6 +7,7 @@ place to write multi-gigabyte OSM extracts or cache files. Point these at a
 writable location in your project instead.
 """
 import logging
+import math
 import os
 import re
 
@@ -76,13 +77,15 @@ def get_old_slug_segments():
     asked = getattr(settings, 'LOCATIONS_OLD_SLUG_SEGMENTS', None)
     try:
         return max(0, int(8 if asked is None else asked))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return _misread('LOCATIONS_OLD_SLUG_SEGMENTS', asked, 8)
 
 
 #: The fewest seconds old slugs are given: a search's try takes half a
-#: second at least (search.old_slugs.SHORTEST_TRY), and fewer were none.
-OLD_SLUG_SECONDS_LEAST = 0.5
+#: second at least (search.old_slugs.SHORTEST_TRY), so half a second, less
+#: what building the client takes, was none -- and one try of half, the
+#: other of the rest, is what one second gives.
+OLD_SLUG_SECONDS_LEAST = 1.0
 
 #: LOCATIONS_SEARCH_TIMEOUT's form, "2s", and "500ms": seconds, as a number
 #: is.
@@ -95,7 +98,7 @@ def get_old_slug_timeout():
     both middlewares' -- together.
 
     Set ``LOCATIONS_OLD_SLUG_TIMEOUT``: a number, or ``"5s"`` and
-    ``"500ms"`` as LOCATIONS_SEARCH_TIMEOUT is set; half a second at least.
+    ``"1500ms"`` as LOCATIONS_SEARCH_TIMEOUT is set; a second at least.
     Five by default (and for ``None``): a cluster that answers takes
     milliseconds, and one that does not held a worker for minutes, then made
     the 404 a 500.
@@ -103,15 +106,20 @@ def get_old_slug_timeout():
     asked = getattr(settings, 'LOCATIONS_OLD_SLUG_TIMEOUT', None)
     if asked is None:
         seconds = 5.0
-    elif isinstance(asked, (int, float)) and not isinstance(asked, bool):
-        seconds = float(asked)
     else:
         shape = _SECONDS.fullmatch(asked) if isinstance(asked, str) else None
-        if shape is None:
+        try:
+            if isinstance(asked, (int, float)) and not isinstance(asked, bool):
+                seconds = float(asked)
+            elif shape is not None:
+                seconds = float(shape['number']) / (1000 if shape['unit'] == 'ms' else 1)
+            else:
+                seconds = None
+        except OverflowError:
+            seconds = None
+        # nor of no end: a socket's timeout of inf raises, as a refused one
+        if seconds is None or not math.isfinite(seconds):
             return _misread('LOCATIONS_OLD_SLUG_TIMEOUT', asked, 5.0)
-        seconds = float(shape['number']) / (1000 if shape['unit'] == 'ms' else 1)
-    if seconds != seconds:
-        return _misread('LOCATIONS_OLD_SLUG_TIMEOUT', asked, 5.0)
     return max(OLD_SLUG_SECONDS_LEAST, seconds)
 
 

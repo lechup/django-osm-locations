@@ -13,7 +13,7 @@ def said_afresh(monkeypatch):
 
 class TestTheirSeconds:
     @pytest.mark.parametrize('asked,seconds', [
-        (5, 5.0), (2.5, 2.5), ('5s', 5.0), ('3', 3.0), (' 1.5 s ', 1.5), ('750ms', 0.75),
+        (5, 5.0), (2.5, 2.5), ('5s', 5.0), ('3', 3.0), (' 1.5 s ', 1.5), ('1500ms', 1.5),
         # as LOCATIONS_SEARCH_TIMEOUT has it: None is no limit there, the default here
         (None, 5.0),
     ])
@@ -25,13 +25,15 @@ class TestTheirSeconds:
         del settings.LOCATIONS_OLD_SLUG_TIMEOUT
         assert conf.get_old_slug_timeout() == 5.0
 
-    @pytest.mark.parametrize('asked', [0, 0.3, '100ms', -2])
-    def test_half_a_second_at_least(self, settings, asked):
-        # fewer were no search at all: a try takes half a second at least
+    @pytest.mark.parametrize('asked', [0, 0.3, 0.5, '500ms', '100ms', -2])
+    def test_a_second_at_least(self, settings, asked):
+        # half of one were no search at all: a try takes half a second at least, and the
+        # client is built in them
         settings.LOCATIONS_OLD_SLUG_TIMEOUT = asked
-        assert conf.get_old_slug_timeout() == 0.5
+        assert conf.get_old_slug_timeout() == 1.0
 
-    @pytest.mark.parametrize('asked', ['five', '5 minutes', [5], True, float('nan'), '1e3'])
+    @pytest.mark.parametrize('asked', ['five', '5 minutes', [5], True, float('nan'), '1e3',
+                                       float('inf'), 10 ** 400, '9' * 400])
     def test_what_cannot_be_read_is_the_default_said_once(self, settings, caplog, asked):
         settings.LOCATIONS_OLD_SLUG_TIMEOUT = asked
         with caplog.at_level(logging.WARNING, logger='django_osm_locations.conf'):
@@ -46,7 +48,7 @@ class TestTheirSegments:
         settings.LOCATIONS_OLD_SLUG_SEGMENTS = asked
         assert conf.get_old_slug_segments() == segments
 
-    @pytest.mark.parametrize('asked', ['eight', [8], 2.5j])
+    @pytest.mark.parametrize('asked', ['eight', [8], 2.5j, float('inf'), float('nan')])
     def test_what_cannot_be_read_is_the_default(self, settings, caplog, asked):
         settings.LOCATIONS_OLD_SLUG_SEGMENTS = asked
         with caplog.at_level(logging.WARNING, logger='django_osm_locations.conf'):

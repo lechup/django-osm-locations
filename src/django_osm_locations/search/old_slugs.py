@@ -87,6 +87,27 @@ class _Clock:
     paused_till = float('-inf')
 
 
+class _Shared:
+    """
+    The process's client for old slugs, and what it was built of: one, so
+    that a node marked dead stays so for the next 404 -- its pool brings it
+    back after a while -- and a connection is kept, not made again for each.
+    """
+    client = None
+    of = None
+
+
+def _client():
+    """The process's quick_client, built again if its settings changed."""
+    from django.conf import settings
+
+    of = repr((get_old_slug_timeout(), getattr(settings, 'LOCATIONS_OPENSEARCH_HOSTS', None),
+               getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None)))
+    if _Shared.client is None or _Shared.of != of:
+        _Shared.client, _Shared.of = quick_client(), of
+    return _Shared.client
+
+
 def quick_client():
     """
     A client for the searches of a 404, which tries once: Searches tries
@@ -115,27 +136,6 @@ def _tries():
     return max(2, len(hosts) if isinstance(hosts, (list, tuple)) else 1)
 
 
-def _not_reached(error):
-    """
-    Whether a search's error says the cluster was not reached: a connection
-    refused, a name not found, one not made in time -- not a node that took
-    the search and was slow to answer, nor one answering 502-504.
-    """
-    from opensearchpy.exceptions import ConnectionError, ConnectionTimeout
-
-    if not isinstance(error, ConnectionError):
-        return False
-    if not isinstance(error, ConnectionTimeout):
-        # urllib3's connection wraps its connect timeout as this
-        return True
-    # requests' connection wraps its connect timeout as a ConnectionTimeout
-    try:
-        from requests.exceptions import ConnectTimeout
-    except ImportError:
-        return False
-    return isinstance(error.info, ConnectTimeout)
-
-
 def _spent():
     """The error of a request whose seconds are spent: a timeout, as a search's."""
     from opensearchpy.exceptions import ConnectionTimeout
@@ -158,10 +158,13 @@ class Searches:
     is no 404, and the tries take no longer than the seconds. The client is
     built at the first, so an answer in the cache needs no cluster; and
     after one fails, or the time is spent, none is tried. A cluster that
-    could not be reached at all (_not_reached), with nearly all of a
-    request's seconds, is not asked by any request of this process for
-    PAUSE seconds; a slow one, and seconds the request had spent before,
-    pause nothing.
+    gave a search no answer in any try -- not reached, not answering in
+    time, answering 502-504 -- with nearly all of a request's seconds is not
+    asked by any request of this process for PAUSE seconds: one hung behind
+    a load balancer would hold a worker for all of them at every 404. Seconds
+    the request had spent before pause nothing, nor does an answer of an
+    error. The client is the process's (_client): a node marked dead
+    by one 404 is not asked by the next.
     """
 
     def __init__(self):
@@ -190,32 +193,31 @@ class Searches:
             self.deadline = monotonic() + get_old_slug_timeout()
         if self.client is None:
             try:
-                self.client = quick_client()
+                self.client = _client()
             except OpenSearchException:
                 self.failed = True
                 raise
         whole = get_old_slug_timeout() * 0.9
-        error, unreached = None, True
+        error, unanswered = None, True
         for tried in range(self.tries):
             left = self.deadline - monotonic()
             if left < SHORTEST_TRY:
                 break
             if tried == 0 and left < whole:
-                # its seconds were spent in part before: what it cannot reach
+                # its seconds were spent in part before: what is not answered
                 # in the rest says nothing of the cluster
-                unreached = False
+                unanswered = False
             last = tried == self.tries - 1
             try:
                 return self.client.search(
                     request_timeout=left if last else max(SHORTEST_TRY, left / 2), **kwargs)
             except ConnectionError as failed:
                 error = failed
-                unreached = unreached and _not_reached(failed)
             except TransportError as failed:
                 if failed.status_code not in (502, 503, 504):
                     self.failed = True
                     raise
-                error, unreached = failed, False
+                error = failed
             except OpenSearchException:
                 self.failed = True
                 raise
@@ -223,7 +225,7 @@ class Searches:
         if error is None:
             # the request's own seconds, which pause nothing
             raise _spent()
-        if unreached:
+        if unanswered:
             _Clock.paused_till = monotonic() + PAUSE
         raise error
 
