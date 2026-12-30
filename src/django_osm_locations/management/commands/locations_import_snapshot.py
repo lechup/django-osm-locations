@@ -26,6 +26,7 @@ from ...search.snapshots import (
     of_types_unknown,
     pack_tokens,
     parts_said,
+    twice,
     packed_under,
     point_aliases,
     register_repository,
@@ -168,6 +169,34 @@ class Command(BaseCommand):
         if unsearched:
             raise CommandError('\n'.join(unsearched))
 
+    @staticmethod
+    def _within_bounds(name, snapshot, indexes, packed):
+        """
+        Refuse a pack bigger than this package makes one: every index of one
+        shard (indexes.SETTINGS), one of each type and token, and no more of
+        them than this version's types of its every country and of
+        everything. A restore takes its shards from the cluster's limit,
+        which every other application shares.
+        """
+        from ...search.indexes import INDEXES, SETTINGS
+
+        shards = (snapshot.get('shards') or {}).get('total') or 0
+        every = len(snapshot.get('indices') or [])
+        if shards > every * SETTINGS['index']['number_of_shards']:
+            raise CommandError(
+                'Snapshot {} holds {} shards of {} indexes, where every index of a pack is of {}: it '
+                'is not loaded.'.format(said(name), shards, every, SETTINGS['index']['number_of_shards']))
+        again = twice(indexes, packed)
+        if again:
+            raise CommandError(
+                'Snapshot {} holds two of a type and part: {}. It is not loaded: both would answer '
+                'every search.'.format(said(name), ', '.join(again)))
+        most = len(INDEXES) * (len(PACK_TOKENS) + 1)
+        if len(indexes) > most:
+            raise CommandError(
+                'Snapshot {} holds {} indexes, more than this version\'s {} types of its every country '
+                'could be ({}): it is not loaded.'.format(said(name), len(indexes), len(INDEXES), most))
+
     class NotSearched(CommandError):
         """A pack in the cluster with indexes under no alias."""
 
@@ -234,6 +263,7 @@ class Command(BaseCommand):
             # nothing loaded -- not "already loaded"
             raise CommandError('Snapshot {} holds no index of a type {} knows: nothing is loaded.'.format(
                 said(name), __version__))
+        self._within_bounds(name, snapshot, indexes, packed)
         tokens = pack_tokens(indexes, packed)
         # of a country no importer of this version makes: a newer version's,
         # which the next pack of it replaces as any -- said, not refused

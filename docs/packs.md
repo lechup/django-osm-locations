@@ -177,7 +177,12 @@ stamp is a time that is, an hour ahead at most (the clock of the machine
 that built it), not one to come, which the cleanup would keep as the newest
 build. Of a prefix more than one way -- a newer type's name holding a known
 one's, `places-streets` -- a pack is refused, rather than read under the
-wrong prefix. Only the names checked are restored, without the settings of
+wrong prefix; a prefix is one OpenSearch allows (`położenia` and `loc@prod`
+are), with nothing a terminal would run. Nor is a pack bigger than this
+package makes one: of an index of more than one shard, of two of a type and
+part, or of more indexes than this version's types of its every country
+could be -- a restore takes its shards from the cluster's limit, which every
+other application shares. Only the names checked are restored, without the settings of
 where their shards may go and how they recover, blocks, pipelines, hiding,
 lifecycle policies, slow logs and what is read at start, and with this
 package's replicas (none): a crafted pack's would leave the shards

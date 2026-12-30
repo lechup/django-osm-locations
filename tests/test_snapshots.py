@@ -9,6 +9,7 @@ API: a restore brings back index names but not aliases, and a second country
 must join the first rather than evict it.
 """
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 
 import pytest
 
@@ -1117,7 +1118,7 @@ class TestASiteOfItsOwnPrefix:
         packed = self.PACKED
         client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
             'snapshot': snapshot, 'state': 'SUCCESS', 'indices': packed,
-            'shards': {'successful': 3, 'total': 3}}]}
+            'shards': {'successful': len(packed), 'total': len(packed)}}]}
         out = StringIO()
         call_command('locations_import_snapshot', self.NAME, stdout=out)
         return out.getvalue()
@@ -1534,12 +1535,62 @@ class TestALoadedPackIsAPack:
                                  {'version': '9.1.0', 'loads_with': 'latest'}, '--ignore-version')
         assert client.snapshot.restored
 
-    @pytest.mark.parametrize('prefix', ['myapp-places', 'acme-addresses', 'locations'])
+    @pytest.mark.parametrize('prefix', ['myapp-places', 'acme-addresses', 'locations',
+                                        # what OpenSearch allows in a name, not ASCII alone
+                                        'położenia', 'loc@prod', 'a.b+c'])
     def test_a_site_of_a_prefix_holding_a_types_name_loads_its_own(self, monkeypatch, prefix):
         indices = ['{}-{}-pl-20261120000000'.format(prefix, name) for name in ('places', 'streets', 'addresses')]
         client, out = self._load(monkeypatch, indices, prefix=prefix)
         assert client.snapshot.restored
         assert 'restored under' not in out
+
+    @pytest.mark.parametrize('prefix', ['a b', 'a:b', 'a,b', 'a#b', 'a*b', '-ab', '_ab', '+ab', 'Ab',
+                                        'a\u202eb', 'a\tb'])
+    def test_but_not_one_no_index_can_have(self, monkeypatch, prefix):
+        from django.core.management.base import CommandError
+
+        assert not snapshots.a_prefix(prefix)
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, ['{}-places-pl-20261120000000'.format(prefix)], client=client)
+        assert client.snapshot.restored == []
+
+    def test_one_of_more_shards_than_a_pack_has_is_refused(self, monkeypatch):
+        # a restore takes them from the cluster's limit, which every application shares
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': snapshot, 'state': 'SUCCESS', 'indices': ['locations-places-pl-20261120000000'],
+            'shards': {'successful': 500, 'total': 500}}]}
+        with pytest.raises(CommandError, match='500 shards of 1 indexes'):
+            call_command('locations_import_snapshot', 'pl-2026-11-20', stdout=StringIO())
+        assert client.snapshot.restored == []
+
+    def test_one_of_two_of_a_type_and_part_is_refused(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='holds two of a type and part'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000', 'locations-places-pl-20261121000000'],
+                       client=client)
+        assert client.snapshot.restored == []
+
+    def test_one_of_more_indexes_than_every_country_could_be_is_refused(self, monkeypatch):
+        import itertools
+        import string
+
+        from django.core.management.base import CommandError
+
+        tokens = [a + b for a, b in itertools.product(string.ascii_lowercase, repeat=2)][:len(snapshots.PACK_TOKENS) + 2]
+        indices = ['locations-{}-{}-20261120000000'.format(kind, token) for kind in INDEXES for token in tokens]
+        client = FakeClient()
+        with pytest.raises(CommandError, match='more than this version'):
+            self._load(monkeypatch, indices, name='all-2026-11-20', client=client)
+        assert client.snapshot.restored == []
 
     def test_and_another_sites_pack_under_its_own(self, monkeypatch):
         indices = ['myapp-places-places-pl-20261120000000', 'myapp-places-streets-pl-20261120000000']

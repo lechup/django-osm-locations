@@ -543,9 +543,16 @@ def _all(text, part):
         at = text.find(part, at + 1)
 
 
-#: What a prefix can be made of: what OpenSearch allows in an index's name,
-#: lowercase, and nothing a terminal would run.
-PREFIX = re.compile(r'[a-z0-9][a-z0-9_.+-]*')
+def a_prefix(packed):
+    """
+    Whether ``packed`` is a prefix an index can have, as OpenSearch has it
+    -- lowercase, none of ``\\ / * ? " < > | , # :`` nor a space, begun with
+    none of ``- _ +``, not ``.`` or ``..`` -- and with nothing a terminal
+    would run: ``położenia`` and ``loc@prod`` are a site's.
+    """
+    return (bool(packed) and packed.isprintable() and packed == packed.lower()
+            and not re.search(r'[\\/*?"<>|,#:\s]', packed) and packed[0] not in '-_+'
+            and packed not in ('.', '..'))
 
 
 #: A part's token: a country's code, or a state's (index_token_for), as
@@ -584,7 +591,7 @@ STAMP_AHEAD = timedelta(hours=1)
 
 def _pack_shape(packed, types=None):
     types = types or '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
-    return re.compile(r'{}-(?:{})-(?:(?P<token>{})-)?(?P<stamp>[0-9]{{14}})'.format(
+    return re.compile(r'{}-(?P<type>{})-(?:(?P<token>{})-)?(?P<stamp>[0-9]{{14}})'.format(
         re.escape(packed), types, TOKEN.pattern))
 
 
@@ -600,7 +607,7 @@ def _a_stamp(stamp):
 def not_a_packs(indexes, packed):
     """
     Those of ``indexes`` no pack packed under ``packed`` holds: a pack's are
-    ``<packed>-<type>-[<token>-]<stamp>``, a prefix of PREFIX's characters,
+    ``<packed>-<type>-[<token>-]<stamp>``, a prefix an index can have (a_prefix),
     of the types this version knows, a token a country's code or a state's
     (TOKEN) and a stamp the 14 digits new_index_suffix writes and
     retire_older reads, of a time that is and not to come (STAMP_AHEAD). A
@@ -608,7 +615,7 @@ def not_a_packs(indexes, packed):
     crafted one would make another application's indexes, or another
     site's future ones, in the cluster it is loaded into.
     """
-    if not packed or not PREFIX.fullmatch(packed):
+    if not a_prefix(packed):
         return list(indexes)
     shape = _pack_shape(packed)
     return [index for index in indexes
@@ -620,7 +627,7 @@ def of_types_unknown(indexes, packed):
     Those of ``indexes`` shaped as a pack's of a type this version does not
     know -- of a newer version's -- and so none of not_a_packs'.
     """
-    if not packed or not PREFIX.fullmatch(packed):
+    if not a_prefix(packed):
         return []
     known, some = _pack_shape(packed), _pack_shape(packed, SOME_TYPE)
     return [index for index in indexes if not known.fullmatch(index) and some.fullmatch(index)
@@ -655,6 +662,21 @@ def not_of(part, tokens):
     """
     return sorted({token or 'every country' for token in tokens
                    if token != part and not (token in PACK_TOKENS and token.startswith(part + '-'))})
+
+
+def twice(indexes, packed):
+    """
+    Those of a pack's indexes of a type and token another of them has: two
+    versions of a part, which would both go under its alias and answer every
+    search twice -- loading retires the indexes loaded before, not its own.
+    """
+    shape, seen, found = _pack_shape(packed), set(), []
+    for index in sorted(indexes):
+        made = shape.fullmatch(index)
+        if (made.group('type'), made.group('token')) in seen:
+            found.append(index)
+        seen.add((made.group('type'), made.group('token')))
+    return found
 
 
 def pack_tokens(indexes, packed):
