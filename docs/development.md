@@ -68,21 +68,28 @@ docker port locations-local-postgis-1      # 5432/tcp -> 127.0.0.1:55433
 docker port locations-local-opensearch-1   # 9200/tcp -> 127.0.0.1:59201
 ```
 
-The stacks' project names are fixed (`locations-local`, `locations-test`),
-so every checkout brings up the same containers: one of a commit before
-this -- another worktree, an old branch -- that runs `up` (`make shell`,
-`make dbshell`, `make country-db`) recreates them on every interface again,
-and restarts them. Bring a stack up only from checkouts that have this.
+The local stack's project name is fixed (`locations-local`), so every
+checkout brings up the same containers: one of a commit before this --
+another worktree, an old branch -- that runs `up` (`make shell`, `make
+dbshell`, `make country-db`) recreates them on every interface again, and
+restarts them. Bring it up only from checkouts that have this. The test
+stack's project is named after the checkout's directory (`locations` here,
+so `locations-postgis-1`): each checkout has its own, on the same ports.
 
 127.0.0.1 is only what Docker publishes on the host. Docker Engine before 28
 let a machine of the same network route to a container's own address on its
-bridge past that; such an engine needs its own firewall rule for every
-stack's subnet, which Docker picks from its pool and may change when the
-network is made again:
+bridge past that. Such an engine needs a rule of its own for every stack's
+subnet, which Docker picks from its pool and may change when the network is
+made again -- in the `DOCKER-USER` chain: what is routed to a container goes
+through `FORWARD`, which a rule of ufw's or of `INPUT` never sees.
 
 ```bash
-docker network inspect locations-local_default locations-test_default \
-  --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'
+# the subnet of each running container of both stacks, from this checkout
+for c in $(docker compose -f docker-compose.local.yml ps -q) \
+         $(docker compose -f docker-compose.test.yml ps -q); do
+  docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}}{{end}}' "$c"
+done
+sudo iptables -I DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 -j DROP   # one a subnet
 ```
 
 The scripts and the examples reach OpenSearch at `127.0.0.1`, not
