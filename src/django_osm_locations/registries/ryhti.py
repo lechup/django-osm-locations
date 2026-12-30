@@ -28,6 +28,7 @@ import re
 import struct
 import zlib
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from . import RegistryError
 from .points import PointRegister
@@ -93,17 +94,41 @@ class Ryhti(PointRegister):
     #: Points read from the file at a time.
     BATCH = 500_000
 
+    #: Its first points check() reads: one of them at least where it reads
+    #: them, in its coordinate system.
+    SAMPLE = 1000
+
     @classmethod
     def check(cls, path):
-        """A gzip whose first line names the columns read from it: as Syke names them."""
+        """
+        A gzip whose first line names the columns read from it, as Syke names
+        them, and whose first points it can read: one whose coordinate
+        system Syke writes otherwise (EPSG:3067) would leave every point out
+        at the import's end, and remove every house it added before.
+        """
         try:
             with gzip.open(path, 'rt', encoding='utf-8', newline='') as file:
-                header = next(csv.reader(file), [])
+                reader = csv.reader(file)
+                header = next(reader, [])
+                missing = [name for name in cls.FIELDS if name not in header]
+                if missing:
+                    raise RegistryError('{} has no {}'.format(path, ', '.join(missing)))
+                x, y, srid = (header.index(name) for name in ('X', 'Y', 'location_srid'))
+                sample = [row for row, _ in zip(reader, range(cls.SAMPLE))]
         except UNREADABLE as exc:
             raise RegistryError('{} cannot be read: {}'.format(path, exc)) from exc
-        missing = [name for name in cls.FIELDS if name not in header]
-        if missing:
-            raise RegistryError('{} has no {}'.format(path, ', '.join(missing)))
+        if sample and not any(cls._placed(row, x, y, srid) for row in sample):
+            raise RegistryError('none of the first {} points of {} has a position in EPSG:{} (location_srid {})'.format(
+                len(sample), path, cls.srid, ', '.join(sorted({row[srid] for row in sample if len(row) > srid}))))
+
+    @classmethod
+    def _placed(cls, row, x, y, srid):
+        """Whether ``row`` has a position it reads."""
+        try:
+            return (math.isfinite(float(row[x])) and math.isfinite(float(row[y]))
+                    and row[srid].strip() in ('', str(cls.srid)))
+        except (ValueError, IndexError):
+            return False
 
     @classmethod
     def check_download(cls, path):
@@ -122,13 +147,20 @@ class Ryhti(PointRegister):
         except UNREADABLE as exc:
             raise RegistryError('{} cannot be read whole: {}'.format(path, exc)) from exc
 
+    #: Where Syke makes it: the day it says is Finland's, not the process's
+    #: (America/Chicago, Django's TIME_ZONE where none is given, called the
+    #: file of 05:18 UTC on 2026-12-29 the 28th's).
+    ZONE = ZoneInfo('Europe/Helsinki')
+
     @classmethod
     def data_date(cls, path):
-        """The day Syke made it, as its gzip says; the day it was downloaded where that says nothing."""
+        """The day Syke made it, in Finland, as its gzip says; the day it was downloaded where that says nothing."""
         with open(path, 'rb') as file:
             head = file.read(10)
         stamp = struct.unpack('<I', head[4:8])[0] if len(head) == 10 and head[:2] == b'\x1f\x8b' else 0
-        return (datetime.fromtimestamp(stamp) if stamp else datetime.fromtimestamp(os.path.getmtime(path))).date()
+        if not stamp:
+            return PointRegister.data_date(path)
+        return datetime.fromtimestamp(stamp, cls.ZONE).date()
 
     @classmethod
     def points(cls, path, say=print):

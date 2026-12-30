@@ -7,7 +7,7 @@ import gzip
 import io
 import os
 import zlib
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 import pytest
 from django.contrib.gis.geos import MultiPolygon, Point, Polygon
@@ -217,20 +217,38 @@ class TestItsFileIsChecked:
         assert open(Ryhti.path(), 'rb').read() == before
         assert not os.path.exists(Ryhti.path() + '.new')
 
+    def test_nor_one_whose_points_are_in_a_system_it_does_not_read(self, tmp_path):
+        path = write_register(tmp_path, [row('Koulutie', '', str(n), HELSINKI, srid='EPSG:3067') for n in range(5)])
+        with pytest.raises(RegistryError, match='EPSG:3067'):
+            Ryhti.check(path)
+
+    def test_but_one_whose_first_points_are_partly_without_a_position(self, tmp_path):
+        Ryhti.check(write_register(tmp_path, [row('Koulutie', '', '5', None), row('Koulutie', '', '7', HELSINKI)]))
+
     def test_nor_one_without_its_columns(self, tmp_path):
         path = write_register(tmp_path, [], header=[name for name in HEADER if name != 'address_name_swe'])
         with pytest.raises(RegistryError, match='address_name_swe'):
             Ryhti.check(path)
 
 
+def utc(*when):
+    return datetime(*when, tzinfo=timezone.utc).timestamp()
+
+
 class TestItsDate:
-    def test_the_day_syke_made_it(self, tmp_path):
-        made = datetime(2026, 12, 29, 6, 18).timestamp()
-        assert Ryhti.data_date(write_register(tmp_path, [], mtime=made)) == date(2026, 12, 29)
+    @pytest.mark.parametrize('made,day', [
+        # the file of 2026-12-29: in America/Chicago, Django's zone where none
+        # is set, the 28th's
+        (utc(2026, 12, 29, 5, 18, 42), date(2026, 12, 29)),
+        # past midnight in Finland, not yet in UTC
+        (utc(2026, 12, 28, 22, 30), date(2026, 12, 29)),
+    ])
+    def test_the_day_syke_made_it_in_finland(self, tmp_path, made, day):
+        assert Ryhti.data_date(write_register(tmp_path, [], mtime=made)) == day
 
     def test_or_the_day_it_was_downloaded(self, tmp_path):
         path = write_register(tmp_path, [], mtime=0)
-        os.utime(path, (datetime(2026, 12, 30, 12).timestamp(),) * 2)
+        os.utime(path, (utc(2026, 12, 30, 2),) * 2)
         assert Ryhti.data_date(path) == date(2026, 12, 30)
 
 
@@ -357,6 +375,16 @@ class TestTheImport:
             '00170', 'RYHTI')
         assert found['kyrkvagen 3'].postcode == '06100'
 
+    def test_reading_no_point_keeps_what_it_added(self, world, importer):
+        from django_osm_locations.models import Address
+
+        before = {key: a.pk for key, a in registered().items()}
+        said = []
+        assert Ryhti.add_addresses(importer, say=said.append, points=[[], []]) == 0
+        assert {key: a.pk for key, a in registered().items()} == before
+        assert Address.objects.filter(postcode_registry='RYHTI').count() == 2
+        assert any('kept as they were' in line for line in said)
+
     def test_again_rewrites_what_it_added_in_place(self, world, importer):
         _, _, path = world
         before = {key: a.pk for key, a in registered().items()}
@@ -370,27 +398,46 @@ class TestItsEdition:
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         os.makedirs(os.path.dirname(Ryhti.path()))
         write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
-                       mtime=datetime(2026, 12, 29, 6).timestamp())
+                       mtime=utc(2026, 12, 29, 5, 18))
         os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
         assert Ryhti.edition() is None
         Ryhti.add_addresses(importer, say=lambda *a: None)
         assert Ryhti.edition() == {'data_date': date(2026, 12, 29), 'url': Ryhti.url}
 
-    def test_of_the_file_as_it_was_read_not_as_it_is_after(self, importer, settings, tmp_path, monkeypatch):
+    @pytest.mark.parametrize('before', [True, False])
+    def test_not_of_a_file_put_in_its_place_while_it_is_read(self, importer, settings, tmp_path, monkeypatch,
+                                                             before):
         settings.LOCATIONS_DATA_DIR = str(tmp_path)
         os.makedirs(os.path.dirname(Ryhti.path()))
         write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
-                       mtime=datetime(2026, 12, 29, 6).timestamp())
+                       mtime=utc(2026, 12, 29, 5, 18))
         os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
         read_points = Ryhti.points
 
-        def points(path, say=print):
-            # another import downloads a newer file while this one reads its points
-            yield from read_points(path, say=say)
-            write_register(tmp_path, [], mtime=datetime(2026, 12, 31, 6).timestamp())
+        def newer():
+            write_register(tmp_path, [row('Koulutie', '', '7', HELSINKI)], mtime=utc(2026, 12, 31, 5, 18))
             os.replace(os.path.join(str(tmp_path), 'open_address.csv.gz'), Ryhti.path())
 
+        def points(path, say=print):
+            # another import downloads a newer file, before this one opens it or after
+            if before:
+                newer()
+            yield from read_points(path, say=say)
+            if not before:
+                newer()
+
+        said = []
         monkeypatch.setattr(Ryhti, 'points', points)
+        assert Ryhti.add_addresses(importer, say=said.append) == 1
+        assert Ryhti.edition() is None
+        assert any('replaced while it was read' in line for line in said)
+
+    def test_and_of_one_read_whole_where_none_was(self, importer, settings, tmp_path):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
+                       mtime=utc(2026, 12, 28, 22, 30))
+        os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
         Ryhti.add_addresses(importer, say=lambda *a: None)
         assert Ryhti.edition()['data_date'] == date(2026, 12, 29)
 

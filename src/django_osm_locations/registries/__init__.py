@@ -18,7 +18,7 @@ them again to a database already imported. LOCATIONS_REGISTRY_ADDRESSES =
 False leaves every register out.
 """
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from django.conf import settings
 
@@ -79,8 +79,12 @@ class Registry:
 
     @classmethod
     def data_date(cls, path):
-        """The date of the data in the file at ``path``: the day it was downloaded, unless it says."""
-        return datetime.fromtimestamp(os.path.getmtime(path)).date()
+        """
+        The date of the data in the file at ``path``: the day it was
+        downloaded, in UTC, unless it says. Not in the process's zone, which
+        Django sets to its TIME_ZONE, America/Chicago where none is given.
+        """
+        return datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).date()
 
     @classmethod
     def edition_date(cls, path, say=print):

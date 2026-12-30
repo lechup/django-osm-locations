@@ -479,8 +479,10 @@ and Ryhti's in its gzip, is noted in the database with the addresses
 (`RegistryEdition`), and an index built of them carries it into its
 snapshot, for the pack's `NOTICE` (see
 [The data's licence](packs.md#the-datas-licence)). A download of Ryhti is
-unpacked whole, which checks its length and CRC, before it replaces the
-file that worked: Syke publishes no checksum.
+unpacked whole, which checks its length and CRC, and its first points read,
+before it replaces the file that worked: Syke publishes no checksum. A
+register of which no point is read at all is a file that cannot be read as
+it was, not one with no houses: what it added before is kept as it was.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
 `locations_add_registry_addresses <country>` adds a country's to a database
 already imported, before its recalculation.

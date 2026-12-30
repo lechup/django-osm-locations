@@ -12,6 +12,8 @@ whether its town is part of the key, is its own (street_name, KEY_BY_SETTLEMENT)
 """
 import csv
 import io
+import itertools
+import os
 import re
 from contextlib import contextmanager
 from datetime import datetime
@@ -154,12 +156,22 @@ class PointRegister(Registry):
         """
         start = datetime.now()
         say('Adding the addresses of {} {} ...'.format(cls.attribution, start))
-        day = None
+        day = path = None
         if points is None:
             path = cls.ensure(say=say)
-            # before its points are read: another import may replace the file meanwhile
+            # before its points are read; and the file it is of, which another
+            # import may replace meanwhile (_same_file, after)
+            read = cls._file(path)
             day = cls.edition_date(path, say=say)
             points = cls.points(path, say=say)
+        # none at all is a file that cannot be read as it was, not a register
+        # that has no houses: what it added before stays as it was
+        points = iter(points)
+        first = next((rows for rows in points if rows), None)
+        if first is None:
+            say('  no points read: the addresses it added before, and the postcodes it gave, are kept as they were')
+            return 0
+        points = itertools.chain([first], points)
         with transaction.atomic(), connection.cursor() as cursor:
             # one process: each worker of a query over millions would take its
             # own work_mem for each of its sorts, on a machine of 16 GB, and the
@@ -189,6 +201,9 @@ class PointRegister(Registry):
                               WHERE registry_id LIKE %s AND is_merged""", [cls.code + ':%'])
             loaded = cls._load(cursor, points)
             say('  {} points read'.format(loaded))
+            if day is not None and cls._file(path) != read:
+                say('  its file was replaced while it was read: the date of its data is not noted')
+                day = None
             country = getattr(getattr(importer, 'country', None), 'slug', None)
             cls._pair(cursor, importer.country_border, country)
             cursor.execute("SELECT count(*) FROM registry_pairs")
@@ -258,6 +273,15 @@ class PointRegister(Registry):
         end = datetime.now()
         say('Addresses of {} added: {}, took: {}\n'.format(cls.attribution, end, end - start))
         return added
+
+    @staticmethod
+    def _file(path):
+        """Which file ``path`` is: another put in its place is another."""
+        try:
+            found = os.stat(path)
+        except OSError:
+            return None
+        return found.st_ino, found.st_size, found.st_mtime_ns
 
     #: What it is worked out in, for the transaction alone.
     TABLES = ('registry_houses', 'osm_houses', 'registry_pairs', 'osm_paired', 'registry_near', 'registry_names',
