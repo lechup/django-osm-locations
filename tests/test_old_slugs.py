@@ -338,7 +338,8 @@ class TestWhatA404Costs:
         old_slugs.quick_client()
         # it tries once, and marks a node that timed out dead: Searches tries again, on another
         assert given == [{'timeout': 5.0, 'retry_on_timeout': True, 'max_retries': 0, 'sniff_on_start': False,
-                          'sniff_on_connection_fail': False, 'sniffer_timeout': None}]
+                          'sniff_on_connection_fail': False, 'sniffer_timeout': None,
+                          'dead_timeout': 30, 'timeout_cutoff': 0}]
 
     def test_a_search_is_tried_once_a_node_and_twice_of_one(self, settings):
         from django_osm_locations.search import old_slugs
@@ -453,6 +454,32 @@ class TestWhatA404Costs:
         old_slugs.Searches().search(index='i', body={})
         assert len(built) == 2
 
+    def test_searches_unanswered_late_three_in_half_a_minute_pause_it_too(self, monkeypatch, settings):
+        # a cluster slow to answer answers a 404's first searches, and not its later ones
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        found, slow = {'hits': {'hits': []}}, ConnectionTimeout('TIMEOUT', 'read', None)
+
+        def late_404(at):
+            searches, _, clock = self.cluster(monkeypatch, settings, [found, slow, slow], hosts=1, seconds=5)
+            clock[0] = at
+            searches.search(index='i', body={})
+            clock[0] = at + 3
+            with pytest.raises(ConnectionTimeout):
+                searches.search(index='i', body={})
+
+        late_404(100.0)
+        late_404(110.0)
+        assert old_slugs._Clock.paused_till == float('-inf')
+        # one late in a while is a cluster's hiccup
+        late_404(150.0)
+        assert old_slugs._Clock.paused_till == float('-inf')
+        late_404(160.0)
+        late_404(170.0)
+        assert old_slugs._Clock.paused_till > 170
+
     def test_the_seconds_are_counted_from_the_first_search(self, monkeypatch, settings):
         # not from what the request did before -- a place's 404 page, the cache's answers
         from opensearchpy.exceptions import ConnectionError
@@ -480,6 +507,9 @@ class TestWhatA404Costs:
         assert client.transport.max_retries == 0
         # so that a node that timed out is marked dead, and the next search goes to another
         assert client.transport.retry_on_timeout is True
+        # for 30 s each time, not doubled: a short try late marks a slow node dead too
+        pool = client.transport.connection_pool
+        assert (pool.dead_timeout, pool.timeout_cutoff) == (30, 0)
 
     def test_a_client_that_fails_as_it_is_built_leaves_the_404(self, monkeypatch, caplog):
         from django.http import HttpResponseNotFound

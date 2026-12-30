@@ -60,5 +60,6 @@ def old_slugs_unpaused(monkeypatch):
 
     monkeypatch.setattr(old_slugs._Clock, 'said', float('-inf'))
     monkeypatch.setattr(old_slugs._Clock, 'paused_till', float('-inf'))
+    monkeypatch.setattr(old_slugs._Clock, 'late', ())
     monkeypatch.setattr(old_slugs._Shared, 'client', None)
     monkeypatch.setattr(old_slugs._Shared, 'of', None)

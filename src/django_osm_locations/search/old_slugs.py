@@ -80,11 +80,22 @@ PAUSE = 30
 #: end of a request's seconds would time out on a cluster that is well.
 SHORTEST_TRY = 0.5
 
+#: Searches unanswered late in their requests' seconds, in PAUSE seconds,
+#: that pause the process as one unanswered with all of them does: a cluster
+#: slow to answer -- a second each -- answers a 404's first searches, and
+#: leaves its later ones unanswered, at every 404, holding a worker for all
+#: its seconds. One well answers in milliseconds, and leaves none.
+LATE_IN_A_ROW = 3
+
 
 class _Clock:
-    """When this process last said so, and till when it does not search."""
+    """
+    When this process last said so, till when it does not search, and when
+    searches were unanswered late in their requests' seconds.
+    """
     said = float('-inf')
     paused_till = float('-inf')
+    late = ()
 
 
 class _Shared:
@@ -116,10 +127,13 @@ def quick_client():
     # no sniffing: the first sniff is made as the client is built, given the
     # client's timeout, of every node twice. And a node that did not answer
     # in time is marked dead, as one that refused is -- the transport marks
-    # only what it would try again -- so that the request's next search goes
-    # to another, not to it again, of half what is left each time
+    # only what it would try again -- so that the next search goes to
+    # another, not to it again, of half what is left each time: for PAUSE
+    # seconds each time, not doubled up to half an hour, since a node well
+    # but slow is marked so by a short try late in a request's seconds
     return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=True, max_retries=0,
-                      sniff_on_start=False, sniff_on_connection_fail=False, sniffer_timeout=None)
+                      sniff_on_start=False, sniff_on_connection_fail=False, sniffer_timeout=None,
+                      dead_timeout=PAUSE, timeout_cutoff=0)
 
 
 def _tries():
@@ -162,7 +176,8 @@ class Searches:
     time, answering 502-504 -- with nearly all of a request's seconds is not
     asked by any request of this process for PAUSE seconds: one hung behind
     a load balancer would hold a worker for all of them at every 404. Seconds
-    the request had spent before pause nothing, nor does an answer of an
+    the request had spent before pause nothing, unless LATE_IN_A_ROW
+    searches were so unanswered in PAUSE seconds, nor does an answer of an
     error. The client is the process's (_client): a node marked dead
     by one 404 is not asked by the next.
     """
@@ -225,8 +240,15 @@ class Searches:
         if error is None:
             # the request's own seconds, which pause nothing
             raise _spent()
+        if not unanswered:
+            # late in the request's seconds: says nothing of the cluster,
+            # unless others were so too, lately
+            now = monotonic()
+            _Clock.late = tuple(at for at in _Clock.late if at > now - PAUSE) + (now,)
+            unanswered = len(_Clock.late) >= LATE_IN_A_ROW
         if unanswered:
             _Clock.paused_till = monotonic() + PAUSE
+            _Clock.late = ()
         raise error
 
 
