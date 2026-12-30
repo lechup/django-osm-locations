@@ -21,6 +21,7 @@ consumer with a working index they cannot see:
 """
 import contextlib
 import re
+from datetime import datetime, timedelta, timezone
 
 from .client import get_client, get_index_prefix
 from .indexes import INDEXES
@@ -515,10 +516,29 @@ def _all(text, part):
 PREFIX = re.compile(r'[a-z0-9][a-z0-9_.+-]*')
 
 
+#: A part's token: a country's code, or a state's (index_token_for), as
+#: locations_index_cleanup reads it.
+TOKEN = re.compile(r'[a-z]{2}(?:-[a-z]{2})?')
+
+#: How far ahead of this machine's clock a pack's stamp may be: a stamp to
+#: come is newer than any build here, and the cleanup would keep it, and put
+#: it back, as the newest.
+STAMP_AHEAD = timedelta(days=1)
+
+
 def _pack_shape(packed):
     types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
-    return re.compile(r'{}-(?:{})-(?:(?P<token>[a-z]{{2}}(?:-[a-z]{{2}})?)-)?[0-9]{{14}}'.format(
-        re.escape(packed), types))
+    return re.compile(r'{}-(?:{})-(?:(?P<token>{})-)?(?P<stamp>[0-9]{{14}})'.format(
+        re.escape(packed), types, TOKEN.pattern))
+
+
+def _a_stamp(stamp):
+    """A time new_index_suffix could have written: one that is, and not to come."""
+    try:
+        made = datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return made <= datetime.now(timezone.utc) + STAMP_AHEAD
 
 
 def not_a_packs(indexes, packed):
@@ -526,22 +546,23 @@ def not_a_packs(indexes, packed):
     Those of ``indexes`` no pack packed under ``packed`` holds: a pack's are
     ``<packed>-<type>-[<token>-]<stamp>``, a prefix of PREFIX's characters,
     of the types this version knows, a token a country's code or a state's
-    (``pl``, ``us-ca``: index_token_for, as locations_index_cleanup reads
-    it) and a stamp the 14 digits new_index_suffix writes and retire_older
-    reads. A restore makes an index of every name a snapshot holds, so a
-    foreign or crafted one would make another application's indexes, or
-    another site's future ones, in the cluster it is loaded into.
+    (TOKEN) and a stamp the 14 digits new_index_suffix writes and
+    retire_older reads, of a time that is and not to come (STAMP_AHEAD). A
+    restore makes an index of every name a snapshot holds, so a foreign or
+    crafted one would make another application's indexes, or another
+    site's future ones, in the cluster it is loaded into.
     """
     if not packed or not PREFIX.fullmatch(packed):
         return list(indexes)
     shape = _pack_shape(packed)
-    return [index for index in indexes if not shape.fullmatch(index)]
+    return [index for index in indexes
+            if not (shape.fullmatch(index) and _a_stamp(shape.fullmatch(index).group('stamp')))]
 
 
 def pack_tokens(indexes, packed):
     """
     The tokens of a pack's indexes -- ``pl``, ``us-ca``, None for an index
-    of everything: one, of a pack of one part. Of names not_a_packs lets by.
+    of everything. Of names not_a_packs lets by.
     """
     shape = _pack_shape(packed)
     return {shape.fullmatch(index).group('token') for index in indexes}

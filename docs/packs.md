@@ -158,10 +158,13 @@ loaded: a snapshot taken whole (`SUCCESS`), all of whose indexes are named as
 a pack's are, `<prefix>-<type>-[<token>-]<stamp>`, of the types this version
 knows. One holding any other name is refused before anything is restored,
 the names given: a foreign or crafted one would make another application's
-indexes in the cluster, or another site's of a stamp to come. Its indexes
-are of one part, and of the one its name says -- `de-2026-12-20` holds `de`'s,
-`all-...` an index of everything -- since loading a part replaces the one
-loaded before: a `de` pack of Poland's indexes would replace Poland. Only
+indexes in the cluster, or another site's of a stamp to come. A pack whose
+name says a part -- `de-2026-12-20`, `us-ca-...` -- holds that part's indexes
+alone, and its states' (`us-...` may hold `us-ca`'s), since loading a part
+replaces the one loaded before: a `de` pack of Poland's indexes would replace
+Poland. One of all, or of a name of the operator's own, holds what was
+exported. A stamp is a time that is, not one to come, which the cleanup
+would keep as the newest build. Only
 the names checked are restored, and what a pack says of itself is printed
 with nothing a terminal would run. And one whose indexes did not all go
 under an alias, so that it would not be searched, says so and fails, rather

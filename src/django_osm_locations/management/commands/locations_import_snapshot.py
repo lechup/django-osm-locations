@@ -17,6 +17,7 @@ from ...search.client import get_client, get_index_prefix
 from ...search.snapshots import (
     DEFAULT_REPOSITORY,
     DEFAULT_REPOSITORY_PATH,
+    TOKEN,
     describe,
     forget_repository,
     not_a_packs,
@@ -188,7 +189,7 @@ class Command(BaseCommand):
             # what the directory says, not the operator: printed again and again
             if not name.isprintable():
                 raise CommandError('{}: the newest snapshot is named {!r}, which no pack is. It is not '
-                                   'loaded.'.format(location, name))
+                                   'loaded.'.format(said(location), name))
         snapshot = self._snapshot(client, repository, location, name)
         # a snapshot whose taking failed, or did not finish, is no pack
         if snapshot.get('state') != 'SUCCESS':
@@ -206,16 +207,17 @@ class Command(BaseCommand):
                 'Snapshot {} holds indexes no pack of this version has: {}. It is not loaded: a '
                 'restore would make them in the cluster, beside whatever else is there. A pack made '
                 'by a newer version may need it.'.format(name, ', '.join(repr(index) for index in odd)))
-        # one part, the one its name says: a de pack of Poland's indexes would
-        # replace Poland as it loads (retire_older), whatever it is called
-        tokens = pack_tokens(indexes, packed)
-        named = self.DATED.sub('', name) if self.DATED.search(name) else None
-        if len(tokens) > 1 or (named and tokens != {None if named == 'all' else named}):
-            raise CommandError(
-                'Snapshot {} holds indexes of {}, not of {} alone: it is not loaded, so that it '
-                'replaces nothing it is not.'.format(
-                    name, ', '.join(sorted(token or 'every country' for token in tokens)),
-                    named or 'one part'))
+        # of the part its name says, and its states: a de pack of Poland's
+        # indexes would replace Poland as it loads (retire_older). A pack of
+        # all, or of a name of the operator's own, holds what was exported
+        part = self.DATED.sub('', name)
+        if part != 'all' and TOKEN.fullmatch(part):
+            other = sorted({token or 'every country' for token in pack_tokens(indexes, packed)
+                            if token != part and not (token or '').startswith(part + '-')})
+            if other:
+                raise CommandError(
+                    'Snapshot {} holds indexes of {}, not of {}: it is not loaded, so that it '
+                    'replaces nothing it is not.'.format(name, ', '.join(other), part))
         # under this site's prefix, not the one it was packed under: another
         # site sharing the cluster reads the aliases of that one
         checked = indexes
@@ -368,13 +370,14 @@ class Command(BaseCommand):
         found = client.snapshot.get(repository=repository, snapshot='_all')
         snapshots = found.get('snapshots') or []
         if not snapshots:
-            return self.stdout.write('{}: empty'.format(location or repository))
-        self.stdout.write('{}:'.format(location or repository))
+            return self.stdout.write('{}: empty'.format(said(location or repository)))
+        self.stdout.write('{}:'.format(said(location or repository)))
+        # what a directory holds, which anyone may have made: said as printable
         for snapshot in snapshots:
             self.stdout.write('  {}  {} index(es)  {}  {}'.format(
-                snapshot.get('snapshot'),
+                said(snapshot.get('snapshot')),
                 len(snapshot.get('indices') or []),
-                snapshot.get('state', ''),
+                said(snapshot.get('state', '')),
                 describe(snapshot.get('metadata')),
             ))
 

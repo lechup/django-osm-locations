@@ -1250,6 +1250,9 @@ class TestALoadedPackIsAPack:
         # a token no country's or state's: it would not be replaced, nor cleaned up
         ['locations-places-pl-x1-20261120000000'],
         ['P-places-us-places-29991231235959', 'P-streets-pl-20261120000000'],
+        # a stamp that is no time, or one to come: the cleanup would keep it as the newest
+        ['locations-places-pl-20261399000000'],
+        ['locations-places-pl-29991231235959'],
         # a prefix no index can have, a terminal's escapes in it
         ['\x1b[2K\x1b[1Aall good-places-pl-20261120000000'],
         ['Locations-places-pl-20261120000000'],
@@ -1271,6 +1274,12 @@ class TestALoadedPackIsAPack:
         ('all-2026-11-20', ['locations-places-20261120000000']),
         # a name of the operator's own (--name) says no part
         ('poland-before-the-fix', ['locations-places-pl-20261120000000']),
+        ('poland-2026-12-22', ['locations-places-pl-20261120000000']),
+        # all of a cluster with countries built a country at a time, and the
+        # United States with their states
+        ('all-2026-12-30', ['locations-places-pl-20261120000000', 'locations-places-de-20261120000000',
+                            'locations-places-20261120000000']),
+        ('us-2026-12-30', ['locations-countries-us-20261120000000', 'locations-places-us-ca-20261120000000']),
     ])
     def test_a_packs_own_are_loaded(self, monkeypatch, name, indices):
         client, out = self._load(monkeypatch, indices, name=name)
@@ -1280,9 +1289,8 @@ class TestALoadedPackIsAPack:
         # a de pack of Poland's indexes would replace Poland as it loads
         ('de-2026-12-20', ['locations-places-pl-20261220000000']),
         ('pl-2026-12-20', ['locations-places-pl-20261220000000', 'locations-streets-de-20261220000000']),
-        ('all-2026-12-20', ['locations-places-pl-20261220000000']),
         ('pl-2026-12-20', ['locations-places-20261220000000']),
-        ('poland-before-the-fix', ['locations-places-pl-20261220000000', 'locations-places-de-20261220000000']),
+        ('us-ca-2026-12-20', ['locations-places-us-tx-20261220000000']),
     ])
     def test_one_of_other_parts_than_its_name_says_is_refused(self, monkeypatch, name, indices):
         from django.core.management.base import CommandError
@@ -1306,6 +1314,20 @@ class TestALoadedPackIsAPack:
             call_command('locations_import_snapshot', 'pl', '--host-root', str(tmp_path))
         assert '\x1b' not in str(raised.value) and 'which no pack is' in str(raised.value)
         assert client.snapshot.restored == []
+
+    def test_a_list_says_what_a_directory_holds_as_it_is(self, monkeypatch):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': 'pl-2026-11-20\x1b[2K', 'state': 'SUCCESS\x1b[1A', 'indices': []}]}
+        out = StringIO()
+        call_command('locations_import_snapshot', '--list', '--in', 'pl', stdout=out)
+        assert '\x1b' not in out.getvalue() and 'pl-2026-11-20' in out.getvalue()
 
     def test_what_a_pack_says_of_itself_is_said_as_it_is(self):
         line = snapshots.describe({'version': '9.9\x1b[2K', 'commit': 'abc\x1b[1A', 'loads_with': '0.2\n0'})
