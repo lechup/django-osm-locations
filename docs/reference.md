@@ -13,7 +13,7 @@ needs one, as the last column says.
 | `LOCATIONS_SEARCH_TIMEOUT` | `"2s"` | the time limit of each search request the API sends; one that runs out answers with what it found; `None` for no limit |
 | `LOCATIONS_TYPE_BOOSTS` | countries 8, country subareas 5, places 4, place subareas 2, streets 1, addresses 0.5 | the weight of each type in a mixed search; a table given replaces the default whole, and a type it leaves out weighs 1 (see [Relevance](api.md#relevance)) |
 | `LOCATIONS_ANCESTOR_NAMES_CACHE_TIMEOUT` | `3600` | seconds the translated names of ancestors are kept in Django's default cache, for `?lang=`; `0` asks the index each time |
-| `LOCATIONS_OLD_SLUG_TIMEOUT` | `5` | seconds the searches of one 404 for old slugs are given together; a cluster that does not answer in them leaves the 404 as it was (see [Old slugs](data-model.md#old-slugs)) |
+| `LOCATIONS_OLD_SLUG_TIMEOUT` | `5` | seconds the searches of one 404 for old slugs are given together, half a second at least: a number, or `"5s"` and `"500ms"`; a cluster that does not answer in them leaves the 404 as it was (see [Old slugs](data-model.md#old-slugs)) |
 | `LOCATIONS_OLD_SLUG_SEGMENTS` | `8` | how many of a 404's path's last segments shaped like slugs are looked up as old slugs (see [Old slugs](data-model.md#old-slugs)) |
 | `LOCATIONS_OLD_SLUG_CACHE_TIMEOUT` | `86400` | seconds an old slug's answer is kept in Django's default cache, one that found nothing 300 at most (see [Old slugs](data-model.md#old-slugs)) |
 | `ROOT_URL` | none | the site's apex host, `example.com`; needed by `PlaceSubdomainMiddleware` |

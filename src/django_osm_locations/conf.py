@@ -6,9 +6,13 @@ from PyPI its own package directory is inside site-packages and is the wrong
 place to write multi-gigabyte OSM extracts or cache files. Point these at a
 writable location in your project instead.
 """
+import logging
 import os
+import re
 
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 
 def _project_dir():
@@ -69,7 +73,20 @@ def get_old_slug_segments():
     costs up to four searches; every segment was, and one request for
     /a1/a2/.../a1000/ made two thousand.
     """
-    return max(0, int(getattr(settings, 'LOCATIONS_OLD_SLUG_SEGMENTS', 8)))
+    asked = getattr(settings, 'LOCATIONS_OLD_SLUG_SEGMENTS', None)
+    try:
+        return max(0, int(8 if asked is None else asked))
+    except (TypeError, ValueError):
+        return _misread('LOCATIONS_OLD_SLUG_SEGMENTS', asked, 8)
+
+
+#: The fewest seconds old slugs are given: a search's try takes half a
+#: second at least (search.old_slugs.SHORTEST_TRY), and fewer were none.
+OLD_SLUG_SECONDS_LEAST = 0.5
+
+#: LOCATIONS_SEARCH_TIMEOUT's form, "2s", and "500ms": seconds, as a number
+#: is.
+_SECONDS = re.compile(r'\s*(?P<number>[0-9]+(?:\.[0-9]*)?)\s*(?P<unit>ms|s)?\s*')
 
 
 def get_old_slug_timeout():
@@ -77,11 +94,36 @@ def get_old_slug_timeout():
     Seconds the searches of one 404 for old slugs are given, all of them --
     both middlewares' -- together.
 
-    Set ``LOCATIONS_OLD_SLUG_TIMEOUT``. Five by default: a cluster that
-    answers takes milliseconds, and one that does not held a worker for
-    minutes, then made the 404 a 500.
+    Set ``LOCATIONS_OLD_SLUG_TIMEOUT``: a number, or ``"5s"`` and
+    ``"500ms"`` as LOCATIONS_SEARCH_TIMEOUT is set; half a second at least.
+    Five by default (and for ``None``): a cluster that answers takes
+    milliseconds, and one that does not held a worker for minutes, then made
+    the 404 a 500.
     """
-    return float(getattr(settings, 'LOCATIONS_OLD_SLUG_TIMEOUT', 5))
+    asked = getattr(settings, 'LOCATIONS_OLD_SLUG_TIMEOUT', None)
+    if asked is None:
+        seconds = 5.0
+    elif isinstance(asked, (int, float)) and not isinstance(asked, bool):
+        seconds = float(asked)
+    else:
+        shape = _SECONDS.fullmatch(asked) if isinstance(asked, str) else None
+        if shape is None:
+            return _misread('LOCATIONS_OLD_SLUG_TIMEOUT', asked, 5.0)
+        seconds = float(shape['number']) / (1000 if shape['unit'] == 'ms' else 1)
+    if seconds != seconds:
+        return _misread('LOCATIONS_OLD_SLUG_TIMEOUT', asked, 5.0)
+    return max(OLD_SLUG_SECONDS_LEAST, seconds)
+
+
+_misread_said = set()
+
+
+def _misread(setting, asked, default):
+    """The default for a setting that cannot be read, said once a process: not a 500 at every 404."""
+    if (setting, repr(asked)) not in _misread_said:
+        _misread_said.add((setting, repr(asked)))
+        logger.warning('%s = %r cannot be read; %r is used', setting, asked, default)
+    return default
 
 
 def get_reserved_subdomains():

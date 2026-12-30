@@ -93,8 +93,11 @@ def quick_client():
     again, on the next node, each try given what is left of its seconds.
     """
     # no sniffing: the first sniff is made as the client is built, given the
-    # client's timeout, of every node twice
-    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=False, max_retries=0,
+    # client's timeout, of every node twice. And a node that did not answer
+    # in time is marked dead, as one that refused is -- the transport marks
+    # only what it would try again -- so that the request's next search goes
+    # to another, not to it again, of half what is left each time
+    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=True, max_retries=0,
                       sniff_on_start=False, sniff_on_connection_fail=False, sniffer_timeout=None)
 
 
@@ -102,14 +105,35 @@ def _tries():
     """
     How many tries a search is given: one a node, the hosts of the client's
     settings, and two of one -- a 503 of a load balancer is not the end.
-    Each takes what is left of the request's seconds, shared by the tries
-    still to come, and SHORTEST_TRY at least: ten nodes of five seconds try
-    each half a second, not none.
+    Each takes half of what is left of the request's seconds, the last all
+    of it, and SHORTEST_TRY at least: a slow cluster of ten nodes is given
+    as long as one of a node, and a node down leaves the next the rest.
     """
     from django.conf import settings
 
     hosts = (getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}).get('hosts') or get_hosts()
     return max(2, len(hosts) if isinstance(hosts, (list, tuple)) else 1)
+
+
+def _not_reached(error):
+    """
+    Whether a search's error says the cluster was not reached: a connection
+    refused, a name not found, one not made in time -- not a node that took
+    the search and was slow to answer, nor one answering 502-504.
+    """
+    from opensearchpy.exceptions import ConnectionError, ConnectionTimeout
+
+    if not isinstance(error, ConnectionError):
+        return False
+    if not isinstance(error, ConnectionTimeout):
+        # urllib3's connection wraps its connect timeout as this
+        return True
+    # requests' connection wraps its connect timeout as a ConnectionTimeout
+    try:
+        from requests.exceptions import ConnectTimeout
+    except ImportError:
+        return False
+    return isinstance(error.info, ConnectTimeout)
 
 
 def _spent():
@@ -125,20 +149,23 @@ class Searches:
     The searches of one request for old slugs -- PlaceSubdomainMiddleware's
     and OldSlugRedirectMiddleware's: a client for resolve_old_slug.
 
-    They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together. A search is
-    tried up to _tries times, on the next node each time (the client's
-    round), when a node does not answer or answers 502-504 -- each try a
-    share of what is left, SHORTEST_TRY at least -- so one node down, or
-    slow, is no 404, and the tries take no longer than the seconds. The
-    client is built at the first, so an answer in the cache needs no
-    cluster; and after one fails, or the time is spent, none is tried. A
-    cluster that could not be reached with a request's whole seconds is not
-    asked by any request of this process for PAUSE seconds: seconds spent
-    by the request before pause nothing.
+    They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together, from the
+    first search: an answer in the cache, and what the request does before,
+    take none. A search is tried up to _tries times, on the next node each
+    time (the client's round, a node that failed marked dead), when a node
+    does not answer or answers 502-504 -- each try half of what is left,
+    the last all of it, SHORTEST_TRY at least -- so one node down, or slow,
+    is no 404, and the tries take no longer than the seconds. The client is
+    built at the first, so an answer in the cache needs no cluster; and
+    after one fails, or the time is spent, none is tried. A cluster that
+    could not be reached at all (_not_reached), with nearly all of a
+    request's seconds, is not asked by any request of this process for
+    PAUSE seconds; a slow one, and seconds the request had spent before,
+    pause nothing.
     """
 
     def __init__(self):
-        self.deadline = monotonic() + get_old_slug_timeout()
+        self.deadline = None
         self.tries = _tries()
         self.client = None
         self.failed = False
@@ -159,6 +186,8 @@ class Searches:
         if monotonic() < _Clock.paused_till:
             self.failed = True
             raise ConnectionError('N/A', 'the cluster was not reached less than {} s ago'.format(PAUSE), None)
+        if self.deadline is None:
+            self.deadline = monotonic() + get_old_slug_timeout()
         if self.client is None:
             try:
                 self.client = quick_client()
@@ -175,11 +204,13 @@ class Searches:
                 # its seconds were spent in part before: what it cannot reach
                 # in the rest says nothing of the cluster
                 unreached = False
+            last = tried == self.tries - 1
             try:
                 return self.client.search(
-                    request_timeout=max(SHORTEST_TRY, left / (self.tries - tried)), **kwargs)
+                    request_timeout=left if last else max(SHORTEST_TRY, left / 2), **kwargs)
             except ConnectionError as failed:
                 error = failed
+                unreached = unreached and _not_reached(failed)
             except TransportError as failed:
                 if failed.status_code not in (502, 503, 504):
                     self.failed = True

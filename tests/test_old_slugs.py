@@ -295,26 +295,24 @@ class TestWhatA404Costs:
         assert response['Location'] == '/ulica/florianska-krakow/'
 
     def test_what_pauses_the_process_is_a_cluster_not_reached(self, monkeypatch, settings):
-        # not a request's own seconds spent -- anyone can spend them -- nor a 503 the cluster answers
+        # not a request's own seconds spent -- anyone can spend them -- nor a 503 the cluster
+        # answers, nor a search it took and was slow to answer
         from opensearchpy.exceptions import ConnectionTimeout, TransportError
 
         from django_osm_locations.search import old_slugs
 
-        clock = [100.0]
-
-        class Busy:
-            def search(self, **kwargs):
-                raise TransportError(503, 'unavailable', None)
-
-        monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
-        monkeypatch.setattr(old_slugs, 'quick_client', Busy)
-        settings.LOCATIONS_OLD_SLUG_TIMEOUT = 5
-        searches = old_slugs.Searches()
+        found = {'hits': {'hits': []}}
+        searches, given, clock = self.cluster(monkeypatch, settings, [found], hosts=1, seconds=5)
+        searches.search(index='i', body={})
         clock[0] = 104.6
         with pytest.raises(ConnectionTimeout, match='spent'):
             searches.search(index='i', body={})
-        with pytest.raises(TransportError):
-            old_slugs.Searches().search(index='i', body={})
+        for failure in (TransportError(503, 'unavailable', None),
+                        ConnectionTimeout('TIMEOUT', 'Read timed out. (read timeout=2.5)', None)):
+            searches, given, _ = self.cluster(monkeypatch, settings, [failure, failure], hosts=1, seconds=5)
+            with pytest.raises(type(failure)):
+                searches.search(index='i', body={})
+            assert given == [2.5, 2.5]
         assert old_slugs._Clock.paused_till == float('-inf')
 
     def test_its_searches_are_given_seconds_once(self, monkeypatch):
@@ -323,8 +321,8 @@ class TestWhatA404Costs:
         given = []
         monkeypatch.setattr(old_slugs, 'get_client', lambda **kwargs: given.append(kwargs))
         old_slugs.quick_client()
-        # it tries once: Searches tries again, each try what is left
-        assert given == [{'timeout': 5.0, 'retry_on_timeout': False, 'max_retries': 0, 'sniff_on_start': False,
+        # it tries once, and marks a node that timed out dead: Searches tries again, on another
+        assert given == [{'timeout': 5.0, 'retry_on_timeout': True, 'max_retries': 0, 'sniff_on_start': False,
                           'sniff_on_connection_fail': False, 'sniffer_timeout': None}]
 
     def test_a_search_is_tried_once_a_node_and_twice_of_one(self, settings):
@@ -367,8 +365,8 @@ class TestWhatA404Costs:
         found = {'hits': {'hits': []}}
         searches, given, _ = self.cluster(monkeypatch, settings, [ConnectionTimeout('TIMEOUT', 'slow', None), found])
         assert searches.search(index='i', body={}) == found
-        # its share of six seconds, then the next node a share of what is left
-        assert given == [2.0, 2.0]
+        # half of six seconds, then the next node half of what is left
+        assert given == [3.0, 1.5]
         assert not searches.failed and old_slugs._Clock.paused_till == float('-inf')
 
     def test_nor_does_a_503(self, monkeypatch, settings):
@@ -380,34 +378,70 @@ class TestWhatA404Costs:
         assert searches.search(index='i', body={}) == found
         assert given == [2.5, 2.5]
 
-    def test_ten_nodes_are_tried_half_a_second_each_not_never(self, monkeypatch, settings):
+    def test_a_slow_cluster_of_ten_nodes_is_given_as_long_as_one_of_one(self, monkeypatch, settings):
         found = {'hits': {'hits': []}}
         searches, given, _ = self.cluster(monkeypatch, settings, [found], hosts=10, seconds=5)
         assert searches.search(index='i', body={}) == found
-        assert given == [0.5]
+        assert given == [2.5]
 
     def test_what_a_request_cannot_reach_late_in_its_seconds_pauses_nothing(self, monkeypatch, settings):
-        # a fresh request would have had them all: a slow cluster is not one not reached
-        from opensearchpy.exceptions import ConnectionTimeout
+        # a fresh request would have had them all
+        from opensearchpy.exceptions import ConnectionError
 
         from django_osm_locations.search import old_slugs
 
-        slow = [ConnectionTimeout('TIMEOUT', 'slow', None) for _ in range(3)]
-        searches, given, clock = self.cluster(monkeypatch, settings, slow, hosts=1, seconds=5)
+        found = {'hits': {'hits': []}}
+        refused = [found] + [ConnectionError('N/A', 'refused', None) for _ in range(2)]
+        searches, given, clock = self.cluster(monkeypatch, settings, refused, hosts=1, seconds=5)
+        searches.search(index='i', body={})
         clock[0] = 103.0
-        with pytest.raises(ConnectionTimeout):
+        with pytest.raises(ConnectionError):
             searches.search(index='i', body={})
-        assert given == [1.0, 1.0]
+        assert given == [2.5, 1.0, 1.0]
         assert old_slugs._Clock.paused_till == float('-inf')
 
     def test_but_one_not_reached_with_all_of_them_pauses_the_process(self, monkeypatch, settings):
-        from opensearchpy.exceptions import ConnectionTimeout
+        from opensearchpy.exceptions import ConnectionError
 
         from django_osm_locations.search import old_slugs
 
-        down = [ConnectionTimeout('TIMEOUT', 'dropped', None) for _ in range(3)]
+        # urllib3's connect timeout, as its connection wraps it, and a refusal
+        down = [ConnectionError('N/A', 'ConnectTimeoutError', None), ConnectionError('N/A', 'refused', None)]
         searches, given, clock = self.cluster(monkeypatch, settings, down, hosts=1, seconds=5)
+        with pytest.raises(ConnectionError):
+            searches.search(index='i', body={})
+        assert given == [2.5, 2.5]
+        assert old_slugs._Clock.paused_till == clock[0] + old_slugs.PAUSE
+
+    def test_as_does_a_connect_timeout_of_requests_connection(self, monkeypatch, settings):
+        # which wraps it as a ConnectionTimeout, as it does a read timeout
+        from opensearchpy.exceptions import ConnectionTimeout
+        from requests.exceptions import ConnectTimeout, ReadTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        assert old_slugs._not_reached(ConnectionTimeout('TIMEOUT', 'x', ConnectTimeout()))
+        assert not old_slugs._not_reached(ConnectionTimeout('TIMEOUT', 'x', ReadTimeout()))
+        down = [ConnectionTimeout('TIMEOUT', 'x', ConnectTimeout()) for _ in range(2)]
+        searches, _, clock = self.cluster(monkeypatch, settings, down, hosts=1, seconds=5)
         with pytest.raises(ConnectionTimeout):
+            searches.search(index='i', body={})
+        assert old_slugs._Clock.paused_till == clock[0] + old_slugs.PAUSE
+
+    def test_the_seconds_are_counted_from_the_first_search(self, monkeypatch, settings):
+        # not from what the request did before -- a place's 404 page, the cache's answers
+        from opensearchpy.exceptions import ConnectionError
+
+        from django.test import RequestFactory
+
+        from django_osm_locations.search import old_slugs
+
+        down = [ConnectionError('N/A', 'refused', None) for _ in range(2)]
+        _, given, clock = self.cluster(monkeypatch, settings, down, hosts=1, seconds=5)
+        request = RequestFactory().get('/')
+        searches = old_slugs.Searches.of(request)
+        clock[0] = 103.0
+        with pytest.raises(ConnectionError):
             searches.search(index='i', body={})
         assert given == [2.5, 2.5]
         assert old_slugs._Clock.paused_till == clock[0] + old_slugs.PAUSE
@@ -419,7 +453,8 @@ class TestWhatA404Costs:
         settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://127.0.0.1:9', 'http://127.0.0.1:9']
         client = old_slugs.quick_client()
         assert client.transport.max_retries == 0
-        assert client.transport.retry_on_timeout is False
+        # so that a node that timed out is marked dead, and the next search goes to another
+        assert client.transport.retry_on_timeout is True
 
     def test_a_client_that_fails_as_it_is_built_leaves_the_404(self, monkeypatch, caplog):
         from django.http import HttpResponseNotFound
@@ -481,9 +516,9 @@ class TestWhatA404Costs:
         searches.search(index='i', body={})
         clock[0] = 104.2
         searches.search(index='i', body={})
-        # two tries of the one node, each half of what is left, half a second at least
-        assert given == [2.0, 1.0, 0.5]
-        clock[0] = 104.6
+        # from the first search on: each half of what is left
+        assert given == pytest.approx([2.5, 1.5, 0.9])
+        clock[0] = 105.6
         with pytest.raises(ConnectionTimeout, match='spent'):
             searches.search(index='i', body={})
         clock[0] = 100.0
@@ -491,8 +526,8 @@ class TestWhatA404Costs:
             searches.search(index='i', body={})
         assert len(given) == 3 and searches.failed
 
-    def test_nodes_tried_one_by_one_share_them(self, monkeypatch, settings):
-        # a search that a node does not answer is tried on the next, each its time again
+    def test_the_first_try_is_given_half_of_them(self, monkeypatch, settings):
+        # half, however many nodes there are: the rest for the next
         from django_osm_locations.search import old_slugs
 
         given = []
@@ -507,7 +542,7 @@ class TestWhatA404Costs:
         settings.LOCATIONS_OLD_SLUG_TIMEOUT = 6
         settings.LOCATIONS_OPENSEARCH_HOSTS = ['http://a:9200', 'http://b:9200', 'http://c:9200']
         old_slugs.Searches().search(index='i', body={})
-        assert given == [2.0]
+        assert given == [3.0]
 
     def test_the_time_a_client_takes_to_build_is_counted(self, monkeypatch, settings):
         from opensearchpy.exceptions import ConnectionTimeout
@@ -539,7 +574,7 @@ class TestWhatA404Costs:
     def test_a_failure_pauses_the_process_not_the_cache(self, monkeypatch):
         from django.http import HttpResponseNotFound
         from django.test import RequestFactory
-        from opensearchpy.exceptions import ConnectionTimeout
+        from opensearchpy.exceptions import ConnectionError
 
         from django_osm_locations.middleware import OldSlugRedirectMiddleware
         from django_osm_locations.search import old_slugs
@@ -549,7 +584,8 @@ class TestWhatA404Costs:
         class Dropping:
             def search(self, **kwargs):
                 asked.append(clock[0])
-                raise ConnectionTimeout('TIMEOUT', 'timed out', None)
+                # urllib3's connect timeout, as its connection wraps it
+                raise ConnectionError('N/A', 'ConnectTimeoutError', None)
 
         known = {old_slugs._key('florianska-25986049', None, None): 'florianska-krakow'}
         monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
