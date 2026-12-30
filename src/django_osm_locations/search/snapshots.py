@@ -343,10 +343,13 @@ def wait_for(name, client=None, repository=DEFAULT_REPOSITORY, interval=3,
 
 #: Settings of a pack's indexes left behind as they are restored: where
 #: their shards may go and how they are recovered, blocks, pipelines,
-#: hiding, a lifecycle policy, slow logs and what is read at start -- a
-#: foreign or crafted pack's would leave its shards unassigned, the indexes
-#: unwritable, unsearchable, unlisted, or deleted, every search logged with
-#: what was asked, or memory spent, in the cluster it is loaded into. Their replicas are this package's
+#: hiding, a lifecycle policy, slow logs, what is read at start, the shards
+#: a write waits for, a scoring of a script's, how shards are stored and
+#: their translog -- a foreign or crafted pack's would leave its shards
+#: unassigned or unopened, the indexes unwritable, unsearchable, unlisted,
+#: or deleted, every search logged with what was asked, or a script of its
+#: run at every search, in the cluster it is loaded into. None is one this
+#: package sets (indexes.SETTINGS). Their replicas are this package's
 #: (RESTORED_SETTINGS).
 IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.allocation.*', 'index.unassigned.*',
                     'index.priority', 'index.blocks.*',
@@ -354,7 +357,9 @@ IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.allocation.*', 'index.u
                     'index.hidden', 'index.plugins.index_state_management.*',
                     'index.opendistro.index_state_management.*',
                     'index.search.slowlog.*', 'index.indexing.slowlog.*',
-                    'index.store.preload', 'index.shard.check_on_startup')
+                    'index.store.preload', 'index.shard.check_on_startup',
+                    'index.write.wait_for_active_shards', 'index.similarity.*', 'index.codec',
+                    'index.store.type', 'index.routing.rebalance.*', 'index.translog.*')
 
 #: What every restored index is given: the replicas indexes.SETTINGS makes
 #: every index with, not a pack's -- one of more stays yellow on one node --

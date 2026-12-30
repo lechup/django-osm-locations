@@ -49,7 +49,7 @@ def cluster(opensearch):
     packed = 'test{}'.format(uuid.uuid4().hex[:8])
     made = []
 
-    def pack(country, stamp, own=None):
+    def pack(country, stamp, own=None, shards=1):
         """A pack of one country: two indexes of a document each, of ``own`` settings, snapshotted and deleted."""
         directory = '{}-{}-{}'.format(packed, country, stamp)
         repository, location = snapshots.repository_for(directory, root=ROOT)
@@ -59,7 +59,8 @@ def cluster(opensearch):
             pytest.skip('the test cluster has no path.repo: {}'.format(error))
         indexes = ['{}-{}-{}-{}'.format(packed, kind, country, stamp) for kind in ('places', 'streets')]
         for index in indexes:
-            opensearch.indices.create(index=index, body={'settings': {'number_of_replicas': 0}})
+            opensearch.indices.create(index=index, body={'settings': {'number_of_replicas': 0,
+                                                                      'number_of_shards': shards}})
             opensearch.index(index=index, id=1, body={'name': country},
                              params={'refresh': 'true'})
             if own:
@@ -153,12 +154,25 @@ def test_a_packs_own_settings_of_where_its_shards_go_are_not_restored(opensearch
         'number_of_replicas': 3, 'auto_expand_replicas': '0-all', 'routing.allocation.require._name': node,
         'routing.allocation.total_shards_per_node': 1, 'blocks.write': True, 'hidden': True,
         'allocation.max_retries': 0, 'priority': 99, 'search.slowlog.threshold.query.warn': '0ms',
-        'unassigned.node_left.delayed_timeout': '9h'}))
+        'unassigned.node_left.delayed_timeout': '9h', 'translog.durability': 'async',
+        'write.wait_for_active_shards': 'all'}))
 
     index = '{}-places-pl-{}'.format(poland, OLDER)
     restored = opensearch.indices.get_settings(index=index)[index]['settings']['index']
-    for setting in ('routing', 'blocks', 'hidden', 'allocation', 'priority', 'search', 'unassigned'):
+    for setting in ('routing', 'blocks', 'hidden', 'allocation', 'priority', 'search', 'unassigned',
+                    'translog', 'write'):
         assert setting not in restored, setting
     assert restored['number_of_replicas'] == '0'
     assert restored.get('auto_expand_replicas', 'false') == 'false'
     assert names(opensearch, '{}-places'.format(poland)) == ['pl']
+
+
+def test_a_pack_of_an_index_of_more_shards_than_a_packs_is_not_restored(opensearch, cluster, settings):
+    # as the index's own metadata in the snapshot says: what the restore would make
+    from django.core.management.base import CommandError
+
+    pack, packed = cluster
+    poland = '{}-pl'.format(packed)
+    with pytest.raises(CommandError, match='more shards than 1'):
+        load(settings, poland, *pack('pl', OLDER, shards=3))
+    assert not opensearch.indices.exists(index='{}-places-pl-{}'.format(poland, OLDER))

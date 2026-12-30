@@ -170,22 +170,34 @@ class Command(BaseCommand):
             raise CommandError('\n'.join(unsearched))
 
     @staticmethod
-    def _within_bounds(name, snapshot, indexes, packed):
+    def _within_bounds(client, repository, name, indexes, packed):
         """
         Refuse a pack bigger than this package makes one: every index of one
         shard (indexes.SETTINGS), one of each type and token, and no more of
         them than this version's types of its every country and of
         everything. A restore takes its shards from the cluster's limit,
         which every other application shares.
+
+        The shards of each index as the restore reads them, from the index's
+        own metadata (the snapshot's status), not the count the snapshot
+        says of itself: a crafted pack writes both.
         """
         from ...search.indexes import INDEXES, SETTINGS
 
-        shards = (snapshot.get('shards') or {}).get('total') or 0
-        every = len(snapshot.get('indices') or [])
-        if shards > every * SETTINGS['index']['number_of_shards']:
+        each = SETTINGS['index']['number_of_shards']
+        try:
+            status = client.snapshot.status(repository=repository, snapshot=name)
+        except Exception as error:
+            raise CommandError('The shards of snapshot {} cannot be read: {}. It is not loaded.'.format(
+                said(name), said(error)))
+        held = ((status.get('snapshots') or [{}])[0].get('indices')) or {}
+        shards = {index: ((held.get(index) or {}).get('shards_stats') or {}).get('total') for index in indexes}
+        over = sorted(index for index, count in shards.items() if not isinstance(count, int) or count > each)
+        if over:
             raise CommandError(
-                'Snapshot {} holds {} shards of {} indexes, where every index of a pack is of {}: it '
-                'is not loaded.'.format(said(name), shards, every, SETTINGS['index']['number_of_shards']))
+                'Snapshot {} holds indexes of more shards than {}, every pack index\'s, or of none said: {}. '
+                'It is not loaded: a restore takes them from the cluster\'s limit.'.format(
+                    said(name), each, ', '.join('{} ({})'.format(index, said(shards[index])) for index in over)))
         again = twice(indexes, packed)
         if again:
             raise CommandError(
@@ -263,7 +275,7 @@ class Command(BaseCommand):
             # nothing loaded -- not "already loaded"
             raise CommandError('Snapshot {} holds no index of a type {} knows: nothing is loaded.'.format(
                 said(name), __version__))
-        self._within_bounds(name, snapshot, indexes, packed)
+        self._within_bounds(client, repository, name, indexes, packed)
         tokens = pack_tokens(indexes, packed)
         # of a country no importer of this version makes: a newer version's,
         # which the next pack of it replaces as any -- said, not refused

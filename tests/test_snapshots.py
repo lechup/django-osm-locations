@@ -60,12 +60,19 @@ class FakeSnapshot:
         self.gets = 0
         #: what the snapshot holds: a pack's index, as the loader wants
         self.indices = ['locations-places-pl-20260101000000']
+        #: shards of an index, as its own metadata in the snapshot says: 1 unless here
+        self.shards = {}
 
     def get(self, repository, snapshot):
         self.gets += 1
         state = self.states[min(self.gets - 1, len(self.states) - 1)]
         return {'snapshots': [{'snapshot': snapshot, 'state': state,
                                'indices': self.indices, 'shards': {'successful': 1, 'total': 1}}]}
+
+    def status(self, repository, snapshot):
+        found = self.get(repository, snapshot)['snapshots'][0]
+        return {'snapshots': [{'snapshot': snapshot, 'indices': {
+            index: {'shards_stats': {'total': self.shards.get(index, 1)}} for index in found.get('indices') or []}}]}
 
     def create_repository(self, repository, body):
         if self.fail_register:
@@ -1556,18 +1563,30 @@ class TestALoadedPackIsAPack:
         assert client.snapshot.restored == []
 
     def test_one_of_more_shards_than_a_pack_has_is_refused(self, monkeypatch):
-        # a restore takes them from the cluster's limit, which every application shares
-        from django.core.management import call_command
+        # a restore takes them from the cluster's limit, which every application shares --
+        # as the index's own metadata says, whatever the snapshot says of itself
         from django.core.management.base import CommandError
-        from django_osm_locations.management.commands import locations_import_snapshot as command
 
         client = FakeClient()
-        monkeypatch.setattr(command, 'get_client', lambda: client)
-        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
-            'snapshot': snapshot, 'state': 'SUCCESS', 'indices': ['locations-places-pl-20261120000000'],
-            'shards': {'successful': 500, 'total': 500}}]}
-        with pytest.raises(CommandError, match='500 shards of 1 indexes'):
-            call_command('locations_import_snapshot', 'pl-2026-11-20', stdout=StringIO())
+        client.snapshot.shards = {'locations-places-pl-20261120000000': 500}
+        with pytest.raises(CommandError, match=r'more shards than 1.*locations-places-pl-20261120000000 \(500\)'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+        assert client.snapshot.restored == []
+
+    def test_nor_one_whose_shards_cannot_be_read(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        client.snapshot.status = lambda repository, snapshot: {'snapshots': [{'indices': {}}]}
+        with pytest.raises(CommandError, match='or of none said'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+
+        def unreadable(repository, snapshot):
+            raise RuntimeError('snapshot_missing_exception')
+
+        client.snapshot.status = unreadable
+        with pytest.raises(CommandError, match='cannot be read'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
         assert client.snapshot.restored == []
 
     def test_one_of_two_of_a_type_and_part_is_refused(self, monkeypatch):

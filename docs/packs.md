@@ -179,15 +179,18 @@ build. Of a prefix more than one way -- a newer type's name holding a known
 one's, `places-streets` -- a pack is refused, rather than read under the
 wrong prefix; a prefix is one OpenSearch allows (`położenia` and `loc@prod`
 are), with nothing a terminal would run. Nor is a pack bigger than this
-package makes one: of an index of more than one shard, of two of a type and
+package makes one: of an index of more than one shard (as the index's own
+metadata in it says, which is what a restore makes), of two of a type and
 part, or of more indexes than this version's types of its every country
 could be -- a restore takes its shards from the cluster's limit, which every
 other application shares. Only the names checked are restored, without the settings of
 where their shards may go and how they recover, blocks, pipelines, hiding,
-lifecycle policies, slow logs and what is read at start, and with this
-package's replicas (none): a crafted pack's would leave the shards
-unassigned, the indexes unwritable, unsearchable, unlisted or deleted, or
-log every search, in the cluster. What a pack says of itself is printed with
+lifecycle policies, slow logs, what is read at start, the shards a write
+waits for, scoring of its own, how shards are stored and their translog --
+none of which this package sets -- and with this package's replicas (none):
+a crafted pack's would leave the shards unassigned or unopened, the indexes
+unwritable, unsearchable, unlisted or deleted, log every search, or run a
+script of its own at every search, in the cluster. What a pack says of itself is printed with
 nothing a terminal would run. And one whose indexes did not all go
 under an alias, so that it would not be searched, says so and fails, rather
 than report the aliases serving.
