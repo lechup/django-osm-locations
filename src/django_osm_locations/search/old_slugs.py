@@ -89,22 +89,22 @@ class _Clock:
 
 def quick_client():
     """
-    A client for the searches of a 404: tried again on the next node when a
-    node does not answer, or answers 502-504, as many times as _tries says,
-    each try a share of LOCATIONS_OLD_SLUG_TIMEOUT -- so one node of three
-    down, or slow, is no 404, and the tries together take no longer.
+    A client for the searches of a 404, which tries once: Searches tries
+    again, on the next node, each try given what is left of its seconds.
     """
     # no sniffing: the first sniff is made as the client is built, given the
     # client's timeout, of every node twice
-    return get_client(timeout=get_old_slug_timeout() / _tries(), retry_on_timeout=True,
-                      max_retries=_tries() - 1, sniff_on_start=False, sniff_on_connection_fail=False,
-                      sniffer_timeout=None)
+    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=False, max_retries=0,
+                      sniff_on_start=False, sniff_on_connection_fail=False, sniffer_timeout=None)
 
 
 def _tries():
     """
     How many tries a search is given: one a node, the hosts of the client's
     settings, and two of one -- a 503 of a load balancer is not the end.
+    Each takes what is left of the request's seconds, shared by the tries
+    still to come, and SHORTEST_TRY at least: ten nodes of five seconds try
+    each half a second, not none.
     """
     from django.conf import settings
 
@@ -125,11 +125,16 @@ class Searches:
     The searches of one request for old slugs -- PlaceSubdomainMiddleware's
     and OldSlugRedirectMiddleware's: a client for resolve_old_slug.
 
-    They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together, each what is
-    left, shared by its tries; the client is built at the first, so an
-    answer in the cache needs no cluster; and after one fails, or the time is
-    spent, none is tried. A cluster that could not be reached is not asked
-    by any request of this process for PAUSE seconds.
+    They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together. A search is
+    tried up to _tries times, on the next node each time (the client's
+    round), when a node does not answer or answers 502-504 -- each try a
+    share of what is left, SHORTEST_TRY at least -- so one node down, or
+    slow, is no 404, and the tries take no longer than the seconds. The
+    client is built at the first, so an answer in the cache needs no
+    cluster; and after one fails, or the time is spent, none is tried. A
+    cluster that could not be reached with a request's whole seconds is not
+    asked by any request of this process for PAUSE seconds: seconds spent
+    by the request before pause nothing.
     """
 
     def __init__(self):
@@ -147,7 +152,7 @@ class Searches:
         return searches
 
     def search(self, **kwargs):
-        from opensearchpy.exceptions import ConnectionError, OpenSearchException
+        from opensearchpy.exceptions import ConnectionError, OpenSearchException, TransportError
 
         if self.failed:
             raise ConnectionError('N/A', 'a search of this request failed already', None)
@@ -160,21 +165,36 @@ class Searches:
             except OpenSearchException:
                 self.failed = True
                 raise
-        each = (self.deadline - monotonic()) / self.tries
-        if each < SHORTEST_TRY:
+        whole = get_old_slug_timeout() * 0.9
+        error, unreached = None, True
+        for tried in range(self.tries):
+            left = self.deadline - monotonic()
+            if left < SHORTEST_TRY:
+                break
+            if tried == 0 and left < whole:
+                # its seconds were spent in part before: what it cannot reach
+                # in the rest says nothing of the cluster
+                unreached = False
+            try:
+                return self.client.search(
+                    request_timeout=max(SHORTEST_TRY, left / (self.tries - tried)), **kwargs)
+            except ConnectionError as failed:
+                error = failed
+            except TransportError as failed:
+                if failed.status_code not in (502, 503, 504):
+                    self.failed = True
+                    raise
+                error, unreached = failed, False
+            except OpenSearchException:
+                self.failed = True
+                raise
+        self.failed = True
+        if error is None:
             # the request's own seconds, which pause nothing
-            self.failed = True
             raise _spent()
-        try:
-            return self.client.search(request_timeout=each, **kwargs)
-        except ConnectionError:
-            # not reached, after every try: a refused connection, or none in time
-            self.failed = True
+        if unreached:
             _Clock.paused_till = monotonic() + PAUSE
-            raise
-        except OpenSearchException:
-            self.failed = True
-            raise
+        raise error
 
 
 def say_unanswered(path, error):

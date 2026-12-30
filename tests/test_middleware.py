@@ -288,7 +288,8 @@ class TestAnOldPlaceSlugWithTheClusterDown:
                                MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
             response = stack(request)
         assert response.status_code == 404
-        assert len(asked) == 1
+        # the subdomain's search, its two tries of the one node, and none for the path
+        assert len(asked) == 2
         assert caplog.text.count('not looked up') == 1
 
     def test_but_the_paths_answers_in_the_cache_are_given(self, monkeypatch):
