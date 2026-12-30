@@ -16,13 +16,16 @@ from ... import __version__
 from ...search.client import get_client, get_index_prefix
 from ...search.snapshots import (
     DEFAULT_REPOSITORY,
+    DATED,
     DEFAULT_REPOSITORY_PATH,
     describe,
     forget_repository,
     PACK_TOKENS,
     not_a_packs,
+    not_of,
     of_types_unknown,
     pack_tokens,
+    parts_said,
     packed_under,
     point_aliases,
     register_repository,
@@ -81,6 +84,13 @@ class Command(BaseCommand):
                  'makes of a newer index is not known.',
         )
         parser.add_argument(
+            '--any-part', action='store_true',
+            help='Load a pack whatever part its name or directory says -- one '
+                 'named pl-<date> of an index of everything, say. What it '
+                 'holds replaces what is loaded of each of its tokens, and an '
+                 'index of everything is replaced by no pack of a part.',
+        )
+        parser.add_argument(
             '--list', action='store_true', dest='list_only',
             help='List what is loadable. With --in, what that directory holds; '
                  'without it, every repository already registered.',
@@ -116,7 +126,7 @@ class Command(BaseCommand):
             and os.path.isdir(os.path.join(host_root, name))
         )
 
-    DATED = re.compile(r'-\d{4}-\d{2}-\d{2}$')
+    DATED = DATED
 
     def handle(self, *args, **options):
         client = get_client()
@@ -157,17 +167,6 @@ class Command(BaseCommand):
                 unsearched.append(str(error))
         if unsearched:
             raise CommandError('\n'.join(unsearched))
-
-    def _parts(self, name, directory):
-        """
-        The parts a pack says it is of: its name's and its directory's, of
-        the tokens packs have -- pl, us-ca, us -- so that a name of the
-        operator's own (eu-2026-12-20) says none.
-        """
-        import os
-
-        said_by = (self.DATED.sub('', name), self.DATED.sub('', os.path.basename(str(directory).rstrip('/'))))
-        return sorted({part for part in said_by if part in PACK_TOKENS})
 
     class NotSearched(CommandError):
         """A pack in the cluster with indexes under no alias."""
@@ -248,14 +247,13 @@ class Command(BaseCommand):
         # index of everything in it, or of a part it is not, would not be
         # replaced by the next de pack, and answer beside it. A pack of all,
         # or of a name of the operator's own, holds what was exported
-        for part in self._parts(name, directory):
-            other = sorted({token or 'every country' for token in tokens
-                            if token != part and not (token in PACK_TOKENS and token.startswith(part + '-'))})
+        for part in [] if options.get('any_part') else parts_said(name, directory):
+            other = not_of(part, tokens)
             if other:
                 raise CommandError(
                     'Snapshot {} holds indexes of {}, not of {}: it is not loaded, so that it replaces '
-                    'nothing it is not, and what it holds is replaced by the next pack of {}.'.format(
-                        said(name), ', '.join(other), part, part))
+                    'nothing it is not, and what it holds is replaced by the next pack of {}. A pack '
+                    'of your own loads with --any-part.'.format(said(name), ', '.join(other), part, part))
         # under this site's prefix, not the one it was packed under: another
         # site sharing the cluster reads the aliases of that one
         checked = indexes

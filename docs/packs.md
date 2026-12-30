@@ -170,13 +170,19 @@ loaded before: a
 everything in it would not be replaced by the next `de` pack (the next
 replaces a part's indexes by their token). The directory is asked too, since
 the snapshot's name is the pack's own. One of all, or of a name of the
-operator's own (`eu-...` is no part), holds what was exported. A stamp is a
-time that is, not one to come, which the cleanup would keep as the newest
-build. Only the names checked are restored, without the settings of where
-their shards may go, blocks, pipelines, hiding and lifecycle policies, and
-with this package's replicas (none): a crafted pack's would leave the shards
-unassigned, or the indexes unwritable, unsearchable, unlisted or deleted, in
-the cluster. What a pack says of itself is printed with
+operator's own (`eu-...` is no part), holds what was exported;
+`locations_export_snapshot` refuses a name the loader would, before it merges
+anything, and `--any-part` loads one made before, whatever part it says. A
+stamp is a time that is, an hour ahead at most (the clock of the machine
+that built it), not one to come, which the cleanup would keep as the newest
+build. Of a prefix more than one way -- a newer type's name holding a known
+one's, `places-streets` -- a pack is refused, rather than read under the
+wrong prefix. Only the names checked are restored, without the settings of
+where their shards may go and how they recover, blocks, pipelines, hiding,
+lifecycle policies, slow logs and what is read at start, and with this
+package's replicas (none): a crafted pack's would leave the shards
+unassigned, the indexes unwritable, unsearchable, unlisted or deleted, or
+log every search, in the cluster. What a pack says of itself is printed with
 nothing a terminal would run. And one whose indexes did not all go
 under an alias, so that it would not be searched, says so and fails, rather
 than report the aliases serving.

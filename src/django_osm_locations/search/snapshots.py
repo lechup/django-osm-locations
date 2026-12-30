@@ -342,15 +342,19 @@ def wait_for(name, client=None, repository=DEFAULT_REPOSITORY, interval=3,
 
 
 #: Settings of a pack's indexes left behind as they are restored: where
-#: their shards may go, blocks, pipelines, hiding, and a lifecycle policy --
-#: a foreign or crafted pack's would leave its shards unassigned, the
-#: indexes unwritable, unsearchable, unlisted, or deleted, in the cluster it
-#: is loaded into. Their replicas are this package's
+#: their shards may go and how they are recovered, blocks, pipelines,
+#: hiding, a lifecycle policy, slow logs and what is read at start -- a
+#: foreign or crafted pack's would leave its shards unassigned, the indexes
+#: unwritable, unsearchable, unlisted, or deleted, every search logged with
+#: what was asked, or memory spent, in the cluster it is loaded into. Their replicas are this package's
 #: (RESTORED_SETTINGS).
-IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.blocks.*',
+IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.allocation.*', 'index.unassigned.*',
+                    'index.priority', 'index.blocks.*',
                     'index.default_pipeline', 'index.final_pipeline', 'index.search.default_pipeline',
                     'index.hidden', 'index.plugins.index_state_management.*',
-                    'index.opendistro.index_state_management.*')
+                    'index.opendistro.index_state_management.*',
+                    'index.search.slowlog.*', 'index.indexing.slowlog.*',
+                    'index.store.preload', 'index.shard.check_on_startup')
 
 #: What every restored index is given: the replicas indexes.SETTINGS makes
 #: every index with, not a pack's -- one of more stays yellow on one node --
@@ -512,15 +516,23 @@ def packed_under(indexes):
     ``myapp-places-streets-pl-1`` could be of ``myapp`` too, and so could
     every index of the pack. Of the prefixes all its names could have, the
     longest: a token is a country's or a state's code, never a type's name.
-    Of those some name could have and every name begins with: a newer
-    version's pack holds indexes of a type this one does not know --
-    ``locations-postal-addresses-...`` could be of ``locations-postal`` --
-    which say nothing of the others'.
+    Of those every name begins with, the one under which most names are a
+    pack's (of a type this version knows, a token, a stamp), and None when
+    two are alike: a newer version's pack holds indexes of a type this one
+    does not know -- ``locations-postal-addresses-...`` could be of
+    ``locations-postal``, ``locations-places-streets-...`` of
+    ``locations-places`` -- which say nothing of the others', and a pack
+    read under the wrong prefix would put one type's index under another's
+    alias, and retire what that one serves.
     """
     could = {index[:at] for index in indexes for name in INDEXES
              for at in _all(index, '-{}-'.format(name)) if at > 0}
     common = [prefix for prefix in could if all(index.startswith(prefix + '-') for index in indexes)]
-    return max(common, key=len) if common else None
+    if len(common) < 2:
+        return common[0] if common else None
+    packs = {prefix: sum(1 for index in indexes if _pack_shape(prefix).fullmatch(index)) for prefix in common}
+    best = [prefix for prefix in common if packs[prefix] == max(packs.values())]
+    return best[0] if len(best) == 1 else None
 
 
 def _all(text, part):
@@ -563,10 +575,11 @@ PACK_TOKENS = frozenset({
 #: type this version does not know (--ignore-version leaves them out).
 SOME_TYPE = r'[a-z][a-z0-9_]*(?:-[a-z][a-z0-9_]*)*?'
 
-#: How far ahead of this machine's clock a pack's stamp may be: a stamp to
+#: How far ahead of this machine's clock a pack's stamp (UTC) may be: the
+#: clock of the machine that built it may be ahead, a little; a stamp to
 #: come is newer than any build here, and the cleanup would keep it, and put
 #: it back, as the newest.
-STAMP_AHEAD = timedelta(days=1)
+STAMP_AHEAD = timedelta(hours=1)
 
 
 def _pack_shape(packed, types=None):
@@ -612,6 +625,36 @@ def of_types_unknown(indexes, packed):
     known, some = _pack_shape(packed), _pack_shape(packed, SOME_TYPE)
     return [index for index in indexes if not known.fullmatch(index) and some.fullmatch(index)
             and _a_stamp(some.fullmatch(index).group('stamp'))]
+
+
+#: A pack's name or directory of a date: ``pl-2026-12-20``.
+DATED = re.compile(r'-\d{4}-\d{2}-\d{2}$')
+
+
+def parts_said(name, directory=None):
+    """
+    The parts a pack says it is of: its name's and its directory's, of
+    PACK_TOKENS -- pl, us-ca, us -- so that a name of the operator's own
+    (eu-2026-12-20, poland-2026-12-20) says none.
+    """
+    import os
+
+    said_by = [DATED.sub('', name)]
+    if directory:
+        said_by.append(DATED.sub('', os.path.basename(str(directory).rstrip('/'))))
+    return sorted({part for part in said_by if part in PACK_TOKENS})
+
+
+def not_of(part, tokens):
+    """
+    Those of a part's pack's tokens that are not its own nor its states'
+    (of PACK_TOKENS) -- 'every country' for an index of everything: loading
+    the part replaces the one loaded before, so another's would be replaced
+    too, and those the next pack of it would not replace (retire_older
+    matches a token) would answer beside it.
+    """
+    return sorted({token or 'every country' for token in tokens
+                   if token != part and not (token in PACK_TOKENS and token.startswith(part + '-'))})
 
 
 def pack_tokens(indexes, packed):

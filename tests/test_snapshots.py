@@ -8,6 +8,8 @@ done, because either one leaves a consumer with a working index and an empty
 API: a restore brings back index names but not aliases, and a second country
 must join the first rather than evict it.
 """
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from django_osm_locations.search import snapshots
@@ -625,6 +627,30 @@ class TestThePackageCommand:
             call_command('locations_export_snapshot', 'pl')
         assert client.snapshot.created == []
 
+    @pytest.mark.parametrize('args,aliases', [
+        # a site of one country indexed whole, named for the country: the loader would refuse it
+        (['--name', 'pl-2026-12-20'], {'locations-places': ['locations-places-20261220000000']}),
+        # one country's, named for another
+        (['pl', '--name', 'de-2026-12-20'], {'locations-places': ['locations-places-pl-20261220000000']}),
+    ])
+    def test_one_the_loader_would_refuse_is_refused_before_the_merge(self, monkeypatch, args, aliases):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        client = FakeClient(aliases)
+        self._patch(monkeypatch, client)
+        with pytest.raises(CommandError, match='would refuse it'):
+            call_command('locations_export_snapshot', *args)
+        assert client.merged == [] and client.snapshot.created == []
+
+    def test_but_one_of_a_name_of_its_own_is_packed(self, monkeypatch):
+        from django.core.management import call_command
+
+        client = FakeClient({'locations-places': ['locations-places-20261220000000']})
+        self._patch(monkeypatch, client)
+        call_command('locations_export_snapshot', '--name', 'poland-2026-12-20')
+        assert client.snapshot.created
+
     def test_it_refuses_a_country_that_is_not_indexed(self, monkeypatch):
         from django.core.management import call_command
         from django.core.management.base import CommandError
@@ -1061,8 +1087,9 @@ class TestASiteOfItsOwnPrefix:
         assert snapshots.packed_under(['i']) is None
 
     def test_a_prefix_holding_a_types_name_is_the_whole_of_it(self):
-        assert snapshots.packed_under(['myapp-places-places-pl-1', 'myapp-places-streets-pl-1']) == 'myapp-places'
-        assert snapshots.packed_under(['dev-streets-countries-pl-1']) == 'dev-streets'
+        assert snapshots.packed_under(['myapp-places-places-pl-20261120000000',
+                                       'myapp-places-streets-pl-20261120000000']) == 'myapp-places'
+        assert snapshots.packed_under(['dev-streets-countries-pl-20261120000000']) == 'dev-streets'
         assert snapshots.packed_under(['a-places-pl-1', 'b-places-pl-1']) is None
         # of two sites, one prefix beginning the other's: the other's are, under it, of a
         # type no version has (de-places), so the pack is refused -- left out with --ignore-version,
@@ -1403,6 +1430,37 @@ class TestALoadedPackIsAPack:
                                  name='pl-2026-12-20', prefix='locations')
         _, body, _ = client.snapshot.restored[0]
         assert body['indices'] == loaded
+
+    def test_a_pack_of_ones_own_loads_whatever_part_it_says(self, monkeypatch):
+        client, _ = self._load(monkeypatch, ['locations-places-20261220000000'], 'SUCCESS', None,
+                               '--any-part', name='pl-2026-12-20')
+        assert client.snapshot.restored
+
+    def test_a_newer_type_named_as_a_known_one_after_another(self, monkeypatch):
+        # places-streets: of locations-places it would be streets, and replace Poland's. Of
+        # locations, places and a newer type; of locations-places, a stray and streets: no telling
+        from django.core.management.base import CommandError
+
+        indices = ['locations-places-pl-20261220000000', 'locations-places-streets-pl-20261220000000']
+        assert snapshots.packed_under(indices) is None
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, indices, 'SUCCESS', None, '--ignore-version', name='pl-2026-12-20',
+                       client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('ahead,loaded', [(timedelta(minutes=30), True), (timedelta(hours=2), False)])
+    def test_a_stamp_ahead_of_the_clock_by_a_little_alone(self, monkeypatch, ahead, loaded):
+        from django.core.management.base import CommandError
+
+        stamp = (datetime.now(timezone.utc) + ahead).strftime('%Y%m%d%H%M%S')
+        client = FakeClient()
+        if loaded:
+            self._load(monkeypatch, ['locations-places-pl-' + stamp], client=client, name='pl-2026-12-20')
+        else:
+            with pytest.raises(CommandError, match='no pack of this version has'):
+                self._load(monkeypatch, ['locations-places-pl-' + stamp], client=client, name='pl-2026-12-20')
+        assert bool(client.snapshot.restored) == loaded
 
     def test_one_of_newer_types_alone_is_not_already_loaded(self, monkeypatch):
         from django.core.management.base import CommandError
