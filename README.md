@@ -123,14 +123,18 @@ page in a browser here -- by DNS rebinding, since OpenSearch does not check
 the `Host` it is asked by. And on Docker before 28 (the docker.io of many
 distributions) it keeps out only what goes through the port: a host on the
 same network can route to the container's own address, unless a rule drops
-new connections to its network from elsewhere:
+new connections to it from elsewhere -- to its address alone: the default
+bridge holds every other plain `docker run`, whose published ports such a
+rule of its whole network would close too:
 
 ```bash
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}}{{end}}' opensearch
-# 172.17.0.2/16: the default bridge's network, 172.17.0.0/16
-sudo iptables -I DOCKER-USER -d 172.17.0.0/16 ! -s 172.17.0.0/16 \
+ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' opensearch)
+sudo iptables -I DOCKER-USER -d "$ip/32" ! -s 172.17.0.0/16 \
   -m conntrack --ctstate NEW -j DROP   # gone after a reboot unless saved
 ```
+
+Its address may change when the container is made again: the rule goes with
+it (`sudo iptables -D DOCKER-USER ...` as it was inserted).
 
 Stop the trial cluster when it is not needed (`docker stop opensearch`); one
 that stays needs its security plugin on.
