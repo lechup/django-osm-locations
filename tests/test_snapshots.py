@@ -1280,6 +1280,10 @@ class TestALoadedPackIsAPack:
         ('all-2026-12-30', ['locations-places-pl-20261120000000', 'locations-places-de-20261120000000',
                             'locations-places-20261120000000']),
         ('us-2026-12-30', ['locations-countries-us-20261120000000', 'locations-places-us-ca-20261120000000']),
+        # an index of everything replaces nothing (retire_older matches a token)
+        ('pl-2026-12-20', ['locations-places-20261220000000']),
+        # a name of the operator's own that only looks like a token: no importer's
+        ('eu-2026-12-20', ['locations-places-pl-20261220000000', 'locations-places-de-20261220000000']),
     ])
     def test_a_packs_own_are_loaded(self, monkeypatch, name, indices):
         client, out = self._load(monkeypatch, indices, name=name)
@@ -1289,7 +1293,6 @@ class TestALoadedPackIsAPack:
         # a de pack of Poland's indexes would replace Poland as it loads
         ('de-2026-12-20', ['locations-places-pl-20261220000000']),
         ('pl-2026-12-20', ['locations-places-pl-20261220000000', 'locations-streets-de-20261220000000']),
-        ('pl-2026-12-20', ['locations-places-20261220000000']),
         ('us-ca-2026-12-20', ['locations-places-us-tx-20261220000000']),
     ])
     def test_one_of_other_parts_than_its_name_says_is_refused(self, monkeypatch, name, indices):
@@ -1298,6 +1301,20 @@ class TestALoadedPackIsAPack:
         client = FakeClient()
         with pytest.raises(CommandError, match='replaces nothing it is not'):
             self._load(monkeypatch, indices, name=name, client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('directory,name,indices', [
+        # the snapshot's name is the pack's own: its directory says the part too
+        ('de', 'all-2026-12-20', ['locations-places-pl-20261220000000']),
+        ('us-ca', 'us-2026-12-20', ['locations-places-us-tx-20261220000000']),
+        ('local/snapshots/de', 'europe-2026-12-20', ['locations-places-pl-20261220000000']),
+    ])
+    def test_nor_one_of_other_parts_than_its_directory_says(self, monkeypatch, directory, name, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='replaces nothing it is not'):
+            self._load(monkeypatch, indices, 'SUCCESS', None, '--in', directory, name=name, client=client)
         assert client.snapshot.restored == []
 
     def test_a_newest_name_no_pack_has_is_said_and_not_loaded(self, monkeypatch, tmp_path):

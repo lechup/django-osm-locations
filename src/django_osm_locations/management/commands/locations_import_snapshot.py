@@ -17,7 +17,6 @@ from ...search.client import get_client, get_index_prefix
 from ...search.snapshots import (
     DEFAULT_REPOSITORY,
     DEFAULT_REPOSITORY_PATH,
-    TOKEN,
     describe,
     forget_repository,
     not_a_packs,
@@ -156,6 +155,21 @@ class Command(BaseCommand):
         if unsearched:
             raise CommandError('\n'.join(unsearched))
 
+    def _parts(self, name, directory):
+        """
+        The parts a pack says it is of: its name's and its directory's, of
+        those an importer makes -- pl, us-ca, and us of its states -- so
+        that a name of the operator's own (eu-2026-12-20) says none.
+        """
+        import os
+
+        from .importers import registry
+
+        known = {importer.index_token_for() for importer in registry().values()}
+        known |= {token.split('-')[0] for token in known}
+        said_by = (self.DATED.sub('', name), self.DATED.sub('', os.path.basename(str(directory).rstrip('/'))))
+        return sorted({part for part in said_by if part in known})
+
     class NotSearched(CommandError):
         """A pack in the cluster with indexes under no alias."""
 
@@ -167,7 +181,7 @@ class Command(BaseCommand):
         try:
             register_repository(client=client, name=repository, location=location)
         except RuntimeError as error:
-            raise CommandError(str(error))
+            raise CommandError(said(error))
         return repository, location
 
     def _load(self, client, prefix, directory, name, options):
@@ -183,7 +197,7 @@ class Command(BaseCommand):
             names = sorted(s['snapshot'] for s in found.get('snapshots') or [])
             if not names:
                 self.stdout.write('{}: nothing to load{}'.format(
-                    location, self._why_empty(directory, options)))
+                    said(location), self._why_empty(directory, options)))
                 return
             name = names[-1]
             # what the directory says, not the operator: printed again and again
@@ -207,17 +221,18 @@ class Command(BaseCommand):
                 'Snapshot {} holds indexes no pack of this version has: {}. It is not loaded: a '
                 'restore would make them in the cluster, beside whatever else is there. A pack made '
                 'by a newer version may need it.'.format(name, ', '.join(repr(index) for index in odd)))
-        # of the part its name says, and its states: a de pack of Poland's
+        # of the part its name says, and its directory -- the snapshot's name
+        # is the pack's own -- and of their states: a de pack of Poland's
         # indexes would replace Poland as it loads (retire_older). A pack of
-        # all, or of a name of the operator's own, holds what was exported
-        part = self.DATED.sub('', name)
-        if part != 'all' and TOKEN.fullmatch(part):
-            other = sorted({token or 'every country' for token in pack_tokens(indexes, packed)
-                            if token != part and not (token or '').startswith(part + '-')})
+        # all, or of a name of the operator's own, holds what was exported;
+        # an index of everything replaces nothing
+        for part in self._parts(name, directory):
+            other = sorted({token for token in pack_tokens(indexes, packed)
+                            if token and token != part and not token.startswith(part + '-')})
             if other:
                 raise CommandError(
                     'Snapshot {} holds indexes of {}, not of {}: it is not loaded, so that it '
-                    'replaces nothing it is not.'.format(name, ', '.join(other), part))
+                    'replaces nothing it is not.'.format(said(name), ', '.join(other), part))
         # under this site's prefix, not the one it was packed under: another
         # site sharing the cluster reads the aliases of that one
         checked = indexes
@@ -346,7 +361,7 @@ class Command(BaseCommand):
             return ''
         return (' -- yet {} holds snapshot files: an emptier index-N from an '
                 'older repository there is read first. Remove the directory and '
-                'unpack the pack again.'.format(here))
+                'unpack the pack again.'.format(said(here)))
 
     def _list_registered(self, client):
         """
@@ -388,7 +403,7 @@ class Command(BaseCommand):
         except Exception as error:
             raise CommandError(
                 'No snapshot {} in {}: {}. If you unpacked it somewhere else, '
-                'pass --in <directory>.'.format(name, location, error))
+                'pass --in <directory>.'.format(said(name), said(location), said(error)))
         return (found.get('snapshots') or [{}])[0]
 
     def _check_version(self, name, metadata, options):
