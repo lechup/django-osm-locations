@@ -64,6 +64,17 @@ docker port locations-local-postgis-1      # 5432/tcp -> 127.0.0.1:55433
 docker port locations-local-opensearch-1   # 9200/tcp -> 127.0.0.1:59201
 ```
 
+The stacks' project names are fixed (`locations-local`, `locations-test`),
+so every checkout brings up the same containers: one of a commit before
+this -- another worktree, an old branch -- that runs `up` (`make shell`,
+`make dbshell`, `make country-db`) recreates them on every interface again,
+and restarts them. Bring a stack up only from checkouts that have this.
+
+127.0.0.1 is only what Docker publishes on the host. Docker Engine before 28
+let a machine of the same network route to a container's own address on its
+bridge (here `172.20.0.0/16`) past that; such an engine needs its own
+firewall rule for the bridge subnets.
+
 ```bash
 make local-up                      # persistent PostGIS + OpenSearch
 make process poland                # migrate, import, recalculate, reindex
