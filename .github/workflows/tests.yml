@@ -2,11 +2,14 @@
 # docker-compose.test.yml starts locally, on the same ports.
 name: tests
 
-# master's pushes, and pull requests: a branch of this repository's own was
-# tested twice, once as a push and once as its pull request
+# master's pushes, a code release's tag, and pull requests: a branch of this
+# repository's own was tested twice, once as a push and once as its pull
+# request. A release's tag is tested against the newest dependencies of the
+# day it is made; a pack's tag (pl-2026-12-17, packs) holds no code to test
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
 
 # it installs the newest release of every dependency and runs it: with a

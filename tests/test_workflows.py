@@ -42,3 +42,8 @@ def test_the_tests_end_and_run_once_for_a_pull_request():
     text = workflow('tests.yml')
     assert re.search(r'timeout-minutes:\s*\d+', text)
     assert re.search(r'^\s+push:\s*\n\s+branches:\s*\[master\]', text, re.M)
+
+
+def test_and_for_a_code_releases_tag():
+    # a filter of branches alone runs nothing for a tag: v0.4.28 would go out untested
+    assert re.search(r"^\s+tags:\s*\['v\*'\]", workflow('tests.yml'), re.M)
