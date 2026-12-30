@@ -51,3 +51,16 @@ def results(response):
     """
     payload = response.json()
     return payload['results'] if isinstance(payload, dict) else payload
+
+
+@pytest.fixture(autouse=True)
+def old_slugs_unpaused(monkeypatch):
+    """Every test with a process whose cluster has failed no 404 yet."""
+    from django_osm_locations.search import old_slugs
+
+    monkeypatch.setattr(old_slugs._Clock, 'said', float('-inf'))
+    monkeypatch.setattr(old_slugs._Clock, 'paused_till', float('-inf'))
+    monkeypatch.setattr(old_slugs._Clock, 'counted', (float('-inf'), 0, 0))
+    monkeypatch.setattr(old_slugs._Clock, 'asking_till', float('-inf'))
+    monkeypatch.setattr(old_slugs._Shared, 'client', None)
+    monkeypatch.setattr(old_slugs._Shared, 'of', None)

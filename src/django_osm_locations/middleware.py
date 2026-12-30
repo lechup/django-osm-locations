@@ -2,8 +2,9 @@ from django.conf import settings
 from django.db.models import F
 from django.http import Http404, HttpResponsePermanentRedirect
 from django.utils.encoding import iri_to_uri
+from django.utils.http import escape_leading_slashes
 
-from .conf import get_reserved_subdomains, old_slug_redirects
+from .conf import get_old_slug_segments, get_reserved_subdomains, old_slug_redirects
 from .models import Place
 
 #: Which of the rows with one slug answers: the one that keeps the bare slug
@@ -80,13 +81,22 @@ class PlaceSubdomainMiddleware:
                     slug=request.subdomain).order_by(*RANK).first()
             if request.place is None:
                 raise Http404('No place {}'.format(request.subdomain))
-        except Http404:
+        except Http404 as missing:
             if old_slug_redirects():
                 # a place's old slug, wieliczka-<OSM id>, is that place first:
                 # cutting the id off finds whichever Wieliczka has the bare slug
-                from .search.old_slugs import resolve_old_slug
+                from opensearchpy.exceptions import OpenSearchException
 
-                new = resolve_old_slug(request.subdomain, types=['places'])
+                from .search.old_slugs import Searches, resolve_old_slug, say_unanswered
+
+                try:
+                    new = resolve_old_slug(request.subdomain, types=['places'],
+                                           client=Searches.of(request))
+                except OpenSearchException as error:
+                    # the 404, not a 500 -- nor the bare slug's namesake, by
+                    # a 301 browsers keep, for a cluster that blinked
+                    say_unanswered(request.subdomain, error)
+                    raise missing from None
                 if new:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
                         self.get_protocol(request), new, settings.ROOT_URL,
@@ -157,10 +167,14 @@ class OldSlugRedirectMiddleware:
     otherwise: ``boza-wola-bramki`` to ``boza-wola`` (search.former_slugs).
 
     Only a 404 is looked at, so a request that finds its page costs nothing.
-    Every segment of the path that could be a slug and is no slug of today's
-    is resolved -- whatever the project's URLs are -- under the place of the
-    subdomain, if there is one; the request is redirected when any of them
-    resolved. See search.old_slugs.resolve_old_slug.
+    Of the path's segments shaped like slugs, the last eight -- the
+    ``LOCATIONS_OLD_SLUG_SEGMENTS`` last: an old slug before more segments
+    than that is not looked at -- that are no slugs of today's are resolved,
+    under the place of the subdomain if there is one; the request is
+    redirected when any of them resolved. Their searches, and the
+    subdomain's, are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together; a
+    cluster that does not answer in them, or fails (an OpenSearchException),
+    leaves the 404 as it was. See search.old_slugs.resolve_old_slug.
     """
 
     def __init__(self, get_response):
@@ -170,18 +184,35 @@ class OldSlugRedirectMiddleware:
         response = self.get_response(request)
         if response.status_code != 404:
             return response
-        from .search.old_slugs import SLUG_SHAPED, resolve_old_slug
+        from opensearchpy.exceptions import OpenSearchException
+
+        from .search.old_slugs import SLUG_SHAPED, Searches, resolve_old_slug, say_unanswered
 
         within = getattr(request, 'subdomain', None) or None
         segments = request.path.split('/')
         changed = False
-        for i, segment in enumerate(segments):
-            if SLUG_SHAPED.match(segment):
-                new = resolve_old_slug(segment, within=within)
-                if new:
-                    segments[i], changed = new, True
+        # the subdomain's, if it asked: their seconds are given to both, and
+        # once a search failed none is made -- an answer in the cache is
+        # still given, for every segment
+        searches = Searches.of(request)
+        told = False
+        shaped = [i for i, segment in enumerate(segments) if SLUG_SHAPED.match(segment)]
+        asked = get_old_slug_segments()
+        for i in shaped[-asked:] if asked else ():
+            try:
+                new = resolve_old_slug(segments[i], within=within, client=searches)
+            except OpenSearchException as error:
+                if not told:
+                    say_unanswered(request.path, error)
+                    told = True
+                continue
+            if new:
+                segments[i], changed = new, True
         if not changed:
             return response
-        url = iri_to_uri('/'.join(segments))
+        # a path begun //evil.example/<old slug> is not sent to evil.example:
+        # a Location of //host is another site to a browser, as Django's
+        # CommonMiddleware knows
+        url = escape_leading_slashes(iri_to_uri('/'.join(segments)))
         query = request.META.get('QUERY_STRING')
         return HttpResponsePermanentRedirect(url + ('?' + query if query else ''))
