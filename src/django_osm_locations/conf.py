@@ -72,6 +72,18 @@ def get_old_slug_segments():
     return max(0, int(getattr(settings, 'LOCATIONS_OLD_SLUG_SEGMENTS', 8)))
 
 
+def get_old_slug_timeout():
+    """
+    Seconds the searches of one 404 for old slugs are given, all of them --
+    both middlewares' -- together.
+
+    Set ``LOCATIONS_OLD_SLUG_TIMEOUT``. Five by default: a cluster that
+    answers takes milliseconds, and one that does not held a worker for
+    minutes, then made the 404 a 500.
+    """
+    return float(getattr(settings, 'LOCATIONS_OLD_SLUG_TIMEOUT', 5))
+
+
 def get_reserved_subdomains():
     """
     Subdomains that are never treated as a place slug.

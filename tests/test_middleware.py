@@ -240,6 +240,12 @@ class TestWhatIsLeft:
 class TestAnOldPlaceSlugWithTheClusterDown:
     """The subdomain's old slug, not looked up: what follows answers, not a 500."""
 
+    @pytest.fixture(autouse=True)
+    def nothing_said_yet(self, monkeypatch):
+        from django_osm_locations.search import old_slugs
+
+        monkeypatch.setattr(old_slugs, '_said', [float('-inf')])
+
     def test_the_bare_slug_still_answers(self, monkeypatch, caplog):
         from opensearchpy.exceptions import ConnectionError
 
@@ -255,3 +261,35 @@ class TestAnOldPlaceSlugWithTheClusterDown:
         assert response.status_code == 301
         assert response['Location'] == 'http://wieliczka.example.com/'
         assert 'not looked up' in caplog.text
+
+    def test_and_the_path_is_not_asked_about_again(self, monkeypatch, caplog):
+        # one search, one wait: the 404 the subdomain raises reaches the path's middleware
+        from django.core.handlers.exception import convert_exception_to_response
+        from opensearchpy.exceptions import ConnectionError
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        asked = []
+
+        class Down:
+            def search(self, **kwargs):
+                asked.append(kwargs)
+                raise ConnectionError('N/A', 'refused', None)
+
+        def view(request):
+            from django.http import HttpResponse
+
+            return HttpResponse('ok')
+
+        monkeypatch.setattr(old_slugs, 'quick_client', Down)
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        stack = convert_exception_to_response(OldSlugRedirectMiddleware(
+            convert_exception_to_response(PlaceSubdomainMiddleware(view))))
+        request = RequestFactory().get('/ulica/lipowa-1/', HTTP_HOST='nowhere-25986049.example.com')
+        with override_settings(ROOT_URL='example.com',
+                               MIDDLEWARE=['django_osm_locations.middleware.OldSlugRedirectMiddleware']):
+            response = stack(request)
+        assert response.status_code == 404
+        assert len(asked) == 1
+        assert caplog.text.count('not looked up') == 1

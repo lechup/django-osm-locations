@@ -1,5 +1,3 @@
-import logging
-
 from django.conf import settings
 from django.db.models import F
 from django.http import Http404, HttpResponsePermanentRedirect
@@ -8,8 +6,6 @@ from django.utils.http import escape_leading_slashes
 
 from .conf import get_old_slug_segments, get_reserved_subdomains, old_slug_redirects
 from .models import Place
-
-logger = logging.getLogger(__name__)
 
 #: Which of the rows with one slug answers: the one that keeps the bare slug
 #: when slugs are derived (locations_recalculate_slugs._rank), so London,
@@ -91,14 +87,15 @@ class PlaceSubdomainMiddleware:
                 # cutting the id off finds whichever Wieliczka has the bare slug
                 from opensearchpy.exceptions import OpenSearchException
 
-                from .search.old_slugs import resolve_old_slug
+                from .search.old_slugs import Searches, resolve_old_slug, say_unanswered
 
                 try:
-                    new = resolve_old_slug(request.subdomain, types=['places'])
+                    new = resolve_old_slug(request.subdomain, types=['places'],
+                                           client=Searches.of(request))
                 except OpenSearchException as error:
                     # what follows, as when nothing is found: the cluster does
                     # not make a 404 a 500
-                    logger.warning('Old place slug %s not looked up: %s', request.subdomain, error)
+                    say_unanswered(request.subdomain, error)
                     new = None
                 if new:
                     return HttpResponsePermanentRedirect('{}://{}.{}{}'.format(
@@ -174,8 +171,10 @@ class OldSlugRedirectMiddleware:
     ``LOCATIONS_OLD_SLUG_SEGMENTS`` last: an old slug before more segments
     than that is not looked at -- that are no slugs of today's are resolved,
     under the place of the subdomain if there is one; the request is
-    redirected when any of them resolved. A cluster that does not answer, or
-    fails (an OpenSearchException), leaves the 404 as it was. See search.old_slugs.resolve_old_slug.
+    redirected when any of them resolved. Their searches, and the
+    subdomain's, are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together; a
+    cluster that does not answer in them, or fails (an OpenSearchException),
+    leaves the 404 as it was. See search.old_slugs.resolve_old_slug.
     """
 
     def __init__(self, get_response):
@@ -187,22 +186,25 @@ class OldSlugRedirectMiddleware:
             return response
         from opensearchpy.exceptions import OpenSearchException
 
-        from .search.old_slugs import SLUG_SHAPED, quick_client, resolve_old_slug
+        from .search.old_slugs import SLUG_SHAPED, Searches, resolve_old_slug, say_unanswered
 
         within = getattr(request, 'subdomain', None) or None
         segments = request.path.split('/')
-        changed, client = False, None
+        changed = False
+        # the subdomain's, if it asked: their seconds are given to both, and
+        # what failed there is not asked again
+        searches = Searches.of(request)
+        if searches.failed:
+            return response
         shaped = [i for i, segment in enumerate(segments) if SLUG_SHAPED.match(segment)]
         asked = get_old_slug_segments()
         for i in shaped[-asked:] if asked else ():
             try:
-                # built here: one that sniffs on start asks the cluster already
-                client = client or quick_client()
-                new = resolve_old_slug(segments[i], within=within, client=client)
+                new = resolve_old_slug(segments[i], within=within, client=searches)
             except OpenSearchException as error:
                 # once: a cluster that does not answer one search would not
                 # answer the next either, and the 404 stays one
-                logger.warning('Old slugs of %s not looked up: %s', request.path, error)
+                say_unanswered(request.path, error)
                 return response
             if new:
                 segments[i], changed = new, True

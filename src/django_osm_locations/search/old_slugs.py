@@ -20,15 +20,19 @@ first, whatever its shape.
 Read from the indexes, like the API, so it works with nothing but packs.
 """
 import hashlib
+import logging
 import re
 from difflib import SequenceMatcher
+from time import monotonic
 
 from django.core.cache import cache
 
-from ..conf import get_old_slug_cache_timeout
+from ..conf import get_old_slug_cache_timeout, get_old_slug_timeout
 from ..utils.slugify import slugify
 from .client import get_client, get_hosts, get_index_prefix
 from .indexes import INDEXES
+
+logger = logging.getLogger(__name__)
 
 #: ``<slug>-<number>``: the shape of an old slug. Today's slugs can have it
 #: too -- aleja-3-maja, a house number -- so a slug that exists is never
@@ -61,23 +65,75 @@ LONGEST = 255
 #: otherwise fill a small cache for a day, and push out what is worth keeping.
 MISS_TIMEOUT = 300
 
-#: Seconds a search of a 404 is given, once: a cluster that does not answer
-#: held a worker for up to two minutes a search (30 s, three retries), then
-#: made the 404 a 500.
-REQUEST_TIMEOUT = 5
+#: Seconds between two lines in the log of a cluster that does not answer:
+#: every 404 of an outage would say it, a scanner's thousand a second.
+SAY_EVERY = 60
+_said = [float('-inf')]
 
 
 def quick_client():
     """
-    A client for the searches of a 404: given REQUEST_TIMEOUT, and not again
-    when it runs out. A node that refuses is still left for the next, each
-    node once, as the client does: one node of three down is no 404.
+    A client for the searches of a 404: given LOCATIONS_OLD_SLUG_TIMEOUT,
+    and not again when it runs out. A node that refuses is still left for
+    the next, each node once, as the client does: one node of three down is
+    no 404.
     """
     from django.conf import settings
 
     hosts = (getattr(settings, 'LOCATIONS_OPENSEARCH_CLIENT_KWARGS', None) or {}).get('hosts') or get_hosts()
     nodes = len(hosts) if isinstance(hosts, (list, tuple)) else 1
-    return get_client(timeout=REQUEST_TIMEOUT, retry_on_timeout=False, max_retries=max(0, nodes - 1))
+    return get_client(timeout=get_old_slug_timeout(), retry_on_timeout=False, max_retries=max(0, nodes - 1))
+
+
+class Searches:
+    """
+    The searches of one request for old slugs -- PlaceSubdomainMiddleware's
+    and OldSlugRedirectMiddleware's: a client for resolve_old_slug.
+
+    They are given LOCATIONS_OLD_SLUG_TIMEOUT seconds together, each what is
+    left; the client is built at the first, so an answer in the cache needs
+    no cluster; and after one fails, or the time is spent, none is tried.
+    """
+
+    def __init__(self):
+        self.deadline = monotonic() + get_old_slug_timeout()
+        self.client = None
+        self.failed = False
+
+    @classmethod
+    def of(cls, request):
+        """The request's, made at its first need."""
+        searches = getattr(request, '_old_slug_searches', None)
+        if searches is None:
+            searches = request._old_slug_searches = cls()
+        return searches
+
+    def search(self, **kwargs):
+        from opensearchpy.exceptions import ConnectionError, ConnectionTimeout, OpenSearchException
+
+        if self.failed:
+            raise ConnectionError('N/A', 'a search of this request failed already', None)
+        left = self.deadline - monotonic()
+        try:
+            if left <= 0:
+                raise ConnectionTimeout('TIMEOUT', 'the seconds of this request are spent', None)
+            if self.client is None:
+                self.client = quick_client()
+            return self.client.search(request_timeout=left, **kwargs)
+        except OpenSearchException:
+            self.failed = True
+            raise
+
+
+def say_unanswered(path, error):
+    """In the log, once a minute at most, that old slugs were not looked up."""
+    now = monotonic()
+    if now - _said[0] < SAY_EVERY:
+        return
+    _said[0] = now
+    # repr: a path's %0A is a newline by now, and would write a line of its own
+    logger.warning('Old slugs not looked up, for %r and any other in the next %d s: %s',
+                   path[:200], SAY_EVERY, error)
 
 def resolve_old_slug(slug, types=None, within=None, client=None):
     """
@@ -89,21 +145,25 @@ def resolve_old_slug(slug, types=None, within=None, client=None):
     more, the object deleted from OSM, is looked for by its name under it,
     and followed when exactly one location fits.
 
-    Searched with ``client``, or a quick_client: a cluster that does not
-    answer raises its error (an OpenSearchException), after one search, and
-    nothing is kept of it in the cache.
+    Searched with ``client``, or get_client's -- the middlewares give theirs,
+    Searches -- only when the answer is not in the cache. The cluster's
+    failure is raised (an OpenSearchException), and nothing of it is kept.
     """
     if not slug or len(slug) > LONGEST:
         return None
-    key = 'django-osm-locations:old-slug:' + hashlib.md5('{}|{}|{}'.format(
-        ','.join(sorted(types or [])), within or '', slug).encode('utf-8')).hexdigest()
+    key = _key(slug, types, within)
     cached = cache.get(key)
     if cached is not None:
         return cached or None
-    found = _resolve(slug, types, within, client or quick_client())
+    found = _resolve(slug, types, within, client or get_client())
     timeout = get_old_slug_cache_timeout()
     cache.set(key, found or '', timeout if found else min(timeout, MISS_TIMEOUT))
     return found
+
+
+def _key(slug, types, within):
+    return 'django-osm-locations:old-slug:' + hashlib.md5('{}|{}|{}'.format(
+        ','.join(sorted(types or [])), within or '', slug).encode('utf-8')).hexdigest()
 
 
 def _resolve(slug, types, within, client):

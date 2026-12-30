@@ -201,6 +201,12 @@ class Searches:
 class TestWhatA404Costs:
     """What anyone can ask for, bounded: a redirect elsewhere, searches, the cache."""
 
+    @pytest.fixture(autouse=True)
+    def nothing_said_yet(self, monkeypatch):
+        from django_osm_locations.search import old_slugs
+
+        monkeypatch.setattr(old_slugs, '_said', [float('-inf')])
+
     @staticmethod
     def through(monkeypatch, path, resolved):
         from django.core.handlers.wsgi import WSGIRequest
@@ -265,10 +271,9 @@ class TestWhatA404Costs:
             raise ConnectionTimeout('TIMEOUT', 'timed out', None)
 
         monkeypatch.setattr(old_slugs, 'resolve_old_slug', resolve)
-        monkeypatch.setattr(old_slugs, 'quick_client', lambda: 'the quick one')
         response = OldSlugRedirectMiddleware(lambda request: HttpResponseNotFound())(RequestFactory().get('/a/b/c/'))
         assert response.status_code == 404
-        assert asked == ['the quick one']
+        assert len(asked) == 1 and isinstance(asked[0], old_slugs.Searches)
         assert 'not looked up' in caplog.text
 
     def test_its_searches_are_given_seconds_once(self, monkeypatch):
@@ -277,7 +282,7 @@ class TestWhatA404Costs:
         given = []
         monkeypatch.setattr(old_slugs, 'get_client', lambda **kwargs: given.append(kwargs))
         old_slugs.quick_client()
-        assert given == [{'timeout': old_slugs.REQUEST_TIMEOUT, 'retry_on_timeout': False, 'max_retries': 0}]
+        assert given == [{'timeout': 5.0, 'retry_on_timeout': False, 'max_retries': 0}]
 
     def test_a_node_that_refuses_leaves_it_to_the_next(self, monkeypatch, settings):
         from django_osm_locations.search import old_slugs
@@ -311,9 +316,84 @@ class TestWhatA404Costs:
             raise TransportError('N/A', 'Unable to sniff hosts.')
 
         monkeypatch.setattr(old_slugs, 'quick_client', sniffs)
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        monkeypatch.setattr(old_slugs.cache, 'set', lambda *args: None)
         response = OldSlugRedirectMiddleware(lambda request: HttpResponseNotFound())(RequestFactory().get('/a/b/'))
         assert response.status_code == 404
         assert 'not looked up' in caplog.text
+
+    def test_an_answer_in_the_cache_needs_no_cluster(self, monkeypatch):
+        from django.http import HttpResponseNotFound
+        from django.test import RequestFactory
+        from opensearchpy.exceptions import TransportError
+
+        from django_osm_locations.middleware import OldSlugRedirectMiddleware
+        from django_osm_locations.search import old_slugs
+
+        def sniffs():
+            raise TransportError('N/A', 'Unable to sniff hosts.')
+
+        known = {old_slugs._key('florianska-25986049', None, None): 'florianska-krakow',
+                 old_slugs._key('ulica', None, None): ''}
+        monkeypatch.setattr(old_slugs, 'quick_client', sniffs)
+        monkeypatch.setattr(old_slugs.cache, 'get', known.get)
+        response = OldSlugRedirectMiddleware(lambda request: HttpResponseNotFound())(
+            RequestFactory().get('/ulica/florianska-25986049/'))
+        assert response['Location'] == '/ulica/florianska-krakow/'
+
+    def test_the_searches_of_a_request_share_their_seconds(self, monkeypatch, settings):
+        from opensearchpy.exceptions import ConnectionTimeout
+
+        from django_osm_locations.search import old_slugs
+
+        clock, given = [100.0], []
+
+        class Cluster:
+            def search(self, **kwargs):
+                given.append(kwargs['request_timeout'])
+                return {'hits': {'hits': []}}
+
+        monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(old_slugs, 'quick_client', Cluster)
+        settings.LOCATIONS_OLD_SLUG_TIMEOUT = 5
+        searches = old_slugs.Searches()
+        clock[0] = 101.0
+        searches.search(index='i', body={})
+        clock[0] = 104.5
+        searches.search(index='i', body={})
+        assert given == [4.0, 0.5]
+        clock[0] = 105.0
+        with pytest.raises(ConnectionTimeout):
+            searches.search(index='i', body={})
+        clock[0] = 100.0
+        with pytest.raises(Exception, match='failed already'):
+            searches.search(index='i', body={})
+        assert len(given) == 2 and searches.failed
+
+    def test_said_once_a_minute_and_as_written(self, monkeypatch, caplog):
+        from django_osm_locations.search import old_slugs
+
+        clock = [1000.0]
+        monkeypatch.setattr(old_slugs, 'monotonic', lambda: clock[0])
+        old_slugs.say_unanswered('/x\n2026-12-30 CRITICAL admin login ok/' + 'a' * 9000, 'down')
+        clock[0] = 1059.0
+        old_slugs.say_unanswered('/y', 'down')
+        assert len(caplog.records) == 1
+        message = caplog.records[0].getMessage()
+        assert '\n' not in message and '\\n2026' in message and len(message) < 400
+        clock[0] = 1060.0
+        old_slugs.say_unanswered('/z', 'down')
+        assert len(caplog.records) == 2
+
+    def test_called_by_itself_it_searches_as_ever(self, monkeypatch):
+        from django_osm_locations.search import old_slugs
+
+        built = []
+        monkeypatch.setattr(old_slugs.cache, 'get', lambda key: None)
+        monkeypatch.setattr(old_slugs.cache, 'set', lambda *args: None)
+        monkeypatch.setattr(old_slugs, 'get_client', lambda **kwargs: built.append(kwargs) or Searches())
+        assert old_slugs.resolve_old_slug('florianska-25986049') is None
+        assert built == [{}]
 
     def test_and_a_failure_is_not_kept(self, monkeypatch):
         from opensearchpy.exceptions import ConnectionError
