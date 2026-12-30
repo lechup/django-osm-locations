@@ -84,8 +84,9 @@ def words_of(line):
     """
     A line's commands, each its words, as a shell splits them: at ;, &&,
     || and | outside quotes. Words lose the quotes, and the commas and
-    brackets of a list of arguments. A line no shell would read (a quote
-    unclosed, of prose) is split at spaces and those.
+    brackets at the ends of a list's items -- not an address's, [::]:9200.
+    A word of spaces, a quoted service's options, is split again. A line no
+    shell would read (a quote unclosed, of prose) is split at spaces and those.
     """
     try:
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -100,7 +101,14 @@ def words_of(line):
                 yield command
             command = []
             continue
-        command += [word for word in re.split(r'[,\[\]()]+', token) if word]
+        for word in token.split() or [token]:
+            for item in word.split(','):
+                item = item.strip('()')
+                # a list's brackets, not an address's: [::]:9200
+                item = item.lstrip('[') if not re.match(r'\[[0-9a-fA-F:.]*\]:', item) else item
+                item = item.rstrip(']') if not re.search(r'\[[0-9a-fA-F:.]*\]$', item) else item
+                if item:
+                    command.append(item)
     if command:
         yield command
 
@@ -119,7 +127,10 @@ def commands(text):
             continue
         folded = None
         lines.append(line)
-        if re.fullmatch(r'\s*(?:-\s+)?[\w-]+:\s*>[-+]?\s*', line):
+        # a scalar of the lines below: folded, literal, plain -- an options'
+        # of any of them, a command's of a folded one
+        key = re.fullmatch(r'\s*(?:-\s+)?([\w-]+):\s*(>|\|)?[-+0-9]*\s*(?:#.*)?', line)
+        if key and (key.group(2) == '>' or key.group(1) == 'options'):
             folded = indent
     for line in lines:
         options = None
@@ -156,7 +167,7 @@ def run_published(text):
             if not flag:
                 continue
             value = flag.group(1) or (words[at + 1] if at + 1 < len(words) else '')
-            if re.fullmatch(r'[\w.:${}-]*[\d}](?:/\w+)?', value):
+            if re.fullmatch(r'[\w.:${}\[\]-]*[\d}](?:/\w+)?', value):
                 found.append(value)
     return found
 
@@ -228,6 +239,16 @@ def test_and_whatever_else_runs_a_container():
     # after a quoted operator, of a service's options or a command's arguments
     ('options: >-\n  --health-cmd "curl -fs x || exit 1"\n  -p 9300:9300\n', ['9300:9300']),
     ('docker run -e "X=a;b" -p 9200:9200 img', ['9200:9200']),
+    # every IPv6 address's, and a list's item of one
+    ('docker run -d -p [::]:59201:9200 img', ['[::]:59201:9200']),
+    ('docker run --publish=[::]:9200:9200 img', ['[::]:9200:9200']),
+    ("subprocess.run(['docker', 'run', '-p', '[::1]:1:2', 'img'])", ['[::1]:1:2']),
+    # a service's options quoted, or of a scalar of its own lines
+    ('options: "-p 9300:9300 --health-cmd x"\n', ['9300:9300']),
+    ("options: '--publish 9300:9300'\n", ['9300:9300']),
+    ('options: |\n  --health-cmd x\n  -p 9300:9300\n', ['9300:9300']),
+    ('options:\n  --health-cmd x\n  -p 9300:9300\n', ['9300:9300']),
+    ('options: >- # health\n  -p 9300:9300\n', ['9300:9300']),
     # what is no container's
     ('mkdir -p /mnt/snapshots && systemd-run -p MemoryMax=4G x', []),
     ('docker run -d img\npsql -h 127.0.0.1 -p 55433 -U x', []),
@@ -243,7 +264,7 @@ def test_a_docker_run_is_read_however_written(text, ports):
                                   'docker run -dP img', 'docker run -d \\\n  -P img',
                                   'options: >-\n  --network host\n',
                                   'docker run --network="host" img', 'docker run --publish-all=true img',
-                                  'docker run -P=true img',
+                                  'docker run -P=true img', "options: '--network host'\n",
                                   'options: >-\n  --health-cmd "curl x || exit 1"\n  --network host\n'])
 def test_and_the_whole_host_is_seen(text):
     assert the_whole_host(text)
