@@ -49,7 +49,8 @@ def test_and_for_a_code_releases_tag_not_a_packs():
     # untested; and v* is the Vatican's pack too, va-2026-12-12
     import fnmatch
 
-    patterns = re.search(r"^\s+tags:\s*\[([^\]]*)\]", workflow('tests.yml'), re.M).group(1)
+    # the line's whole list: a pattern holds brackets of its own
+    patterns = re.search(r"^\s+tags:\s*\[(.*)\]\s*$", workflow('tests.yml'), re.M).group(1)
     patterns = [p.strip().strip("'\"") for p in patterns.split(',')]
     tested = [tag for tag in ('v0.4.28', 'v1.0.0', 'va-2026-12-12', 'vn-2027-01-01', 'pl-2026-12-17', 'packs')
               if any(fnmatch.fnmatchcase(tag, p) for p in patterns)]
