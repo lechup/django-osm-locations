@@ -14,7 +14,7 @@ import csv
 import io
 import os
 import re
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 
 from django.contrib.gis.geos import Point
@@ -69,17 +69,30 @@ def learned_names(rows, check):
 NOT_ANOTHERS = "coalesce(nullif({a}.country[1][2], ''), {a}.country[2][2], '') IN ('', %s)"
 
 
-def _resumed(first, rest):
+class _Resumed:
     """
-    The batch ``first`` taken from ``rest``, then the rest: closed, as _load
-    closes what it reads, ``rest`` is too -- PRG's copy of 7.3 GB goes when a
-    step fails, not when the traceback lets go of it.
+    The batch ``first`` taken from ``rest``, then the rest. Let go of once
+    it is read, and not kept the whole step: 500,000 rows of tuples, some
+    400 MB. Closed, ``rest`` is too, read or not -- PRG's copy of 7.3 GB,
+    unpacked for the first batch, goes when a step fails, not when the
+    traceback lets go of it.
     """
-    try:
-        yield first
-        yield from rest
-    finally:
-        getattr(rest, 'close', lambda: None)()
+
+    def __init__(self, first, rest):
+        self.first, self.rest = first, rest
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.first is not None:
+            batch, self.first = self.first, None
+            return batch
+        return next(self.rest)
+
+    def close(self):
+        self.first = None
+        getattr(self.rest, 'close', lambda: None)()
 
 
 class PointRegister(Registry):
@@ -181,10 +194,12 @@ class PointRegister(Registry):
         points = iter(points)
         first = next((rows for rows in points if rows), None)
         if first is None:
+            getattr(points, 'close', lambda: None)()
             say('  no points read: the addresses it added before, and the postcodes it gave, are kept as they were')
             return 0
-        points = _resumed(first, points)
-        with transaction.atomic(), connection.cursor() as cursor:
+        points = _Resumed(first, points)
+        del first
+        with closing(points), transaction.atomic(), connection.cursor() as cursor:
             # one process: each worker of a query over millions would take its
             # own work_mem for each of its sorts, on a machine of 16 GB, and the
             # container's /dev/shm holds no shared hash of millions anyway
@@ -278,9 +293,9 @@ class PointRegister(Registry):
                 osms, cursor.rowcount))
             # ON COMMIT is no end where this is inside a transaction of its caller's
             cursor.execute("DROP TABLE " + ', '.join(cls.TABLES + (('registry_keys',) if cls.NAME_SEPARATOR else ())))
-            if day is not None:
-                # what a pack built of it says it is as of (registries.notice)
-                cls.record_edition(day)
+            # what a pack built of it says it is as of (registries.notice):
+            # where it cannot be told, not the date of the houses replaced
+            cls.record_edition(day)
         cls._let_go_of_buffers(buffers)
         end = datetime.now()
         say('Addresses of {} added: {}, took: {}\n'.format(cls.attribution, end, end - start))

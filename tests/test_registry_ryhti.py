@@ -225,6 +225,10 @@ class TestItsFileIsChecked:
     def test_but_one_whose_first_points_are_partly_without_a_position(self, tmp_path):
         Ryhti.check(write_register(tmp_path, [row('Koulutie', '', '5', None), row('Koulutie', '', '7', HELSINKI)]))
 
+    def test_nor_one_of_its_header_alone(self, tmp_path):
+        with pytest.raises(RegistryError, match='none of the first 0 points'):
+            Ryhti.check_download(write_register(tmp_path, []))
+
     def test_nor_one_without_its_columns(self, tmp_path):
         path = write_register(tmp_path, [], header=[name for name in HEADER if name != 'address_name_swe'])
         with pytest.raises(RegistryError, match='address_name_swe'):
@@ -375,6 +379,27 @@ class TestTheImport:
             '00170', 'RYHTI')
         assert found['kyrkvagen 3'].postcode == '06100'
 
+    def test_a_step_that_fails_before_it_loads_lets_go_of_what_it_read(self, importer, monkeypatch):
+        """PRG's copy of 7.3 GB, unpacked for the first batch, goes as the step stops."""
+        from django_osm_locations.registries.points import PointRegister
+
+        stopped = []
+
+        def points():
+            try:
+                yield [('RYHTI:x',)]
+                yield [('RYHTI:y',)]
+            finally:
+                stopped.append(True)
+
+        def fails(cls, cursor, points):
+            raise RuntimeError('the UPDATE before it was cancelled')
+
+        monkeypatch.setattr(PointRegister, '_load', classmethod(fails))
+        with pytest.raises(RuntimeError):
+            Ryhti.add_addresses(importer, say=lambda *a: None, points=points())
+        assert stopped == [True]
+
     def test_reading_no_point_keeps_what_it_added(self, world, importer):
         from django_osm_locations.models import Address
 
@@ -457,6 +482,18 @@ class TestItsEdition:
         assert Ryhti.add_addresses(importer, say=said.append) == 1
         assert Ryhti.edition() is None
         assert any('cannot be told' in line for line in said)
+
+    def test_forgotten_where_the_houses_it_dated_are_replaced_by_points_it_cannot_date(self, importer, settings,
+                                                                                         tmp_path):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path)
+        os.makedirs(os.path.dirname(Ryhti.path()))
+        write_register(os.path.dirname(Ryhti.path()), [row('Koulutie', '', '5', HELSINKI)],
+                       mtime=utc(2026, 12, 29, 5, 18))
+        os.replace(os.path.join(os.path.dirname(Ryhti.path()), 'open_address.csv.gz'), Ryhti.path())
+        Ryhti.add_addresses(importer, say=lambda *a: None)
+        assert Ryhti.edition()['data_date'] == date(2026, 12, 29)
+        Ryhti.add_addresses(importer, say=lambda *a: None, points=Ryhti.points(Ryhti.path(), say=lambda *a: None))
+        assert Ryhti.edition() is None
 
     def test_not_where_its_addresses_are_not_added(self, importer, settings, tmp_path, monkeypatch):
         from django_osm_locations.registries.points import PointRegister
@@ -632,3 +669,12 @@ class TestTheNotice:
 
         with pytest.raises(NoticeError, match='BEV'):
             notice('at', 'at-2027-01-10', {'BEV': {'houses': 5, 'data_date': '2027-01-02'}})
+
+
+def test_the_batch_read_ahead_is_let_go_of_once_read():
+    from django_osm_locations.registries.points import _Resumed
+
+    rest = iter([['b']])
+    resumed = _Resumed(['a'], rest)
+    assert next(resumed) == ['a'] and resumed.first is None
+    assert list(resumed) == [['b']]

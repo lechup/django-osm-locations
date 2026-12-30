@@ -117,7 +117,7 @@ class Ryhti(PointRegister):
                 sample = [row for row, _ in zip(reader, range(cls.SAMPLE))]
         except UNREADABLE as exc:
             raise RegistryError('{} cannot be read: {}'.format(path, exc)) from exc
-        if sample and not any(cls._placed(row, x, y, srid) for row in sample):
+        if not any(cls._placed(row, x, y, srid) for row in sample):
             raise RegistryError('none of the first {} points of {} has a position in EPSG:{} (location_srid {})'.format(
                 len(sample), path, cls.srid, ', '.join(sorted({row[srid] for row in sample if len(row) > srid}))))
 

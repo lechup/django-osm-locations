@@ -111,12 +111,17 @@ class Registry:
         Note in the database the date of the data its addresses there were
         added from (RegistryEdition): the index built of them carries it into
         its snapshot (registry_editions), for the pack's NOTICE. With the
-        addresses, in their transaction.
+        addresses, in their transaction. A ``day`` of None, where it cannot
+        be told, forgets the one noted before, which is of the houses these
+        replace.
         """
         from django.utils import timezone
 
         from ..models import RegistryEdition
 
+        if day is None:
+            RegistryEdition.objects.filter(code=cls.code).delete()
+            return
         RegistryEdition.objects.update_or_create(
             code=cls.code, defaults={'data_date': day, 'read': timezone.now(), 'url': cls.url})
 
