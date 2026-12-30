@@ -49,8 +49,8 @@ def cluster(opensearch):
     packed = 'test{}'.format(uuid.uuid4().hex[:8])
     made = []
 
-    def pack(country, stamp):
-        """A pack of one country: two indexes of a document each, snapshotted and deleted."""
+    def pack(country, stamp, own=None):
+        """A pack of one country: two indexes of a document each, of ``own`` settings, snapshotted and deleted."""
         directory = '{}-{}-{}'.format(packed, country, stamp)
         repository, location = snapshots.repository_for(directory, root=ROOT)
         try:
@@ -62,6 +62,8 @@ def cluster(opensearch):
             opensearch.indices.create(index=index, body={'settings': {'number_of_replicas': 0}})
             opensearch.index(index=index, id=1, body={'name': country},
                              params={'refresh': 'true'})
+            if own:
+                opensearch.indices.put_settings(index=index, body={'index': own})
         name = '{}-2026-12-18'.format(country)
         assert snapshots.create(name, indexes, client=opensearch, repository=repository,
                                 interval=0.2, metadata=snapshots.pack_metadata()) == 'SUCCESS'
@@ -139,3 +141,21 @@ def test_a_pack_loaded_twice_under_one_site_is_already_loaded(opensearch, cluste
     load(settings, poland, name, directory)
 
     assert '{}: already loaded'.format(name) in load(settings, poland, name, directory)
+
+
+def test_a_packs_own_settings_of_where_its_shards_go_are_not_restored(opensearch, cluster, settings):
+    # a foreign or crafted pack's allocation, blocks and replicas would leave its shards
+    # unassigned, the index unwritable, or the cluster yellow, wherever it is loaded
+    pack, packed = cluster
+    node = next(iter(opensearch.nodes.info()['nodes'].values()))['name']
+    poland = '{}-pl'.format(packed)
+    load(settings, poland, *pack('pl', OLDER, {
+        'number_of_replicas': 3, 'auto_expand_replicas': '0-all', 'routing.allocation.require._name': node,
+        'routing.allocation.total_shards_per_node': 1, 'blocks.write': True}))
+
+    index = '{}-places-pl-{}'.format(poland, OLDER)
+    restored = opensearch.indices.get_settings(index=index)[index]['settings']['index']
+    assert 'routing' not in restored and 'blocks' not in restored
+    assert restored['number_of_replicas'] == '0'
+    assert restored.get('auto_expand_replicas', 'false') == 'false'
+    assert names(opensearch, '{}-places'.format(poland)) == ['pl']

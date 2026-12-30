@@ -19,7 +19,9 @@ from ...search.snapshots import (
     DEFAULT_REPOSITORY_PATH,
     describe,
     forget_repository,
+    PACK_TOKENS,
     not_a_packs,
+    of_types_unknown,
     pack_tokens,
     packed_under,
     point_aliases,
@@ -74,8 +76,11 @@ class Command(BaseCommand):
         parser.add_argument(
             '--ignore-version', action='store_true',
             help='Load a pack even though it says it needs a newer version of '
-                 'this package than the one installed. What an older reader '
-                 'makes of a newer index is not known.',
+                 'this package than the one installed, or holds what this one '
+                 'does not know: indexes of a type it does not know are left '
+                 'out, and those of a country no importer of it makes are '
+                 'loaded. What an older reader makes of a newer index is not '
+                 'known.',
         )
         parser.add_argument(
             '--list', action='store_true', dest='list_only',
@@ -158,17 +163,13 @@ class Command(BaseCommand):
     def _parts(self, name, directory):
         """
         The parts a pack says it is of: its name's and its directory's, of
-        those an importer makes -- pl, us-ca, and us of its states -- so
-        that a name of the operator's own (eu-2026-12-20) says none.
+        the tokens packs have -- pl, us-ca, us -- so that a name of the
+        operator's own (eu-2026-12-20) says none.
         """
         import os
 
-        from .importers import registry
-
-        known = {importer.index_token_for() for importer in registry().values()}
-        known |= {token.split('-')[0] for token in known}
         said_by = (self.DATED.sub('', name), self.DATED.sub('', os.path.basename(str(directory).rstrip('/'))))
-        return sorted({part for part in said_by if part in known})
+        return sorted({part for part in said_by if part in PACK_TOKENS})
 
     class NotSearched(CommandError):
         """A pack in the cluster with indexes under no alias."""
@@ -214,25 +215,50 @@ class Command(BaseCommand):
             raise CommandError('Snapshot {} holds no indexes.'.format(name))
         self._check_version(name, snapshot.get('metadata') or {}, options)
         # a restore makes an index of every name it holds: only a pack's
-        packed = packed_under(indexes)
+        # a newer version's pack may hold indexes of a type this one does not know
+        packed = packed_under(indexes) or packed_under(indexes, known_alone=True)
+        ignoring = options.get('ignore_version')
         odd = not_a_packs(indexes, packed) if packed else indexes
+        newer = of_types_unknown(odd, packed)
+        if ignoring and newer:
+            # a newer version's: what this one does not search, left out
+            self.stdout.write('  leaves out {}: of a type {} does not know (--ignore-version)'.format(
+                ', '.join(newer), __version__))
+            odd = [index for index in odd if index not in newer]
+            indexes = [index for index in indexes if index not in newer]
         if odd:
             raise CommandError(
                 'Snapshot {} holds indexes no pack of this version has: {}. It is not loaded: a '
-                'restore would make them in the cluster, beside whatever else is there. A pack made '
-                'by a newer version may need it.'.format(name, ', '.join(repr(index) for index in odd)))
+                'restore would make them in the cluster, beside whatever else is there.{}'.format(
+                    said(name), ', '.join(repr(index) for index in odd),
+                    ' Those of a type a newer version has are left out with --ignore-version.'
+                    if newer and not ignoring else ''))
+        tokens = pack_tokens(indexes, packed)
+        # of a country no importer of this version makes: no later pack's, so
+        # never replaced -- unless a newer version's country
+        unknown = sorted(token for token in tokens if token and token not in PACK_TOKENS)
+        if unknown and not ignoring:
+            raise CommandError(
+                'Snapshot {} holds indexes of {}, which no importer of {} makes: it is not loaded, '
+                'since no later pack would replace them. One of a country a newer version imports '
+                'loads with --ignore-version.'.format(said(name), ', '.join(unknown), __version__))
+        if unknown:
+            self.stdout.write('  loads indexes of {}, which no importer of {} makes (--ignore-version)'.format(
+                ', '.join(unknown), __version__))
         # of the part its name says, and its directory -- the snapshot's name
         # is the pack's own -- and of their states: a de pack of Poland's
-        # indexes would replace Poland as it loads (retire_older). A pack of
-        # all, or of a name of the operator's own, holds what was exported;
-        # an index of everything replaces nothing
+        # indexes would replace Poland as it loads (retire_older), and an
+        # index of everything in it, or of a part it is not, would not be
+        # replaced by the next de pack, and answer beside it. A pack of all,
+        # or of a name of the operator's own, holds what was exported
         for part in self._parts(name, directory):
-            other = sorted({token for token in pack_tokens(indexes, packed)
-                            if token and token != part and not token.startswith(part + '-')})
+            other = sorted({token or 'every country' for token in tokens
+                            if token != part and not (token or '').startswith(part + '-')})
             if other:
                 raise CommandError(
-                    'Snapshot {} holds indexes of {}, not of {}: it is not loaded, so that it '
-                    'replaces nothing it is not.'.format(said(name), ', '.join(other), part))
+                    'Snapshot {} holds indexes of {}, not of {}: it is not loaded, so that it replaces '
+                    'nothing it is not, and what it holds is replaced by the next pack of {}.'.format(
+                        said(name), ', '.join(other), part, part))
         # under this site's prefix, not the one it was packed under: another
         # site sharing the cluster reads the aliases of that one
         checked = indexes

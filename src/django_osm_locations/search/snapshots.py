@@ -24,7 +24,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .client import get_client, get_index_prefix
-from .indexes import INDEXES
+from .indexes import INDEXES, SETTINGS
 
 #: Where the cluster is allowed to write snapshots. Has to match `path.repo`
 #: in the cluster's own configuration -- there is no way to nominate a
@@ -341,6 +341,21 @@ def wait_for(name, client=None, repository=DEFAULT_REPOSITORY, interval=3,
         time.sleep(interval)
 
 
+#: Settings of a pack's indexes left behind as they are restored: where
+#: their shards may go, blocks, and pipelines -- a foreign or crafted pack's
+#: would leave its shards unassigned, or the indexes unwritable, in the
+#: cluster it is loaded into. Their replicas are this package's
+#: (RESTORED_SETTINGS).
+IGNORED_SETTINGS = ('index.routing.allocation.*', 'index.blocks.*',
+                    'index.default_pipeline', 'index.final_pipeline')
+
+#: What every restored index is given: the replicas indexes.SETTINGS makes
+#: every index with, not a pack's -- one of more stays yellow on one node --
+#: and none grown with the nodes (which a restore can set, not leave out).
+RESTORED_SETTINGS = {'index.number_of_replicas': SETTINGS['index']['number_of_replicas'],
+                     'index.auto_expand_replicas': 'false'}
+
+
 def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None, indices=None):
     """
     Start restoring a snapshot. It returns once the cluster has taken the
@@ -352,10 +367,12 @@ def restore(name, client=None, repository=DEFAULT_REPOSITORY, rename_to=None, in
 
     Aliases are deliberately not restored from the snapshot. What the alias
     should point at depends on what else is already loaded, and that is a
-    decision for `point_aliases` once the indexes are back.
+    decision for `point_aliases` once the indexes are back. Nor are the
+    settings IGNORED_SETTINGS names; RESTORED_SETTINGS are given.
     """
     client = client or get_client()
-    body = {'include_global_state': False, 'include_aliases': False}
+    body = {'include_global_state': False, 'include_aliases': False,
+            'ignore_index_settings': ','.join(IGNORED_SETTINGS), 'index_settings': dict(RESTORED_SETTINGS)}
     if indices:
         body['indices'] = ','.join(indices)
     if rename_to:
@@ -481,7 +498,7 @@ def _asked_once(client):
         transport.retry_on_timeout = retry
 
 
-def packed_under(indexes):
+def packed_under(indexes, known_alone=False):
     """
     The prefix a pack's indexes were written under: ``locations`` for every
     published pack, whose names are ``<prefix>-<type>-<token>-<stamp>``.
@@ -492,11 +509,16 @@ def packed_under(indexes):
     ``myapp-places-streets-pl-1`` could be of ``myapp`` too, and so could
     every index of the pack. Of the prefixes all its names could have, the
     longest: a token is a country's or a state's code, never a type's name.
+
+    ``known_alone``: of the names of a type this version knows alone -- of a
+    newer version's pack, beside indexes of a type it does not.
     """
     common = None
     for index in indexes:
         could = {index[:at] for name in INDEXES
                  for at in _all(index, '-{}-'.format(name)) if at > 0}
+        if known_alone and not could:
+            continue
         common = could if common is None else common & could
         if not common:
             return None
@@ -520,14 +542,37 @@ PREFIX = re.compile(r'[a-z0-9][a-z0-9_.+-]*')
 #: locations_index_cleanup reads it.
 TOKEN = re.compile(r'[a-z]{2}(?:-[a-z]{2})?')
 
+#: The tokens this version's packs have: every importer's (index_token_for)
+#: and a group's country's, us (locations_build_group_country). Written
+#: out, not read from the importers -- loading a pack needs OpenSearch
+#: alone, and importing every importer would need what importing does --
+#: and held to them by a test. A token of no importer's is no later pack's,
+#: and an index of it would not be replaced by one (retire_older).
+PACK_TOKENS = frozenset({
+    'ad', 'al', 'am', 'at', 'az', 'ba', 'be', 'bg', 'by', 'ch', 'cy', 'cz', 'de', 'dk', 'ee',
+    'es', 'fi', 'fr', 'gb', 'ge', 'gr', 'hr', 'hu', 'ie', 'im', 'is', 'it', 'li', 'lt', 'lu',
+    'lv', 'mc', 'md', 'me', 'mk', 'mt', 'nl', 'no', 'pl', 'pt', 'ro', 'rs', 'se', 'si', 'sk',
+    'sm', 'tr', 'ua', 'us-ak', 'us-al', 'us-ar', 'us-az', 'us-ca', 'us-co', 'us-ct', 'us-dc',
+    'us-de', 'us-fl', 'us-ga', 'us-hi', 'us-ia', 'us-id', 'us-il', 'us-in', 'us-ks', 'us-ky',
+    'us-la', 'us-ma', 'us-md', 'us-me', 'us-mi', 'us-mn', 'us-mo', 'us-ms', 'us-mt', 'us-nc',
+    'us-nd', 'us-ne', 'us-nh', 'us-nj', 'us-nm', 'us-nv', 'us-ny', 'us-oh', 'us-ok', 'us-or',
+    'us-pa', 'us-pr', 'us-ri', 'us-sc', 'us-sd', 'us-tn', 'us-tx', 'us-ut', 'us-va', 'us-vi',
+    'us-vt', 'us-wa', 'us-wi', 'us-wv', 'us-wy', 'va', 'xk',
+    'us',
+})
+
+#: An index's types as a newer version may name them: a pack's indexes of a
+#: type this version does not know (--ignore-version leaves them out).
+SOME_TYPE = r'[a-z][a-z0-9_]*(?:-[a-z][a-z0-9_]*)*?'
+
 #: How far ahead of this machine's clock a pack's stamp may be: a stamp to
 #: come is newer than any build here, and the cleanup would keep it, and put
 #: it back, as the newest.
 STAMP_AHEAD = timedelta(days=1)
 
 
-def _pack_shape(packed):
-    types = '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
+def _pack_shape(packed, types=None):
+    types = types or '|'.join(re.escape(name) for name in sorted(INDEXES, key=len, reverse=True))
     return re.compile(r'{}-(?:{})-(?:(?P<token>{})-)?(?P<stamp>[0-9]{{14}})'.format(
         re.escape(packed), types, TOKEN.pattern))
 
@@ -557,6 +602,18 @@ def not_a_packs(indexes, packed):
     shape = _pack_shape(packed)
     return [index for index in indexes
             if not (shape.fullmatch(index) and _a_stamp(shape.fullmatch(index).group('stamp')))]
+
+
+def of_types_unknown(indexes, packed):
+    """
+    Those of ``indexes`` shaped as a pack's of a type this version does not
+    know -- of a newer version's -- and so none of not_a_packs'.
+    """
+    if not packed or not PREFIX.fullmatch(packed):
+        return []
+    known, some = _pack_shape(packed), _pack_shape(packed, SOME_TYPE)
+    return [index for index in indexes if not known.fullmatch(index) and some.fullmatch(index)
+            and _a_stamp(some.fullmatch(index).group('stamp'))]
 
 
 def pack_tokens(indexes, packed):
