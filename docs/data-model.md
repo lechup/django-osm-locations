@@ -484,7 +484,11 @@ its street and number, not its town, which is the post's (`3084 Wabern`,
 mostly are; Liechtenstein's without the `FL` the post adds where a Swiss
 town has the name too (`9493 Mauren FL`, OSM's `Mauren`). A street of a
 municipality of two languages has both names, `Brüggstrasse / Route de
-Brügg`, and a house is paired by either.
+Brügg`, and a house is paired by either. A number keeps its dot in the
+pairing: OSM's `3.1`, the shed beside the house of 3, is no `31`. The
+recalculation, which tells a house repeated by its slug, where the dot is
+not, still merges a house added into OSM's shed of its digits within 100 m
+(`11` into `1.1`): 22 of the 341,415 in December 2026.
 
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
