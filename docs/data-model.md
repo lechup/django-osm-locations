@@ -223,7 +223,9 @@ are:
   A piece whose centre is outside its town's border is joined no more
   (none in Poland: of its 3,874, the 177 in no town's border have no
   namesake near). A database built before 0.4.28 keeps such a join of two
-  towns through an update, which undoes no merge (below): build it again.
+  towns through an update, which undoes no merge (below), and the update
+  writes the base's own outline: the other town's part is in no district's
+  until the database is built again.
   Areas take no part in that.
 - As with every merged row, an update over a database does not undo a merge
   that a newer extract would not make.

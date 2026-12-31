@@ -1491,8 +1491,7 @@ class BaseImporter(object):
         and two of theirs called Centrum were one.
 
         Those merged already are in: an update writes each one's own outline
-        again, and they are joined again. One a place beside took too is
-        merged into a merged row, which _merge_district_points straightens.
+        again, and they are joined again (see _merge_place_subareas).
         Administrative borders only: a district drawn as a point or as an area
         of its own is folded into the border it repeats by _merge_district_points.
         """
@@ -1515,15 +1514,21 @@ class BaseImporter(object):
         )
         for duplicated_subarea_name in duplicated_subarea_names:
             with transaction.atomic():
-                duplicated_subareas = cls._place_district_borders(place).filter(
-                    name=duplicated_subarea_name).order_by('id').iterator()
-                # next(it), not it.next(): the Python 2 spelling survived here
-                # because no extract in the test set had duplicate place
-                # subareas to merge
-                merge_base = next(duplicated_subareas, None)
-                if merge_base is None:
+                group = list(cls._place_district_borders(place).filter(
+                    name=duplicated_subarea_name).order_by('id'))
+                ids = {district.id for district in group}
+                # the base is no merged row: a district a place beside took
+                # too, merged into one of its own, is left in it -- the base
+                # had its outline, and nothing of that place joined this one's
+                bases = [district for district in group if not district.is_merged]
+                if not bases:
                     continue
-                for duplicated_subarea in duplicated_subareas:
+                merge_base = bases[0]
+                joined = [district for district in group if district is not merge_base
+                          and (not district.is_merged or district.merged_into_id in ids)]
+                if not joined:
+                    continue
+                for duplicated_subarea in joined:
                     merge_base.border += duplicated_subarea.border
                     duplicated_subarea.mark_as_merged(into=merge_base)
                 merge_base.border = cls._merge_multipolygon(merge_base.border)

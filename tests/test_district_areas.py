@@ -408,10 +408,16 @@ class TestAdministrativeBordersOfOneName:
         assert merged(one, two) == [(False, None), (True, one.id)]
         assert one.border.area == pytest.approx(0.02)
 
-    def test_one_two_places_hold_is_merged_into_no_merged_row(self, db):
+    def test_one_two_places_hold_is_no_base_for_the_second(self, db):
+        """
+        Taken as the base, East's join went to a merged row: West's Rynek took
+        East's into it, and its outline was in no district's.
+        """
         west = Place.objects.create(name='West', border=MultiPolygon(square(0, 0, 2)))
         east = Place.objects.create(name='East', border=MultiPolygon(square(1, 0, 2)))
         first, middle, last = (area('Rynek', x, 0.5, 0.1, 9) for x in (0.2, 1.4, 2.6))
+        outline = last.border.wkt
         merge(west)
         merge(east)
-        assert merged(first, middle, last) == [(False, None), (True, first.id), (True, first.id)]
+        assert merged(first, middle, last) == [(False, None), (True, first.id), (False, None)]
+        assert first.border.area == pytest.approx(0.02) and last.border.wkt == outline
