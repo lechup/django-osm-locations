@@ -366,3 +366,24 @@ class TestTheImport:
         house = Address.objects.get(registry_id='SWISSTOPO-LI:11d26b80')
         assert (house.name, house.settlement_name, house.postcode) == ('Auf Berg 9', 'Mauren', '9493')
         assert sorted(registered()) == [('Bahnhofstrasse', '3'), ('Ländtestrasse / Rue du Débarcadère', '7')]
+
+
+@pytest.mark.django_db
+class TestItsNumbersKeys:
+    @pytest.mark.parametrize('number,key', [('3.1', '3.1'), ('14.', '14'), (' 14 a', '14a'), ('"7"', '7')])
+    def test_keep_the_dot_of_a_sub_number(self, number, key):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT ' + Swiss._number('%s'), [number])
+            assert cursor.fetchone()[0] == key
+
+    def test_a_house_numbered_as_osms_shed_without_its_dot_is_added(self, importer, tmp_path):
+        """OSM's 3.1, the shed beside the house of 3, is no 31."""
+        from django_osm_locations.models import Address
+
+        shed = osm('3.1', east(BASEL, 400), 'Bahnhofstrasse', 'Basel')
+        path = write_register(tmp_path, [row('Bahnhofstrasse', '31', BASEL, egaid=31, label='4051 Basel', esid='1')])
+        assert Swiss.add_addresses(importer, say=lambda *a: None, points=Swiss.points(path, say=lambda *a: None)) == 1
+        assert ('Bahnhofstrasse', '31') in registered()
+        assert Address.objects.get(pk=shed.pk).postcode == ''

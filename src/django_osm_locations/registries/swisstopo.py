@@ -35,6 +35,13 @@ from datetime import date
 from . import Registry, RegistryError
 from .points import PointRegister
 
+#: A number's key: as a point's (points.NUMBER), but with its dot, at the
+#: end alone off it. OSM numbers a sub-number as the post does, "3.1" for
+#: the shed beside the house of 3, which without its dot would be the house
+#: of 31: the register's 31, 400 m on, would be taken for it, and not added.
+DOTTED_NUMBER = ("regexp_replace(regexp_replace(lower(coalesce({}, '')), '[[:space:]\"]+', '', 'g'), "
+                 "'\\.+$', '')")
+
 #: A postcode as the Swiss post writes it, Liechtenstein's too.
 POSTCODE = re.compile(r'^\d{4}$')
 #: What a file that cannot be read as a zip of text raises.
@@ -74,6 +81,7 @@ class BuildingAddresses(PointRegister):
     srid = 2056
     KEY_BY_SETTLEMENT = False
     NAME_SEPARATOR = ' / '
+    NUMBER_KEY = DOTTED_NUMBER
     FIELDS = ('ADR_EGAID', 'STR_ESID', 'STN_LABEL', 'ADR_NUMBER', 'ZIP_LABEL', 'COM_FOSNR', 'ADR_STATUS',
               'ADR_EASTING', 'ADR_NORTHING')
     #: Points read from the file at a time.

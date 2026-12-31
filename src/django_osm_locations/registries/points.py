@@ -109,6 +109,9 @@ class PointRegister(Registry):
     #: What parts a street's ``named`` of several names, each OSM's name of it
     #: in one language: paired by each, and added with all where OSM has none.
     NAME_SEPARATOR = None
+    #: Its numbers' key, as SQL of the expression given: NUMBER's, or one
+    #: of a register whose dot means something, which keeps it.
+    NUMBER_KEY = NUMBER
     #: Whether its points of one id are one house, of which the one nearest
     #: their middle stands for it: a register of a point for each building.
     ONE_POINT_PER_ID = False
@@ -137,6 +140,11 @@ class PointRegister(Registry):
         if cls.NAME_SEPARATOR and cls.NAME_SEPARATOR in (name or ''):
             return [part for part in (name or '').split(cls.NAME_SEPARATOR) if part.strip()]
         return [name or '']
+
+    @classmethod
+    def _number(cls, sql):
+        """A number's key, as SQL of ``sql``: by NUMBER_KEY."""
+        return cls.NUMBER_KEY.format(sql)
 
     @classmethod
     def compatible(cls, registry_name, osm_name):
@@ -317,7 +325,7 @@ class PointRegister(Registry):
     @classmethod
     def _key(cls, settlement, street, number):
         """A house's key, as SQL of the three expressions: by its town too where KEY_BY_SETTLEMENT."""
-        parts = ([normalized(settlement)] if cls.KEY_BY_SETTLEMENT else []) + [normalized(street), number_key(number)]
+        parts = ([normalized(settlement)] if cls.KEY_BY_SETTLEMENT else []) + [normalized(street), cls._number(number)]
         return " || '|' || ".join(parts)
 
     @classmethod
@@ -374,7 +382,7 @@ class PointRegister(Registry):
                    ST_SetSRID(ST_MakePoint(r.x, r.y), {srid}) AS g
             FROM {source} r
         """.format(street_key=cls._key('r.settlement', 'r.named', 'r.number'),
-                   settlement=normalized('r.settlement'), number=number_key('r.number'),
+                   settlement=normalized('r.settlement'), number=cls._number('r.number'),
                    last=LAST_WORD.format('part'), parts=cls._parts_sql('r.named'),
                    srid=cls.srid, source=source))
         cursor.execute("DROP TABLE registry_points")
@@ -440,7 +448,7 @@ class PointRegister(Registry):
             FROM "locations_address" a
             WHERE NOT a.is_merged AND a.registry_id = '' AND a.center IS NOT NULL{within}
         """.format(street_key=cls._key('a.settlement_name', 'a.street_name', 'a.house_number'),
-                   number=number_key('a.house_number'), srid=cls.srid,
+                   number=cls._number('a.house_number'), srid=cls.srid,
                    hung_on=normalized("CASE WHEN right(a.name, length(a.house_number)) = a.house_number "
                                       "THEN left(a.name, length(a.name) - length(a.house_number)) "
                                       "ELSE a.name END"),
