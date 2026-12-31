@@ -186,10 +186,10 @@ def area(name, x, y, size=0.01, admin_level=None):
     return PlaceSubarea.objects.create(name=name, border=MultiPolygon(square(x, y, size)), admin_level=admin_level)
 
 
-def merge(place=None):
-    """The merge's district steps, as do_merge runs them."""
-    if place is not None:
-        BaseImporter._merge_place_subareas(place)
+def merge(*places):
+    """The merge's district steps, as do_merge runs them, over ``places``."""
+    if places:
+        BaseImporter._merge_district_borders(Place.objects.filter(pk__in=[place.pk for place in places]))
     return BaseImporter._merge_district_points()
 
 
@@ -383,41 +383,53 @@ class TestAdministrativeBordersOfOneName:
         return ell, beside, corner
 
     def test_namesakes_of_two_neighbours_stay_two(self, towns):
-        ell, beside, corner = towns
         one, two = area('Centrum', 1.4, 1.4, 0.1, 10), area('Centrum', 2.4, 2.4, 0.1, 10)
         borders = [one.border.wkt, two.border.wkt]
-        for town in towns:
-            merge(town)
+        merge(*towns)
         assert merged(one, two) == [(False, None), (False, None)]
         assert [one.border.wkt, two.border.wkt] == borders
 
     def test_namesakes_in_one_place_are_joined(self, towns):
-        ell, _, _ = towns
         one, two = area('Mitte', 0.2, 0.2, 0.1, 10), area('Mitte', 0.2, 2.2, 0.1, 10)
-        merge(ell)
+        merge(*towns)
         assert merged(one, two) == [(False, None), (True, one.id)]
         assert one.border.area == pytest.approx(0.02)
 
     def test_an_update_joins_them_again(self, towns):
         """It writes each one's own outline again, and leaves the merged one merged."""
-        ell, _, _ = towns
         one, two = area('Mitte', 0.2, 0.2, 0.1, 10), area('Mitte', 0.2, 2.2, 0.1, 10)
-        merge(ell)
+        merge(*towns)
         PlaceSubarea.objects.filter(pk=one.pk).update(border=MultiPolygon(square(0.2, 0.2, 0.1)))
-        merge(ell)
+        merge(*towns)
         assert merged(one, two) == [(False, None), (True, one.id)]
         assert one.border.area == pytest.approx(0.02)
 
-    def test_one_two_places_hold_is_no_base_for_the_second(self, db):
+    def test_an_update_undoes_a_join_of_two_towns(self, towns):
+        """A database built before: Warszawa's Centrum merged into Wołomin's, then each one's outline written."""
+        one, two = area('Centrum', 1.4, 1.4, 0.1, 10), area('Centrum', 2.4, 2.4, 0.1, 10)
+        two.mark_as_merged(into=one)
+        merge(*towns)
+        assert merged(one, two) == [(False, None), (False, None)]
+
+    @pytest.mark.parametrize('order', ['middle first', 'middle second', 'middle last'])
+    @pytest.mark.parametrize('places', ['west first', 'east first'])
+    def test_a_district_two_places_hold_is_in_one(self, db, order, places):
         """
-        Taken as the base, East's join went to a merged row: West's Rynek took
-        East's into it, and its outline was in no district's.
+        In the smaller, or the first of two alike: by its id or the order of
+        the places, it joined West's Rynek and East's.
         """
         west = Place.objects.create(name='West', border=MultiPolygon(square(0, 0, 2)))
-        east = Place.objects.create(name='East', border=MultiPolygon(square(1, 0, 2)))
-        first, middle, last = (area('Rynek', x, 0.5, 0.1, 9) for x in (0.2, 1.4, 2.6))
+        east = Place.objects.create(name='East', border=MultiPolygon(square(1, 0, 2.5)))
+        made = {}
+        at = {'first': 0.2, 'middle': 1.4, 'last': 2.6}
+        names = {'middle first': ('middle', 'first', 'last'), 'middle second': ('first', 'middle', 'last'),
+                 'middle last': ('first', 'last', 'middle')}[order]
+        for name in names:
+            made[name] = area('Rynek', at[name], 0.5, 0.1, 9)
+        first, middle, last = made['first'], made['middle'], made['last']
         outline = last.border.wkt
-        merge(west)
-        merge(east)
-        assert merged(first, middle, last) == [(False, None), (True, first.id), (False, None)]
-        assert first.border.area == pytest.approx(0.02) and last.border.wkt == outline
+        merge(*((west, east) if places == 'west first' else (east, west)))
+        base = min(first, middle, key=lambda district: district.id)
+        other = middle if base is first else first
+        assert merged(base, other, last) == [(False, None), (True, base.id), (False, None)]
+        assert base.border.area == pytest.approx(0.02) and last.border.wkt == outline
