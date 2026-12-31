@@ -56,7 +56,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 | `locations_recalculate_all` | every derived field, in order: areas, Wikidata population, slugs and ancestry by level; `--country`, `--from PHASE`, `--one-pass` (not with `--country`) |
 | `locations_recalculate_areas_and_lengths` | areas and lengths alone |
 | `locations_recalculate_slugs [types]` | slugs alone |
-| `locations_recalculate_denormalized_fields [types]` | one level of ancestry, as `locations_recalculate_all` runs it: on its own only with `--no-clean-before` (a run that would empty every row's ancestry is refused), or `--search-vector-only`; `--one-pass`, `-a/--all`, `--no-clean-after`, `--no-search-vector` |
+| `locations_recalculate_denormalized_fields --search-vector-only` | the search vectors alone, from the ancestry the rows have. The ancestry itself is a step of `locations_recalculate_all`, refused on its own |
 
 ### The search index
 

@@ -187,7 +187,7 @@ class Command(BaseCommand):
                 if run:
                     call_command(
                         'locations_recalculate_denormalized_fields', ancestor,
-                        no_clean_before=True, no_clean_after=True, no_search_vector=True,
+                        no_clean_before=True, no_clean_after=True, no_search_vector=True, in_the_walk=True,
                         one_pass=options.get('one_pass', False),
                     )
             if ancestor == 'Place':

@@ -77,9 +77,9 @@ def bordered(model, name, polygon, **kwargs):
 
 
 def recalculate(*types):
-    # rows made here have nothing to empty: a run on its own that would is refused
-    call_command('locations_recalculate_denormalized_fields', *types, no_clean_before=True,
-                 no_search_vector=True)
+    # as the walk runs it: on its own the command is refused
+    call_command('locations_recalculate_denormalized_fields', *types, no_search_vector=True,
+                 in_the_walk=True)
 
 
 def ancestry(row):
@@ -473,13 +473,25 @@ class TestARunOnItsOwn:
     locations_reindex --country picks rows by it.
     """
 
-    def test_one_that_would_empty_the_ancestry_is_refused(self):
+    @pytest.mark.parametrize('options', [{}, {'no_clean_before': True}, {'no_clean_before': True,
+                                                                         'no_clean_after': True}])
+    def test_it_is_refused_however_it_is_asked(self, options):
+        """Not cleaning first is no way out: the ancestry is appended again, or never inherited."""
         from django.core.management.base import CommandError
 
         with mock.patch.object(Denorm, 'clean_denorm_fields_before_update') as clean, \
+                mock.patch.object(Denorm, 'update_denorm_fields_for_model_class') as push, \
                 pytest.raises(CommandError, match='locations_recalculate_all for the ancestry'):
-            call_command('locations_recalculate_denormalized_fields')
+            call_command('locations_recalculate_denormalized_fields', **options)
         clean.assert_not_called()
+        push.assert_not_called()
+
+    def test_nor_from_the_command_line(self):
+        """The walk's own option is no flag."""
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError):
+            call_command('locations_recalculate_denormalized_fields', '--in-the-walk')
 
     def test_the_search_vectors_alone(self):
         with mock.patch.object(Denorm, 'update_search_vector_field') as vectors, \

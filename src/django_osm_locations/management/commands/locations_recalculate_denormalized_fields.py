@@ -2498,13 +2498,18 @@ class Command(BaseCommand):
     #: no longer gives a street its country and country subarea, nor an
     #: address its country subarea, place and street. Emptied here, nothing
     #: here refills them, and locations_reindex --country picks rows by country.
+    #: With or without cleaning first: on rows that have their ancestry it is
+    #: appended a second time, and on fresh ones what the walk inherits is
+    #: never given. The walk, locations_recalculate_all, says it is the caller.
     ON_ITS_OWN = (
-        'On its own this empties the ancestry of every row and gives back only what '
-        'containment does: a street\'s country and country subarea, and an address\'s '
-        'place and street, come from steps of locations_recalculate_all, which this does '
-        'not run, and streets without a country drop out of the next index. Run '
-        'locations_recalculate_all for the ancestry, or this with --search-vector-only for '
-        'the search vectors. A caller that emptied the arrays itself passes --no-clean-before.')
+        'The ancestry is pushed down by locations_recalculate_all, a level at a time between '
+        'steps of its own: a street\'s country and country subarea, and an address\'s place and '
+        'street, come from those steps, and on its own this would leave streets without a '
+        'country, which drops them out of the next index. Run locations_recalculate_all for the '
+        'ancestry, or this with --search-vector-only for the search vectors.')
+
+    #: Passed by locations_recalculate_all alone, never on the command line.
+    stealth_options = ('in_the_walk',)
 
     def handle(self, *args, **options):
         if options.get('search_vector_only'):
@@ -2514,12 +2519,14 @@ class Command(BaseCommand):
             relax_durability(self.stdout)
             self.update_search_vector_field()
             return
-        if not options.get('no_clean_before'):
+        if not options.get('in_the_walk'):
             raise CommandError(self.ON_ITS_OWN)
         stop_logging_queries(self.stdout)
         relax_durability(self.stdout)
         model_classes = self.selected_model_classes(options.get('types'))
 
+        if not options.get('no_clean_before'):
+            self.clean_denorm_fields_before_update()
         self.written = {}
         self.find_points_at_sea(report=self.stdout.write)
         try:
