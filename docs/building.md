@@ -280,8 +280,9 @@ recalculation are done -- with `--no-recalculate` after the clip, the
 recalculation then yours to run; the reindex comes after, and says how to go
 on where it stops. An extract that other countries read too -- Italy's is San
 Marino's and the Vatican's -- leaves the file for each of them, and so do a
-US state's borders, read again, for every state: run for one that this
-database does not hold, the update imports it. The extracts are the data
+US state's borders, read again, for every state, before they are written; a
+country imported and then behind again so, in the same run, keeps its file.
+Run for one that this database does not hold, the update imports it. The extracts are the data
 directory's, and the files say how far one database is: keep one data
 directory per database you update.
 

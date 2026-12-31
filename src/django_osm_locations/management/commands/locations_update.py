@@ -135,8 +135,15 @@ class Command(BaseCommand):
                     self.stdout.write('  and would stop first: no {}'.format(path))
                 continue
             if missing:
-                raise CommandError("No extract at {}. Run locations_import {} first.".format(missing[0], country))
-            plans.append((country, behind))
+                if missing[0] in self._missing(importer_command, country, ()):
+                    raise CommandError("No extract at {}. Run locations_import {} first.".format(missing[0], country))
+                # wanted only as the update leaves the part's extract, which the
+                # import does not foresee: what makes both is a fresh download
+                raise CommandError(
+                    "No extract at {}: the update makes the extract of {} say it is sorted, and its borders, "
+                    "which do not, are then read again out of it. Run locations_import --update {} first: it "
+                    "downloads both afresh, and imports them.".format(missing[0], country, country))
+            plans.append((country, behind, importing))
         if not plans:
             return
 
@@ -148,12 +155,15 @@ class Command(BaseCommand):
         self._check_the_land()
         # the registers, had and opened: one that cannot be stops the update
         # here, not after its import
-        for country, _ in plans:
+        # (one only to be clipped and recalculated reads none)
+        ensured = [country for country, _, importing in plans if importing]
+        for country in ensured:
             self._ensure_registers(country)
+        ensured = set(ensured)
 
         updated, stopped, brought = [], None, set()
         try:
-            for country, behind in plans:
+            for country, behind, _ in plans:
                 for path, header in behind:
                     if path in brought:
                         # Italy's, for San Marino, then the Vatican: once, from where it was
@@ -179,15 +189,19 @@ class Command(BaseCommand):
                         'No extract at {}, and the borders of {} are to be read again out of it now '
                         'that its extract is newer: the diffs are in, and run again once it is there '
                         '(locations_import {} downloads it) this imports it.'.format(missing[0], country, country))
-                # what the import reads: the cut, or the merge, made again of
-                # the newer extracts, and a part's borders, read again, are
-                # every part's: those are behind them now
-                borders = self._borders(importer_command, country)
-                read_at = borders and os.path.exists(borders) and os.path.getmtime(borders)
-                to_read = importer_command._osm_file_to_read(country)
-                if borders and os.path.exists(borders) and os.path.getmtime(borders) != read_at:
+                if country not in ensured:
+                    # behind since it was weighed: another's diffs brought its extract
+                    self._ensure_registers(country)
+                    ensured.add(country)
+                # a part's borders, read again, are every part's: those are
+                # behind from then, and said before they are written
+                if self._borders_read_again(importer_command, country):
                     for part in self._parts_reading(country):
-                        self._mark(importer_command, part, DIFFS, 'the borders read again by the update of {}'.format(country))
+                        self._mark(importer_command, part, DIFFS,
+                                   'the borders read again by the update of {}'.format(country))
+                # what the import reads: the cut, or the merge, made again of
+                # the newer extracts
+                to_read = importer_command._osm_file_to_read(country)
                 self._reimport(country, to_read, show_progress=ImportCommand.show_progress(options))
                 # stopped from here, a run does the clip and the recalculation alone
                 self._mark(importer_command, country, IMPORTED, 'imported')
@@ -219,10 +233,15 @@ class Command(BaseCommand):
             # the stop before, said too: not lost behind this one
             raise CommandError('{}\nAnd before that, the update stopped: {}'.format(error, stopped)) from stopped
 
-        # the database holds the update, whole: run again, it is up to date
+        # the database holds the update, whole: run again, it is up to date --
+        # unless it is behind again since, by another's diffs or borders
         for country in updated:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(self._unfinished(importer_command, country))
+            if self._phase(importer_command, country) == IMPORTED:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self._unfinished(importer_command, country))
+            else:
+                self.stdout.write('{} is behind again, by what came after its import: run this again for it'.format(
+                    country))
         if stopped is not None:
             raise CommandError(
                 '{}\n{} {} updated, clipped and recalculated, and the search was not rebuilt: run this '
@@ -304,10 +323,14 @@ class Command(BaseCommand):
             handle.write('{} {} {}\n'.format(phase, datetime.now(timezone.utc).isoformat(timespec='seconds'), note))
 
     @staticmethod
-    def _borders(importer_command, country):
-        """The borders file a part's import is merged with, or None."""
+    def _borders_read_again(importer_command, country):
+        """Whether the import of ``country`` reads its part's borders again, as _with_borders decides it."""
         importer = get_importer(country)
-        return importer_command._borders_files(importer)[1] if importer.borders_from else None
+        if not importer.borders_from:
+            return False
+        whole, borders, fills = importer_command._borders_files(importer)
+        return not os.path.exists(borders) or importer_command._borders_stale(
+            whole, borders, [local for _, local in fills], importer_command._get_osm_file_path(country))
 
     @staticmethod
     def _parts_reading(country):

@@ -329,6 +329,21 @@ class TestAnUpdateThatStopped:
             'locations_recalculate_all', 'locations_reindex']
         assert not self.unfinished(extract)
 
+    def test_what_is_left_needs_no_register(self, extract, replication):
+        """The clip and the recalculation read none: a register's server down does not stop them."""
+        _, utils = replication
+        extract.parent.joinpath('isle-of-man.{}.update-unfinished'.format(
+            __import__('django.db').db.connection.settings_dict['NAME'])).write_text('imported t\n')
+        utils.get_replication_header.return_value = FakeHeader(sequence=118)
+        with mock.patch('{}.Command._ensure_registers'.format(UPDATE),
+                        side_effect=CommandError('the register is down')), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            run('isle-of-man')
+        reimport.assert_not_called()
+        assert chained.call_args_list[0].args[0] == 'locations_recalculate_all'
+        assert not self.unfinished(extract)
+
     def test_a_ctrl_c_in_the_next_country_leaves_the_first_imported(self, extract, replication):
         (extract.parent / 'malta-latest.osm.pbf').write_bytes(b'not really a pbf')
 
@@ -563,9 +578,12 @@ class TestWhatTheImportReads:
         with mock.patch('django_osm_locations.management.commands.locations_import.is_sorted',
                         side_effect=sorted_now), \
                 mock.patch('django_osm_locations.utils.extracts.is_sorted', side_effect=sorted_now):
-            with pytest.raises(CommandError, match='us-latest.osm.pbf. Run locations_import us-wyoming'):
+            with pytest.raises(CommandError) as stopped:
                 run('us-wyoming')
         server.apply_diffs_to_file.assert_not_called()
+        # locations_import alone would not see it coming: --update downloads both
+        assert 'us-latest.osm.pbf: the update makes the extract of us-wyoming say it is sorted' in str(stopped.value)
+        assert 'Run locations_import --update us-wyoming first' in str(stopped.value)
 
     def test_those_imported_before_a_stop_are_finished(self, data, replication, headers):
         """Clipped and recalculated, and their files gone: not imported again for another's stop."""
@@ -605,31 +623,47 @@ class TestWhatTheImportReads:
         assert str(stopped.value) == ('the database went away\nAnd before that, the update stopped: '
                                       'the disk is full')
 
-    def test_borders_read_again_put_every_state_behind(self, data, replication, headers):
-        """Every state is merged with them: Colorado's line had the old relations, and was up to date."""
-        import os
+    @staticmethod
+    def phases(data):
+        return {path.name.split('.')[0]: path.read_text().split()[0] for path in data.glob('*.update-unfinished')}
 
-        from django_osm_locations.management.commands.importers import get_importer
+    @pytest.fixture
+    def states(self, data):
+        """Wyoming's and Ohio's extracts, the borders of both there; whether they are read again is the test's."""
         from django_osm_locations.management.commands.locations_import import Command as Import
 
-        importer = Import()
-        open(importer._get_osm_file_path('us-wyoming'), 'wb').close()
-        _, borders, _ = importer._borders_files(get_importer('us-wyoming'))
-        os.makedirs(os.path.dirname(borders), exist_ok=True)
-        open(borders, 'wb').close()
-        os.utime(borders, (0, 0))
-
-        def read_again(country):
-            os.utime(borders, None)
-            return '/m.osm.pbf'
-
+        for state in ('us-wyoming', 'us-ohio'):
+            open(Import()._get_osm_file_path(state), 'wb').close()
         with mock.patch('{}.ImportCommand._files_read'.format(UPDATE), return_value=[]), \
-                mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE), side_effect=read_again), \
-                mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.ImportCommand._borders_stale'.format(UPDATE),
+                           side_effect=lambda whole, borders, fills, main, sorted_main=False:
+                           main.endswith('wyoming-latest.osm.pbf')), \
                 mock.patch('{}.call_command'.format(UPDATE)):
-            run('us-wyoming')
-        behind = {path.name.split('.')[0] for path in data.glob('*.update-unfinished')}
-        assert 'us-colorado' in behind and 'us-wyoming' not in behind
+            yield
+
+    def test_borders_read_again_put_every_state_behind(self, data, replication, headers, states):
+        """
+        Every state is merged with them: Colorado's line had the old relations,
+        and was up to date. Said before they are written: a run killed in the
+        merge after them said nothing, and the next saw them unchanged.
+        """
+        with mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE),
+                        side_effect=RuntimeError('the disk is full')), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)):
+            with pytest.raises(RuntimeError, match='the disk is full'):
+                run('us-wyoming')
+        phases = self.phases(data)
+        assert phases['us-colorado'] == phases['us-wyoming'] == 'diffs'
+
+    def test_one_behind_again_by_what_came_after_its_import_keeps_its_file(self, data, replication, headers,
+                                                                             states):
+        """Ohio imported, then Wyoming's borders read again: Ohio's rows are of the old ones."""
+        with mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE), return_value='/m.osm.pbf'), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)):
+            output = run('us-ohio', 'us-wyoming')
+        phases = self.phases(data)
+        assert phases['us-ohio'] == 'diffs' and 'us-wyoming' not in phases
+        assert 'us-ohio is behind again, by what came after its import: run this again for it' in output
 
     def test_a_country_read_from_anothers_extract_gets_its_row(self, data):
         """The Vatican, marked by Italy's update, has no row in a database of Italy alone."""
