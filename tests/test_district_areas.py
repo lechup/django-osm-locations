@@ -364,3 +364,45 @@ class TestMerge:
                                             is_merged=True, merged_into=second)
         merge()
         assert merged(point) == [(True, first.id)]
+
+
+class TestAdministrativeBordersOfOneName:
+    """
+    Joined in their place, by its border: its box reaches over the
+    neighbours, and two of theirs called Centrum were one row, its border in
+    two towns, the streets of one carrying the other's district.
+    """
+
+    @pytest.fixture
+    def towns(self, db):
+        # an L: its box holds the corner where the other two are
+        ell = Place.objects.create(name='Ell', border=MultiPolygon(Polygon((
+            (0, 0), (3, 0), (3, 1), (1, 1), (1, 3), (0, 3), (0, 0)))))
+        beside = Place.objects.create(name='Beside', border=MultiPolygon(square(1.2, 1.2, 0.6)))
+        corner = Place.objects.create(name='Corner', border=MultiPolygon(square(2.2, 2.2, 0.6)))
+        return ell, beside, corner
+
+    def test_namesakes_of_two_neighbours_stay_two(self, towns):
+        ell, beside, corner = towns
+        one, two = area('Centrum', 1.4, 1.4, 0.1, 10), area('Centrum', 2.4, 2.4, 0.1, 10)
+        borders = [one.border.wkt, two.border.wkt]
+        for town in towns:
+            merge(town)
+        assert merged(one, two) == [(False, None), (False, None)]
+        assert [one.border.wkt, two.border.wkt] == borders
+
+    def test_namesakes_in_one_place_are_joined(self, towns):
+        ell, _, _ = towns
+        one, two = area('Mitte', 0.2, 0.2, 0.1, 10), area('Mitte', 0.2, 2.2, 0.1, 10)
+        merge(ell)
+        assert merged(one, two) == [(False, None), (True, one.id)]
+        assert one.border.area == pytest.approx(0.02)
+
+    def test_one_merged_by_a_place_is_not_merged_again_by_another(self, db):
+        """Two places over one district: the second made a chain, merged into a merged one."""
+        west = Place.objects.create(name='West', border=MultiPolygon(square(0, 0, 2)))
+        east = Place.objects.create(name='East', border=MultiPolygon(square(1, 0, 2)))
+        first, middle, last = (area('Rynek', x, 0.5, 0.1, 9) for x in (0.2, 1.4, 2.6))
+        merge(west)
+        merge(east)
+        assert merged(first, middle, last) == [(False, None), (True, first.id), (False, None)]
