@@ -9,7 +9,9 @@ none; it changes nothing else OSM has, and OSM's row stands for the house
 wherever both have it.
 
 Finland's, Ryhti, holds more than OSM does: 1.1 million of its 1.9 million
-addresses of 2026-12-29 were not among OSM's 853,588.
+addresses of 2026-12-29 were not among OSM's 853,588. Switzerland's,
+swisstopo's directory of building addresses, had 341,415 of its 2.47 million
+OSM had not.
 
 A country's importer names its registers (``BaseImporter.registries``). The
 import downloads each with the extract, before anything is read, and adds its

@@ -1,3 +1,4 @@
+from ....registries.swisstopo import SwissBuildingAddresses
 from .nordic import AdminLevelImporter
 
 
@@ -17,6 +18,9 @@ class SwitzerlandImporter(AdminLevelImporter):
     The extract reaches well into France, Germany, Italy, Austria and all of
     Liechtenstein -- 14 level-2 relations, border sections included -- which
     the country boundary filter excludes.
+
+    The houses OSM has not come from swisstopo's directory of building
+    addresses (registries.swisstopo).
     """
 
     geofabrik_name = 'switzerland'
@@ -27,3 +31,4 @@ class SwitzerlandImporter(AdminLevelImporter):
     countrysubarea_levels = ('4', '5', '6')
     place_levels = ('8',)
     placesubarea_levels = ('9', '10')
+    registries = (SwissBuildingAddresses,)

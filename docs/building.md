@@ -119,7 +119,8 @@ flowchart TD
    same way, into `registries/`, and its houses OSM has not added once OSM's
    are written: Poland's PRG, 564 MB, about twenty minutes reading and
    pairing it, with `unzip` installed and 7.3 GB of disk free beside it for
-   the while; Finland's Ryhti, 350 MB (see
+   the while; Finland's Ryhti, 350 MB; Switzerland's directory of building
+   addresses, 137 MB, about a minute, and Liechtenstein's, 386 KB (see
    [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)).
 3. `locations_clip_borders_to_land`, then `locations_check_coverage <country>`,
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing

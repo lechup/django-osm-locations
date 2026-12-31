@@ -203,4 +203,9 @@ lit. a and art. 40c ust. 5); they are attributed as "PRG, GUGiK" all the same.
 Finland's addresses that OSM does not have come from Ryhti, the register of
 the Finnish Environment Institute, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): "Lähde: Syke Ryhti".
+Switzerland's and Liechtenstein's come from the official directory of building
+addresses that the Federal Office of Topography publishes (Liechtenstein's is
+its Amt für Tiefbau und Geoinformation's), under
+[swisstopo's terms of use for free geodata](https://www.swisstopo.admin.ch/ogd-conditions):
+"Federal Office of Topography swisstopo".
 Each pack's `NOTICE` gives the credits and licences of its data.
