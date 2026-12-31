@@ -262,7 +262,10 @@ the search index. Every extract the import reads gets its diffs, Spain's Canary
 Islands too, and the import reads what `locations_import` does: the cut of
 Italy's for San Marino and the Vatican, made again, and for a US state its
 extract merged with the borders, which are read once, as there. Those files
-have to be there already: `locations_import` the country first.
+have to be there already, with the whole country's extract where the borders
+would be read again, and the land table the setting names: all of it is
+looked for before anything is downloaded, and `locations_import` the country
+first where one is missing.
 
 An update that stops after an extract was replaced -- killed in its import,
 or its recalculation failed -- leaves a file beside the extracts,

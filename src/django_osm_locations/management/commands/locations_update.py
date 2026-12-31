@@ -1,3 +1,4 @@
+import contextlib
 import os
 from datetime import datetime, timezone
 
@@ -104,10 +105,12 @@ class Command(BaseCommand):
         # checked once, before the first download: an update with nothing to
         # download rebuilds nothing, and needs no search cluster to say so
         unchecked = not options['no_reindex'] and not options['dry_run'] and not options['replace_all']
+        # and the clip after the import needs its table: looked for before hours of it
+        land_unchecked = not options['dry_run']
 
         updated = []
-        for country in options['country']:
-            country = country.lower()
+        # once each: named twice, it was imported twice, and its file removed twice
+        for country in dict.fromkeys(country.lower() for country in options['country']):
             if not ImportCommand.is_country_defined(country):
                 raise CommandError("'{}' is not a known country".format(country))
 
@@ -157,6 +160,9 @@ class Command(BaseCommand):
                 if unchecked:
                     self._check_the_rebuild()
                     unchecked = False
+                if land_unchecked:
+                    self._check_the_land()
+                    land_unchecked = False
                 # the country's registers, had and opened before the diffs:
                 # one that cannot be stops the update here, not after its import
                 self._ensure_registers(country)
@@ -192,7 +198,8 @@ class Command(BaseCommand):
 
         # the database holds the update, whole: run again, it is up to date
         for country in updated:
-            os.remove(self._unfinished(importer_command, country))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(self._unfinished(importer_command, country))
 
         if not options['no_reindex']:
             self.stdout.write('Rebuilding the search index ...')
@@ -204,6 +211,20 @@ class Command(BaseCommand):
                     '{}\nThe update itself is done: the extracts and the database hold the new '
                     'data, and run again it finds nothing to download. Rebuild the search on its '
                     'own, with locations_reindex (make reindex).'.format(stopped))
+
+    @staticmethod
+    def _check_the_land():
+        """Stop before the import where the clip after it would: its table named, and not there."""
+        table = land_polygons_table()
+        if not table:
+            return
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT to_regclass(%s)', [table])
+            if cursor.fetchone()[0] is None:
+                raise CommandError(
+                    'No such table: {}, which LOCATIONS_LAND_POLYGONS_TABLE names and the clip after '
+                    'the import reads. Load it (locations_load_land_polygons), or unset the '
+                    'setting.'.format(table))
 
     @staticmethod
     def _unfinished(importer_command, country):

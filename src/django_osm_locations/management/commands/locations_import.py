@@ -176,15 +176,31 @@ class Command(BaseCommand):
         """
         Every file the import of ``country`` reads besides its own extract,
         which _osm_file_to_read downloads where it is missing: the extracts
-        merged into it, or the borders and their fills.
+        merged into it, or the borders and their fills -- and the whole
+        country's extract, where the borders would be read out of it again.
         """
         importer = get_importer(country)
         if importer.extract_bbox:
             return []
         if importer.borders_from:
-            _, borders, fills = self._borders_files(importer)
-            return [borders] + [local for _, local in fills]
+            whole, borders, fills = self._borders_files(importer)
+            needed = [borders] + [local for _, local in fills]
+            if all(os.path.exists(path) for path in needed) and self._borders_stale(
+                    whole, borders, needed[1:], self._get_osm_file_path(country)):
+                needed.append(whole)
+            return needed
         return [path for _, path in self._extra_extracts(country)]
+
+    @staticmethod
+    def _borders_stale(whole, borders, fills, main):
+        """
+        Whether the borders are to be read again: a neighbour added since,
+        or, written before 0.4.28, they do not say they are sorted where the
+        country's extract does -- without it at hand, the part's, from the
+        same server -- and the neighbours'.
+        """
+        told_by = [whole if os.path.exists(whole) else main] + list(fills)
+        return is_stale(borders, fills, sorted_from=told_by)
 
     def _with_borders(self, country, importer, main, update=False):
         """
@@ -202,11 +218,7 @@ class Command(BaseCommand):
                 os.makedirs(os.path.dirname(local), exist_ok=True)
                 self._download(url, local)
             fills.append(local)
-        # a neighbour added since the borders were read means reading them again;
-        # they say they are sorted where the country's extract does -- without
-        # it at hand, the part's, from the same server -- and the neighbours'
-        told_by = [whole if os.path.exists(whole) else main] + fills
-        rebuild = rebuild or is_stale(borders, fills, sorted_from=told_by)
+        rebuild = rebuild or self._borders_stale(whole, borders, fills, main)
         if rebuild:
             if not os.path.exists(whole) or update:
                 self._download(self._extract_url(path, name), whole)

@@ -14,6 +14,11 @@ from django.core.management import CommandError, call_command
 
 UPDATE = 'django_osm_locations.management.commands.locations_update'
 
+from django_osm_locations.management.commands.locations_update import Command  # noqa: E402
+
+#: the check itself, as the class has it before a fixture patches it out
+CHECK_THE_LAND = Command.__dict__['_check_the_land']
+
 
 class FakeState:
     def __init__(self, sequence):
@@ -211,8 +216,30 @@ class TestTheClip:
 
     @pytest.fixture(autouse=True)
     def no_import(self):
-        with mock.patch('{}.Command._reimport'.format(UPDATE)):
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.Command._check_the_land'.format(UPDATE)):
             yield
+
+    @pytest.mark.django_db
+    def test_a_table_named_and_not_there_stops_before_anything(self, extract, replication, settings):
+        """Found by the clip, it was after hours of import, and again on every run."""
+        server, _ = replication
+        settings.LOCATIONS_LAND_POLYGONS_TABLE = 'no_such_land'
+        with mock.patch('{}.Command._check_the_land'.format(UPDATE), new=CHECK_THE_LAND), \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            with pytest.raises(CommandError, match='No such table: no_such_land'):
+                run('isle-of-man')
+        server.apply_diffs_to_file.assert_not_called()
+        chained.assert_not_called()
+
+    def test_a_country_named_twice_is_updated_once(self, extract, replication, settings):
+        settings.LOCATIONS_LAND_POLYGONS_TABLE = None
+        with mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            run('isle-of-man', 'Isle-of-Man')
+        reimport.assert_called_once()
+        assert [call.args[0] for call in chained.call_args_list] == [
+            'locations_recalculate_all', 'locations_reindex']
 
     def test_after_the_import_before_the_recalculation(self, extract, replication, settings):
         settings.LOCATIONS_LAND_POLYGONS_TABLE = 'locations_land'
@@ -360,6 +387,34 @@ class TestWhatTheImportReads:
                 mock.patch('{}.call_command'.format(UPDATE)):
             run('san-marino')
         assert reimport.call_args.args[:2] == ('san-marino', '/cut.osm.pbf')
+
+    def test_borders_to_be_read_again_need_the_whole_country(self, data, replication, headers):
+        """Older than a neighbour's extract, they are read again: out of the whole US, downloaded."""
+        import os
+
+        from django_osm_locations.management.commands.importers import get_importer
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        server, _ = replication
+        importer = Import()
+        open(importer._get_osm_file_path('us-wyoming'), 'wb').close()
+        whole, borders, fills = importer._borders_files(get_importer('us-wyoming'))
+        assert fills, 'a state whose borders are filled from a neighbour'
+        for path in [borders] + [fill for _, fill in fills]:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'wb').close()
+        os.utime(borders, (0, 0))
+        with pytest.raises(CommandError, match='us-latest.osm.pbf. Run locations_import us-wyoming'):
+            run('us-wyoming')
+        server.apply_diffs_to_file.assert_not_called()
+        # read again of the whole country there: no download
+        open(whole, 'wb').close()
+        with mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE), return_value='/m.osm.pbf'), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)):
+            run('us-wyoming')
+        assert reimport.call_args.args[:2] == ('us-wyoming', '/m.osm.pbf')
+        assert server.apply_diffs_to_file.call_count == 1
 
     def test_a_state_without_the_borders_stops_before_anything(self, data, replication, headers):
         """Made, they are the whole country's extract: 11 GB downloaded in an update."""
