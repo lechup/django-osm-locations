@@ -1488,13 +1488,15 @@ class BaseImporter(object):
         """
         The administrative districts of ``place`` joined by name: their centre
         in its border, not in its box -- a box reaches over the neighbours,
-        and two of theirs called Centrum were one -- and none merged already,
-        by a place around or beside it, which made a chain of merges.
+        and two of theirs called Centrum were one.
 
+        Those merged already are in: an update writes each one's own outline
+        again, and they are joined again. One a place beside took too is
+        merged into a merged row, which _merge_district_points straightens.
         Administrative borders only: a district drawn as a point or as an area
         of its own is folded into the border it repeats by _merge_district_points.
         """
-        return place.subareas_within_border.not_merged().exclude(border=None).exclude(admin_level=None)
+        return place.subareas_within_border.exclude(border=None).exclude(admin_level=None)
 
     @classmethod
     def _get_duplicated_placesubarea_names(cls, place):

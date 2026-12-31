@@ -398,11 +398,20 @@ class TestAdministrativeBordersOfOneName:
         assert merged(one, two) == [(False, None), (True, one.id)]
         assert one.border.area == pytest.approx(0.02)
 
-    def test_one_merged_by_a_place_is_not_merged_again_by_another(self, db):
-        """Two places over one district: the second made a chain, merged into a merged one."""
+    def test_an_update_joins_them_again(self, towns):
+        """It writes each one's own outline again, and leaves the merged one merged."""
+        ell, _, _ = towns
+        one, two = area('Mitte', 0.2, 0.2, 0.1, 10), area('Mitte', 0.2, 2.2, 0.1, 10)
+        merge(ell)
+        PlaceSubarea.objects.filter(pk=one.pk).update(border=MultiPolygon(square(0.2, 0.2, 0.1)))
+        merge(ell)
+        assert merged(one, two) == [(False, None), (True, one.id)]
+        assert one.border.area == pytest.approx(0.02)
+
+    def test_one_two_places_hold_is_merged_into_no_merged_row(self, db):
         west = Place.objects.create(name='West', border=MultiPolygon(square(0, 0, 2)))
         east = Place.objects.create(name='East', border=MultiPolygon(square(1, 0, 2)))
         first, middle, last = (area('Rynek', x, 0.5, 0.1, 9) for x in (0.2, 1.4, 2.6))
         merge(west)
         merge(east)
-        assert merged(first, middle, last) == [(False, None), (True, first.id), (False, None)]
+        assert merged(first, middle, last) == [(False, None), (True, first.id), (True, first.id)]
