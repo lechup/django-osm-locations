@@ -45,6 +45,13 @@ class FakeIndices:
         if self.log is not None:
             self.log.append('delete')
 
+    #: indexes whose build says it never finished
+    unfinished = ()
+
+    def get_mapping(self, index, params=None):
+        return {name: {'mappings': {'_meta': {'built': {'complete': False}} if name in self.unfinished else {}}}
+                for name in index.split(',')}
+
 
 class FakeSnapshot:
     def __init__(self, states=None):
@@ -707,6 +714,33 @@ class TestThePackageCommand:
         client.snapshot.states = ['PARTIAL']
         self._patch(monkeypatch, client)
         with pytest.raises(CommandError, match='PARTIAL'):
+            call_command('locations_export_snapshot', 'pl')
+
+    def test_a_build_that_never_said_it_was_done_is_no_pack(self, monkeypatch):
+        """Loaded, it would be unfinished in every cluster: no rollback, and removable."""
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        client = FakeClient(ALIASES)
+        broken = sorted({index for indexes in ALIASES.values() for index in indexes if '-pl-' in index})[0]
+        client.indices.unfinished = {broken}
+        self._patch(monkeypatch, client)
+        with pytest.raises(CommandError, match='{} never said its build was done'.format(broken)):
+            call_command('locations_export_snapshot', 'pl')
+        assert client.snapshot.created == []
+
+    def test_a_failed_snapshot_is_no_pack(self, monkeypatch):
+        """
+        Every shard failed -- the repository's disk full: OpenSearch will not
+        restore it, and country-db.sh would pack it and drop the database.
+        """
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        client = FakeClient(ALIASES)
+        client.snapshot.states = ['FAILED']
+        self._patch(monkeypatch, client)
+        with pytest.raises(CommandError, match='came out FAILED: it cannot be restored'):
             call_command('locations_export_snapshot', 'pl')
 
 

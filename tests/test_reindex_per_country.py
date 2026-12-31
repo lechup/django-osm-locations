@@ -6,6 +6,8 @@ mechanism by which countries published separately are searched as one. What it
 costs is care in promote(): rebuilding Poland must leave Denmark under the
 alias, or each import would silently evict the last.
 """
+import io
+
 import pytest
 
 from django_osm_locations.models import Country
@@ -355,6 +357,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         promoted = []
         checks = []
         deleted = []
+        marked = []
 
         class Built:
             def __init__(self, name, problem):
@@ -363,6 +366,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
                 self.alias = 'locations-{}'.format(name)
                 self.without_geometry = []
                 self.problem = problem
+                self.country_token = 'pl'
 
             def database_count(self):
                 return 5
@@ -390,12 +394,20 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             def delete(self):
                 deleted.append(self.index_name)
 
-        def go(problem=None, *args, after=2, short=(), problem_on='places'):
+            def mark_built(self, documents):
+                if Built.busy:
+                    raise ConnectionError('Read timed out')
+                marked.append((self.index_name, documents))
+
+        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=(), busy=False):
             Built.after = after
+            Built.busy = busy
             built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
             for each in built:
                 if each.index.name in short:
                     each.indexed_count = lambda: 2
+                if each.index.name in crash:
+                    each.populate = lambda total=None: (_ for _ in ()).throw(ConnectionError('bulk'))
             monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: built)
             from django.core.management import call_command
 
@@ -404,7 +416,48 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         go.promoted = promoted
         go.deleted = deleted
         go.checks = checks
+        go.marked = marked
         return go
+
+    def test_a_build_whole_and_counted_says_so(self, run):
+        run()
+        assert run.marked == [('locations-streets-20261224000000', 5), ('locations-places-20261224000000', 5)]
+        assert run.promoted == ['streets', 'places']
+
+    def test_a_short_build_never_says_it_was_done(self, run):
+        """Left, under no alias: unfinished, which no rollback nor --forward takes."""
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError):
+            run(None, short=('places',))
+        assert run.marked == [('locations-streets-20261224000000', 5)]
+        assert run.deleted == []
+
+    def test_one_that_cannot_say_so_is_not_promoted(self, run):
+        """
+        Under the alias, it would be unfinished once rolled back from. Days of
+        building are not lost for a timeout: marked by hand, --forward promotes it.
+        """
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError) as stopped:
+            run(None, busy=True)
+        assert run.promoted == []
+        assert run.marked == []
+        assert run.deleted == []
+        assert 'Reindex incomplete' in str(stopped.value)
+        assert 'locations-streets-20261224000000 is whole, and could not say so in its mapping ' \
+               '(ConnectionError: Read timed out), so it is not promoted; once the cluster answers: ' \
+               'locations_index_cleanup --mark-built locations-streets-20261224000000, then --forward ' \
+               '--country pl --apply' in str(stopped.value)
+
+    def test_a_build_that_raises_is_left_saying_it_never_finished(self, run):
+        """Deleted, a late bulk would make it again: its own mapping, and nothing said."""
+        with pytest.raises(ConnectionError, match='bulk'):
+            run(None, crash=('places',))
+        assert run.deleted == []
+        assert run.marked == [('locations-streets-20261224000000', 5)]
+        assert run.promoted == ['streets']
 
     def test_a_type_to_come_that_would_evict_stops_the_first(self, run):
         from django.core.management import CommandError
@@ -488,3 +541,51 @@ class TestTheLastCheckIsOfWhatWasBuilt:
     def test_replace_all_is_not_checked(self, run):
         assert run('locations-places-pl-20261224000000: a country index', '--replace-all') == \
             ['streets', 'places']
+
+
+class TestTheCountryIndexOfItsParts:
+    """locations_build_group_country's one index says it began, and goes where its document did not."""
+
+    def run(self, monkeypatch, failing=False):
+        from django_osm_locations.management.commands import locations_build_group_country as command
+
+        created, deleted, marked = self.created, self.deleted, self.marked = [], [], []
+
+        class Indices:
+            def create(self, index, body):
+                created.append((index, body['mappings'].get('_meta')))
+
+            def delete(self, index):
+                deleted.append(index)
+
+        class Client:
+            indices = Indices()
+
+            def search(self, index, body):
+                return {'hits': {'hits': []}}
+
+            def index(self, **kwargs):
+                if failing:
+                    raise ConnectionError('Read timed out')
+
+        monkeypatch.setattr(command, 'get_client', lambda timeout=None: Client())
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: 'locations')
+        monkeypatch.setattr(command, 'country_document', lambda importer, parts: {'name': 'United States'})
+        monkeypatch.setattr(command, 'mark_built', lambda index, documents, client: marked.append(index))
+        monkeypatch.setattr(command, 'point_aliases', lambda indexes, client, prefix: None)
+        from django.core.management import call_command
+
+        call_command('locations_build_group_country', 'united-states', stdout=io.StringIO())
+        return created, deleted, marked
+
+    def test_it_is_made_begun_and_said_done(self, monkeypatch):
+        created, deleted, marked = self.run(monkeypatch)
+        assert created[0][1] == {'built': {'complete': False}}
+        assert marked == [created[0][0]] and deleted == []
+
+    def test_one_whose_document_did_not_go_in_says_it_never_finished(self, monkeypatch):
+        """Empty, and begun: no --forward's, nor a rollback."""
+        with pytest.raises(ConnectionError):
+            self.run(monkeypatch, failing=True)
+        assert self.deleted == [] and self.marked == []
+        assert self.created[0][1] == {'built': {'complete': False}}

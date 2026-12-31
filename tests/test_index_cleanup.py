@@ -13,7 +13,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from django_osm_locations.management.commands.locations_index_cleanup import (
-    ALL, LIVE, PENDING, ROLLBACK, STALE, UNKNOWN, plan,
+    ALL, LIVE, PENDING, ROLLBACK, STALE, UNFINISHED, UNKNOWN, plan, swap,
 )
 
 STEM = 'locations-streets-'
@@ -23,8 +23,8 @@ def name(stamp, country=None):
     return STEM + ('{}-'.format(country) if country else '') + stamp
 
 
-def statuses(names, live, keep=1):
-    return {row[0]: row[3] for row in plan(names, live, STEM, keep)}
+def statuses(names, live, keep=1, unfinished=()):
+    return {row[0]: row[3] for row in plan(names, live, STEM, keep, unfinished)}
 
 
 class TestPerCountry:
@@ -67,6 +67,42 @@ class TestWhatIsNeverRemoved:
         assert statuses([a, b], []) == {a: STALE, b: ROLLBACK}
 
 
+class TestABuildThatNeverFinished:
+    """
+    A crashed, killed or short build: left in place, it was the newest
+    superseded index of its country once the rerun was promoted -- the
+    rollback, while the real one went as stale.
+    """
+    T1, T2, T3 = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
+
+    def test_it_is_no_rollback_and_the_real_one_stays(self):
+        got = statuses([self.T1, self.T2, self.T3], [self.T3], unfinished=[self.T2])
+        assert got == {self.T1: ROLLBACK, self.T2: UNFINISHED, self.T3: LIVE}
+
+    def test_rollback_goes_past_it(self):
+        rows = plan([self.T1, self.T2, self.T3], [self.T3], STEM, 1, [self.T2])
+        assert swap(rows) == ([self.T3], self.T1)
+
+    def test_forward_takes_the_whole_build_not_the_newer_broken_one(self):
+        rows = plan([self.T1, self.T2, self.T3], [self.T1], STEM, 1, [self.T3])
+        assert swap(rows, forward=True) == ([self.T1], self.T2)
+
+    def test_newer_than_the_live_one_it_is_no_pending_one(self):
+        """A reindex may be writing it now."""
+        assert statuses([self.T1, self.T3], [self.T1], unfinished=[self.T3])[self.T3] == UNFINISHED
+
+    def test_with_none_live_too(self):
+        """The first build of a country, crashed or running."""
+        assert statuses([self.T1], [], unfinished=[self.T1])[self.T1] == UNFINISHED
+
+    def test_one_under_the_alias_is_live_whatever_it_says(self):
+        assert statuses([self.T1, self.T3], [self.T3], unfinished=[self.T3])[self.T3] == LIVE
+
+    def test_an_index_built_before_builds_said_so_is_taken_as_done(self):
+        assert statuses([self.T1, self.T2, self.T3], [self.T3]) == {
+            self.T1: STALE, self.T2: ROLLBACK, self.T3: LIVE}
+
+
 class TestKeep:
     @pytest.mark.parametrize('keep,stale', [(0, 3), (1, 2), (2, 1), (5, 0)])
     def test_how_many_superseded_survive(self, keep, stale):
@@ -77,22 +113,34 @@ class TestKeep:
 
 
 class FakeIndices:
-    def __init__(self, existing, live):
+    def __init__(self, existing, live, unfinished=()):
         self.existing, self.live, self.deleted = existing, live, []
+        self.unfinished = set(unfinished)
 
     def delete(self, index):
         self.deleted.append(index)
+
+    def get_mapping(self, index, params=None):
+        built = lambda name: {'built': {'complete': False}} if name in self.unfinished else {}
+        # ignore_unavailable: one deleted since it was listed is left out
+        return {name: {'mappings': {'_meta': built(name)}} for name in index.split(',')
+                if name in self.existing}
+
+    def put_mapping(self, index, body, params=None):
+        self.put = getattr(self, 'put', []) + [(index, body)]
+        if body['_meta'].get('built', {}).get('complete'):
+            self.unfinished.discard(index)
 
 
 class FakeReindexer:
     prefix = 'locations'
 
-    def __init__(self, existing, live):
+    def __init__(self, existing, live, unfinished=()):
         self.index = mock.Mock()
         self.index.name = 'streets'
         self.index.index_name = lambda prefix, suffix: '{}-streets-{}'.format(prefix, suffix)
         self.client = mock.Mock()
-        self.client.indices = FakeIndices(existing, live)
+        self.client.indices = FakeIndices(existing, live, unfinished)
         self.client.cat.indices.return_value = [
             {'index': n, 'store.size': '2048'} for n in existing]
         self.client.count.return_value = {'count': 10}
@@ -103,12 +151,15 @@ class FakeReindexer:
     def aliased_indexes(self):
         return self.client.indices.live
 
+    def indexed_count(self, name=None):
+        return 10
+
 
 class TestCommand:
-    def run(self, *args):
+    def run(self, *args, unfinished=()):
         old, prev, live = (name(s, 'pl') for s in (
             '20260928000000', '20260929000000', '20260930000000'))
-        fake = FakeReindexer([old, prev, live], [live])
+        fake = FakeReindexer([old, prev, live], [live], [prev] if unfinished else ())
         out = StringIO()
         with mock.patch(
                 'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
@@ -134,16 +185,89 @@ class TestCommand:
         deleted, out, _ = self.run('--country', 'dk', '--delete')
         assert deleted == [] and 'nothing to remove' in out
 
+    def test_delete_leaves_an_unfinished_build_and_says_so(self):
+        """It may be a build running now: removed by hand, once it is known not to be."""
+        deleted, out, old = self.run('--delete', unfinished=True)
+        # the real rollback, oldest, is kept now; the broken one is not stale
+        assert deleted == []
+        assert '1 unfinished, never removed here' in out
+
+    def test_an_index_deleted_since_it_was_listed_is_passed_over(self):
+        old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
+        fake = FakeReindexer([old, prev, live], [live])
+        listed = fake.client.indices.existing + [name('20261001000000', 'pl')]
+        fake.existing_indexes = lambda: listed
+        out = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', '--list', stdout=out)
+        assert 'pending' in out.getvalue()
+
+    def test_delete_on_a_cluster_that_will_not_say_removes_nothing(self):
+        old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
+        fake = FakeReindexer([old, prev, live], [live], [prev])
+        fake.client.indices.get_mapping = TestRollback.slow
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            with pytest.raises(CommandError, match='nothing is removed or switched'):
+                call_command('locations_index_cleanup', '--delete', stdout=StringIO())
+        assert fake.client.indices.deleted == []
+
     def test_delete_and_list_together_is_refused(self):
         with pytest.raises(CommandError):
             self.run('--delete', '--list')
 
 
+class TestMarkBuilt:
+    """A whole build that could not say so -- the cluster too busy to answer, days in."""
+
+    BUILT = name('20261001000000', 'pl')
+
+    def run(self, *args, unfinished=True):
+        live = name('20260930000000', 'pl')
+        fake = FakeReindexer([live, self.BUILT], [live], [self.BUILT] if unfinished else ())
+        out = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', *args, stdout=out)
+        return fake, out.getvalue()
+
+    def test_it_says_so_with_its_documents_counted(self):
+        fake, out = self.run('--mark-built', self.BUILT)
+        assert fake.client.indices.put == [(self.BUILT, {'_meta': {'built': {'complete': True,
+                                                                             'documents': 10}}})]
+        assert '{}: built, 10 documents'.format(self.BUILT) in out
+
+    def test_then_forward_takes_it(self):
+        fake, _ = self.run('--mark-built', self.BUILT)
+        rows = plan(fake.client.indices.existing, fake.client.indices.live, STEM, 1,
+                    fake.client.indices.unfinished)
+        assert swap(rows, forward=True)[1] == self.BUILT
+
+    def test_one_that_does_not_say_it_is_unfinished_is_left(self):
+        fake, out = self.run('--mark-built', self.BUILT, unfinished=False)
+        assert not getattr(fake.client.indices, 'put', [])
+        assert 'nothing to do' in out
+
+    def test_an_index_not_of_the_types(self):
+        with pytest.raises(CommandError, match='is no index of streets'):
+            self.run('--mark-built', 'locations-places-pl-20261001000000')
+
+    @pytest.mark.parametrize('other', ['--delete', '--dry-run', '--list'])
+    def test_it_goes_alone(self, other):
+        """A dry run of it wrote the marker all the same."""
+        with pytest.raises(CommandError, match='--mark-built goes alone'):
+            self.run('--mark-built', self.BUILT, other)
+
+
 class FakeAliasIndices(FakeIndices):
     """Alias updates applied to the fake's state, so a swap can be run twice."""
 
-    def __init__(self, existing, live):
-        super().__init__(existing, live)
+    def __init__(self, existing, live, unfinished=()):
+        super().__init__(existing, live, unfinished)
         self.calls = []
 
     def update_aliases(self, body):
@@ -159,11 +283,41 @@ class TestRollback:
     PL = [name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000')]
     DK = [name(s, 'dk') for s in ('20260929000000', '20260930000000')]
 
-    def fake(self):
+    def fake(self, unfinished=()):
         fake = FakeReindexer(self.PL + self.DK, [self.PL[-1], self.DK[-1]])
         fake.alias = 'locations-streets'
-        fake.client.indices = FakeAliasIndices(self.PL + self.DK, [self.PL[-1], self.DK[-1]])
+        fake.client.indices = FakeAliasIndices(self.PL + self.DK, [self.PL[-1], self.DK[-1]], unfinished)
         return fake
+
+    @staticmethod
+    def slow(index, params=None):
+        raise ConnectionError('Read timed out')
+
+    def test_a_cluster_that_will_not_say_switches_nothing(self):
+        """Taken as done, a crashed build is the rollback: switched to, it empties the search."""
+        fake = self.fake(unfinished=[self.PL[1]])
+        fake.client.indices.get_mapping = self.slow
+        for args in (('--rollback',), ('--forward',)):
+            with pytest.raises(CommandError, match='nothing is removed or switched'):
+                self.run(fake, *args, '--country', 'pl', '--apply')
+        assert fake.client.indices.calls == []
+
+    def test_its_report_shows_what_it_would_do(self):
+        fake = self.fake(unfinished=[self.PL[1]])
+        fake.client.indices.get_mapping = self.slow
+        err = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', '--rollback', '--country', 'pl',
+                         stdout=StringIO(), stderr=err)
+        assert 'each is taken as done here' in err.getvalue()
+        assert fake.client.indices.calls == []
+
+    def test_a_rollback_passes_over_an_unfinished_build(self):
+        fake = self.fake(unfinished=[self.PL[1]])
+        self.run(fake, '--rollback', '--country', 'pl', '--apply')
+        assert sorted(fake.client.indices.live) == sorted([self.PL[0], self.DK[-1]])
 
     def run(self, fake, *args):
         out = StringIO()
@@ -227,3 +381,94 @@ def test_a_state_of_the_united_states_is_read_from_the_name():
     match = TAIL.match('us-ca-20261018064512')
     assert match.group('country') == 'us-ca'
     assert TAIL.match('pl-20261002020418').group('country') == 'pl'
+
+
+class TestWhatABuildSaysOfItself:
+    @pytest.mark.parametrize('meta', [{'built': True}, {'built': 'yes'}, 'odd', None])
+    def test_a_marker_it_cannot_read_is_said_nothing(self, meta):
+        """A pack's mapping, made elsewhere, stopped every delete and switch of its type."""
+        from django_osm_locations.search.indexer import unfinished
+
+        client = mock.Mock()
+        client.indices.get_mapping.return_value = {'i': {'mappings': {'_meta': meta}}}
+        assert unfinished(['i'], client) == set()
+
+    """The marker in an index's _meta that plan() is fed from: begun, then done."""
+
+    class Indices:
+        def __init__(self, metas):
+            self.metas, self.put = metas, []
+
+        def get_mapping(self, index, params=None):
+            return {name: {'mappings': {'_meta': self.metas[name]} if self.metas[name] is not None else {}}
+                    for name in index.split(',')}
+
+        def put_mapping(self, index, body, params=None):
+            self.put.append((index, body))
+            self.metas[index] = body['_meta']
+
+    def client(self, metas):
+        return type('Client', (), {'indices': self.Indices(metas)})()
+
+    def test_only_one_that_began_and_never_said_it_was_done(self):
+        from django_osm_locations.search.indexer import unfinished
+
+        client = self.client({'begun': {'built': {'complete': False}},
+                              'done': {'built': {'complete': True, 'documents': 5}},
+                              'older': None, 'other': {'registries': {}}})
+        assert unfinished(['begun', 'done', 'older', 'other'], client) == {'begun'}
+        assert unfinished([], client) == set()
+
+    def test_done_keeps_what_else_its_meta_says(self):
+        """put_mapping replaces the whole _meta: the registers' dates, for the NOTICE, stay."""
+        from django_osm_locations.search.indexer import mark_built
+
+        registries = {'RYHTI': {'data_date': '2026-12-29'}}
+        client = self.client({'i': {'registries': registries, 'built': {'complete': False}}})
+        mark_built('i', 7, client)
+        assert client.indices.put == [('i', {'_meta': {'registries': registries,
+                                                       'built': {'complete': True, 'documents': 7}}})]
+
+    def test_an_index_is_made_saying_it_began(self):
+        from django_osm_locations.search.indexer import Reindexer
+        from django_osm_locations.search.indexes import INDEXES
+
+        created = []
+        indices = type('Indices', (), {'create': staticmethod(lambda index, body: created.append(body))})
+        client = type('Client', (), {'indices': indices})()
+        with mock.patch('django_osm_locations.search.indexer.registry_editions', return_value={}):
+            Reindexer(INDEXES['streets'], client=client, prefix='locations', suffix='1', token='pl').create()
+        assert created[0]['mappings']['_meta'] == {'built': {'complete': False}}
+        # the shared body is not changed for the next index
+        assert '_meta' not in INDEXES['streets'].body()['mappings']
+
+
+@pytest.mark.search
+@pytest.mark.django_db
+class TestOnARealCluster:
+    """put_mapping of _meta alone, as OpenSearch takes it, and what get_mapping gives back."""
+
+    def test_begun_then_done(self):
+        import uuid
+
+        from django_osm_locations.search.client import get_client
+        from django_osm_locations.search.indexer import Reindexer, unfinished
+        from django_osm_locations.search.indexes import INDEXES
+
+        client = get_client()
+        prefix = 'test-built-{}'.format(uuid.uuid4().hex[:8])
+        editions = {'RYHTI': {'data_date': '2026-12-29'}}
+        reindexer = Reindexer(INDEXES['countries'], client=client, prefix=prefix, suffix='20261231000000',
+                              token='pl')
+        with mock.patch('django_osm_locations.search.indexer.registry_editions', return_value=editions):
+            name = reindexer.create()
+        try:
+            assert unfinished([name], client) == {name}
+            reindexer.mark_built(0)
+            assert unfinished([name], client) == set()
+            meta = client.indices.get_mapping(index=name)[name]['mappings']['_meta']
+            assert meta == {'registries': editions, 'built': {'complete': True, 'documents': 0}}
+            # the fields are the code's still
+            assert 'name' in client.indices.get_mapping(index=name)[name]['mappings']['properties']
+        finally:
+            client.indices.delete(index=name)

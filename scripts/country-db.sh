@@ -149,7 +149,11 @@ done
 
 SLUGS=dist/slugs
 mkdir -p "$SLUGS"
-FORMER_SLUGS=${FORMER_SLUGS-$(ls "$SLUGS/$ISO"-20*.jsonl.gz 2>/dev/null | sort | tail -1)}
+# find, not ls: with no dump yet -- a country's first build -- ls fails,
+# and set -e ended the script here, after hours, without a word
+if [ -z "${FORMER_SLUGS+set}" ]; then
+    FORMER_SLUGS=$(find "$SLUGS" -maxdepth 1 -name "$ISO-20*.jsonl.gz" | sort | tail -1)
+fi
 former=()
 for file in $FORMER_SLUGS; do former+=(--former-slugs "$file"); done
 step "reindex $COUNTRY${FORMER_SLUGS:+, former slugs from $FORMER_SLUGS}"

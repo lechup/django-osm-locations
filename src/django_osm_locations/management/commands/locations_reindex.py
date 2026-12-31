@@ -182,6 +182,8 @@ class Command(BaseCommand):
 
             reindexer.create()
             self.stdout.write('  building {}'.format(reindexer.index_name))
+            # one that raises is left, saying it never finished: no rollback,
+            # nor --forward's (see indexer.BUILT)
             reindexer.populate(total=expected)
             if reindexer.without_geometry:
                 self.stdout.write('  {} indexed without the geometry OpenSearch refused:'.format(
@@ -206,6 +208,20 @@ class Command(BaseCommand):
                 )
                 continue
 
+            # whole, and counted: a rollback may come back to it
+            try:
+                reindexer.mark_built(actual)
+            except Exception as error:
+                # not promoted: under the alias, it would be unfinished once
+                # rolled back from. Days of building are not lost for a
+                # timeout: marked by hand, --forward promotes it
+                failures.append(
+                    '{} is whole, and could not say so in its mapping ({}: {}), so it is not promoted; '
+                    'once the cluster answers: locations_index_cleanup --mark-built {}, then --forward '
+                    '--country {} --apply'.format(reindexer.index_name, type(error).__name__, error,
+                                                  reindexer.index_name, reindexer.country_token or 'all'))
+                self.stderr.write('  ' + failures[-1])
+                continue
             if options['no_promote']:
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue

@@ -112,10 +112,87 @@ class TestHistory:
         assert history[1]['built_with'] == '0.2.2'                            # filled from its release
 
     def test_no_history_yet(self, index):
+        """No index release at all: the first publication, which says so."""
         rel = release('pl-2026-12-08')
-        packs, history = index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail)
+        packs, history = index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail,
+                                            new_history=True)
         assert [line['pack'] for line in history] == ['pl-2026-12-08']
         assert packs[0]['quality'] is None
+
+    def test_no_index_release_and_no_copy_stops(self, index):
+        """Deleted or made again, it looks like the first: today's packs alone were the history."""
+        rel = release('pl-2026-12-08')
+        with pytest.raises(index.NoHistory, match='there is no packs release'):
+            index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail)
+
+    PACKS_WITHOUT_HISTORY = {'tag_name': 'packs', 'assets': [
+        {'name': 'packs.json', 'browser_download_url': 'https://dl/packs.json'}]}
+
+    def test_an_index_release_that_lost_its_history_stops(self, index):
+        """
+        --clobber deletes the asset before its upload: one that failed left
+        the release without it, and a history of today's packs alone would
+        go out over every deleted pack's line.
+        """
+        rel = release('pl-2026-12-08')
+        releases = [rel, self.PACKS_WITHOUT_HISTORY]
+        with pytest.raises(index.NoHistory, match='--history-seed <a copy>, or --new-history'):
+            index.with_history(index.build(releases, VERSIONS), releases, fetch=pytest.fail)
+
+    def test_the_copy_written_here_last_time_is_where_it_starts_then(self, index):
+        rel = release('pl-2026-12-08')
+        releases = [rel, self.PACKS_WITHOUT_HISTORY]
+        local = [self.line(index, 'pl-2026-11-17'), self.line(index, 'pl-2026-11-26')]
+        packs, history = index.with_history(index.build(releases, VERSIONS), releases, fetch=pytest.fail,
+                                            local=local)
+        assert [line['pack'] for line in history] == ['pl-2026-11-17', 'pl-2026-11-26', 'pl-2026-12-08']
+
+    def test_the_index_release_deleted_starts_from_the_copy_too(self, index):
+        """Deleted by hand: today's packs alone were written over the only copy left."""
+        rel = release('pl-2026-12-08')
+        local = [self.line(index, 'pl-2026-11-17')]
+        _, history = index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail, local=local)
+        assert [line['pack'] for line in history] == ['pl-2026-11-17', 'pl-2026-12-08']
+
+    def test_or_a_seed_or_asked_to_start_one(self, index):
+        rel = release('pl-2026-12-08')
+        releases = [rel, self.PACKS_WITHOUT_HISTORY]
+        _, seeded = index.with_history(index.build(releases, VERSIONS), releases,
+                                       seed=[self.line(index, 'pl-2026-11-17')], fetch=pytest.fail)
+        assert [line['pack'] for line in seeded] == ['pl-2026-11-17', 'pl-2026-12-08']
+        _, new = index.with_history(index.build(releases, VERSIONS), releases, fetch=pytest.fail,
+                                    new_history=True)
+        assert [line['pack'] for line in new] == ['pl-2026-12-08']
+
+    def test_the_release_s_own_first_and_what_only_the_copy_here_has(self, index):
+        """An upload that failed before --clobber deleted the old asset: the newest line is here alone."""
+        rel = release('pl-2026-12-08')
+        packs_release = {'tag_name': 'packs', 'assets': [
+            {'name': 'history.jsonl', 'browser_download_url': 'https://dl/history'}]}
+        releases = [rel, packs_release]
+        fetched = {'https://dl/history': json.dumps(self.line(index, 'pl-2026-11-26')) + '\n'}
+        _, history = index.with_history(index.build(releases, VERSIONS), releases, fetch=fetched.__getitem__,
+                                        local=[self.line(index, 'pl-2026-11-17')])
+        assert [line['pack'] for line in history] == ['pl-2026-11-26', 'pl-2026-11-17', 'pl-2026-12-08']
+
+    def test_the_command_stops_before_it_writes_anything(self, index, monkeypatch, tmp_path):
+        rel = release('pl-2026-12-08')
+        (tmp_path / 'history.jsonl').write_text('')
+        monkeypatch.setattr(index, 'fetch_releases', lambda repo: [rel, self.PACKS_WITHOUT_HISTORY])
+        monkeypatch.setattr(index, 'fetch_versions', lambda repo: VERSIONS)
+        monkeypatch.setattr(index, 'gh', lambda *a: pytest.fail('nothing is published'))
+        with pytest.raises(SystemExit, match='has no history.jsonl'):
+            index.main(['--out-dir', str(tmp_path), '--publish'])
+        assert sorted(p.name for p in tmp_path.iterdir()) == ['history.jsonl']
+
+    def test_the_history_is_uploaded_first_and_alone(self, index, monkeypatch):
+        calls = []
+        monkeypatch.setattr(index.subprocess, 'run', lambda *a, **k: type('Done', (), {'returncode': 0}))
+        monkeypatch.setattr(index, 'gh', lambda *a: calls.append(a))
+        index.publish('o/r', 'PACKS.md', 'packs.json', 'history.jsonl')
+        uploads = [call for call in calls if call[:2] == ('release', 'upload')]
+        assert uploads == [('release', 'upload', 'packs', '-R', 'o/r', '--clobber', 'history.jsonl'),
+                           ('release', 'upload', 'packs', '-R', 'o/r', '--clobber', 'PACKS.md', 'packs.json')]
 
     def test_written_and_read_as_json_lines(self, index, tmp_path):
         history = [self.line(index, 'pl-2026-11-29', QUALITY)]

@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from ...registries import exported_registries
 from ...search.client import get_client, get_index_prefix
+from ...search.indexer import unfinished
 from ...search.snapshots import (
     DEFAULT_REPOSITORY_PATH,
     _pack_shape,
@@ -84,6 +85,13 @@ class Command(BaseCommand):
                 "The indexes of {} are not named as a pack's of the prefix {} -- {} -- so "
                 'locations_import_snapshot would refuse it, or load it under another.'.format(
                     country or 'every country', prefix, ', '.join(odd or indexes)))
+        # a build that never said it was done, packed, is unfinished in
+        # every cluster it is loaded into: no rollback, and removable
+        broken = sorted(unfinished(indexes, client))
+        if broken:
+            raise CommandError(
+                '{} never said its build was done. Rebuild it, or, a whole build that could not say '
+                'so, locations_index_cleanup --mark-built it once checked.'.format(', '.join(broken)))
         again = twice(indexes, prefix)
         if again:
             raise CommandError(
@@ -136,6 +144,16 @@ class Command(BaseCommand):
                 'Snapshot {} came out PARTIAL: some shards did not make it. '
                 'OpenSearch does not treat that as an error, so it would '
                 'publish as though it were whole.'.format(name))
+        if state != 'SUCCESS':
+            # FAILED -- every shard, a full disk -- is no pack: OpenSearch will
+            # not restore it, and country-db.sh would pack it and drop the database
+            try:
+                found = client.snapshot.get(repository=repository, snapshot=name)['snapshots'][0]
+                why = found.get('reason') or found.get('failures') or 'no reason given'
+            except Exception as error:
+                why = 'its reason could not be read: {}'.format(error)
+            raise CommandError('Snapshot {} came out {}: it cannot be restored, and is not a pack ({}).'.format(
+                name, state, why))
 
         self.stdout.write('  {}'.format(describe(metadata)))
         self.stdout.write(
