@@ -1,12 +1,15 @@
 import os
+from datetime import datetime, timezone
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
+from django.db import connection
 
 from ... import registries
 from ...utils.download import is_geofabrik
 from ...utils.extracts import SORTED, is_sorted
 from .importers import get_importer
+from .locations_clip_borders_to_land import land_polygons_table
 from .locations_import import Command as ImportCommand
 
 
@@ -108,37 +111,48 @@ class Command(BaseCommand):
             if not ImportCommand.is_country_defined(country):
                 raise CommandError("'{}' is not a known country".format(country))
 
-            path = importer_command._get_osm_file_path(country)
-            if not os.path.exists(path):
-                raise CommandError(
-                    "No extract at {}. Run locations_import {} first.".format(path, country)
-                )
+            main = importer_command._get_osm_file_path(country)
+            # every extract the import reads gets its diffs -- Spain's Canary
+            # Islands are an extract of their own -- and the borders a part
+            # is merged with are read once, as by locations_import
+            for path in [main] + importer_command._files_read(country):
+                if not os.path.exists(path):
+                    raise CommandError(
+                        "No extract at {}. Run locations_import {} first.".format(path, country))
+            extracts = [main] + [path for _, path in importer_command._extra_extracts(country)]
+            unfinished = os.path.exists(self._unfinished(importer_command, country))
 
-            header = utils.get_replication_header(path)
-            if not header.url or header.sequence is None:
-                raise CommandError(
-                    "{} carries no replication header, so there is nothing to "
-                    "update from. Re-download it with: locations_import "
-                    "--update {}".format(path, country)
-                )
-
-            self.stdout.write('{}: at sequence {} ({})'.format(
-                country, header.sequence, header.timestamp
-            ))
-
-            server = ReplicationServer(header.url)
+            behind, servers = [], []
             try:
-                state = server.get_state_info()
-                if state is not None:
-                    self.stdout.write('  server is at sequence {} ({} behind)'.format(
-                        state.sequence, state.sequence - header.sequence
-                    ))
-                    if state.sequence <= header.sequence:
-                        self.stdout.write('  already up to date')
-                        continue
+                for path in extracts:
+                    header = utils.get_replication_header(path)
+                    if not header.url or header.sequence is None:
+                        raise CommandError(
+                            "{} carries no replication header, so there is nothing to "
+                            "update from. Re-download it with: locations_import "
+                            "--update {}".format(path, country)
+                        )
+                    self.stdout.write('{}: {} at sequence {} ({})'.format(
+                        country, os.path.basename(path), header.sequence, header.timestamp))
+                    server = ReplicationServer(header.url)
+                    servers.append(server)
+                    state = server.get_state_info()
+                    if state is not None:
+                        self.stdout.write('  server is at sequence {} ({} behind)'.format(
+                            state.sequence, state.sequence - header.sequence
+                        ))
+                        if state.sequence <= header.sequence:
+                            continue
+                    behind.append((path, header, server))
 
+                if not behind and not unfinished:
+                    self.stdout.write('  already up to date')
+                    continue
+                if unfinished:
+                    self.stdout.write('  its last update did not finish: imported again')
                 if options['dry_run']:
-                    self.stdout.write('  would download diffs and reimport')
+                    self.stdout.write('  would download diffs and reimport' if behind else
+                                      '  would reimport')
                     continue
                 if unchecked:
                     self._check_the_rebuild()
@@ -147,42 +161,38 @@ class Command(BaseCommand):
                 # one that cannot be stops the update here, not after its import
                 self._ensure_registers(country)
 
-                # libosmium picks the output format from the extension, so the
-                # temporary name has to keep a recognisable one
-                outfile = '{}.updating.osm.pbf'.format(path)
-                if os.path.exists(outfile):
-                    os.remove(outfile)
-
-                self.stdout.write('  downloading diffs from {}'.format(header.url))
-                result = server.apply_diffs_to_file(
-                    path, outfile, header.sequence + 1,
-                    max_size=options['max_size'],
-                    outformat='pbf',
-                    extra_headers={'sorting': SORTED} if _stays_sorted(path, header.url) else None,
-                )
+                for path, header, server in behind:
+                    self._apply_diffs(importer_command, country, path, header, server, options)
             finally:
-                server.close()
+                for server in servers:
+                    server.close()
 
-            if result is None:
-                self.stdout.write('  no diffs applied')
-                if os.path.exists(outfile):
-                    os.remove(outfile)
+            if not os.path.exists(self._unfinished(importer_command, country)):
+                # every extract behind said so, and the server had no diffs
                 continue
-
-            sequence = result[0] if isinstance(result, (tuple, list)) else result
-            # replace only once the new file is complete
-            os.replace(outfile, path)
-            self.stdout.write('  extract now at sequence {}'.format(sequence))
-
-            self._reimport(country, path, show_progress=ImportCommand.show_progress(options))
+            # what the import reads: the cut, or the merge, made again of the
+            # newer extracts
+            to_read = importer_command._osm_file_to_read(country)
+            self._reimport(country, to_read, show_progress=ImportCommand.show_progress(options))
             updated.append(country)
 
         if not updated or options['dry_run']:
             return
 
+        # the import writes OSM's borders, the sea and all, over the clipped
+        # ones: the clip again, as after locations_import
+        if land_polygons_table():
+            for country in updated:
+                self.stdout.write('Clipping {} to the land ...'.format(country))
+                call_command('locations_clip_borders_to_land', country=country)
+
         if not options['no_recalculate']:
             self.stdout.write('Recalculating derived fields ...')
             call_command('locations_recalculate_all')
+
+        # the database holds the update, whole: run again, it is up to date
+        for country in updated:
+            os.remove(self._unfinished(importer_command, country))
 
         if not options['no_reindex']:
             self.stdout.write('Rebuilding the search index ...')
@@ -194,6 +204,50 @@ class Command(BaseCommand):
                     '{}\nThe update itself is done: the extracts and the database hold the new '
                     'data, and run again it finds nothing to download. Rebuild the search on its '
                     'own, with locations_reindex (make reindex).'.format(stopped))
+
+    @staticmethod
+    def _unfinished(importer_command, country):
+        """
+        The file that says an update of ``country`` into this database began
+        and did not finish: written before its first extract is replaced, and
+        removed once the import, the clip and the recalculation are done. The
+        extract's header says how far the file is, not how far the database:
+        without it, an update killed in its import was "already up to date".
+        """
+        return os.path.join(importer_command.data_dir, '{}.{}.update-unfinished'.format(
+            country, connection.settings_dict['NAME']))
+
+    def _apply_diffs(self, importer_command, country, path, header, server, options):
+        # libosmium picks the output format from the extension, so the
+        # temporary name has to keep a recognisable one
+        outfile = '{}.updating.osm.pbf'.format(path)
+        if os.path.exists(outfile):
+            os.remove(outfile)
+
+        self.stdout.write('  downloading diffs from {}'.format(header.url))
+        result = server.apply_diffs_to_file(
+            path, outfile, header.sequence + 1,
+            max_size=options['max_size'],
+            outformat='pbf',
+            extra_headers={'sorting': SORTED} if _stays_sorted(path, header.url) else None,
+        )
+        if result is None:
+            self.stdout.write('  no diffs applied')
+            if os.path.exists(outfile):
+                os.remove(outfile)
+            return
+
+        sequence = result[0] if isinstance(result, (tuple, list)) else result
+        # said before the extract is newer than the database
+        marker = self._unfinished(importer_command, country)
+        if not os.path.exists(marker):
+            with open(marker, 'w') as handle:
+                handle.write('{} from sequence {} of {}\n'.format(
+                    datetime.now(timezone.utc).isoformat(timespec='seconds'), header.sequence,
+                    os.path.basename(path)))
+        # replace only once the new file is complete
+        os.replace(outfile, path)
+        self.stdout.write('  {} now at sequence {}'.format(os.path.basename(path), sequence))
 
     @staticmethod
     def _check_the_rebuild():

@@ -44,7 +44,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 |---|---|
 | `locations_import <country>...` | download (if missing) and import extracts; `-u/--update` downloads again, `-i/--import-only` and `-m/--merge-only` run one half, `-r/--repo` another download server |
 | `locations_add_registry_addresses <country>` | add the houses of the country's register OSM has not, and its postcodes to OSM's that have none, to a database already imported, in place of those it added before; `-u/--update` downloads it again. Before the recalculation |
-| `locations_update <country>...` | apply the OSM diffs since the extract, reimport, recalculate and reindex; `-n/--dry-run`, `--max-size` kB per run (102400), `--no-recalculate`, `--no-reindex`, `--replace-all` |
+| `locations_update <country>...` | apply the OSM diffs since each extract the import reads, reimport, clip to the land, recalculate and reindex; an update that stopped is imported again; `-n/--dry-run`, `--max-size` kB per run (102400), `--no-recalculate`, `--no-reindex`, `--replace-all` |
 | `locations_load_land_polygons <shapefile>` | load the coastline's land polygons for the clip; `--table` |
 | `locations_clip_borders_to_land [types]` | trim borders to the coastline; `--country`, `--table`, `--resubdivide`, `--dry-run` |
 | `locations_check_coverage <country>` | how much of the country its regions and municipalities cover, and the largest gaps; `--json FILE`, `--require PERCENT`, `--extract`, `--no-water` |

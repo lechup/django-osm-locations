@@ -255,8 +255,21 @@ python manage.py locations_update isle-of-man
 
 It reads the replication sequence recorded in the extract's own header, asks
 the server how far ahead it is, downloads **only the change files since**,
-merges them into the extract, reimports into PostGIS, recalculates the derived
-fields and rebuilds the search index.
+merges them into the extract, reimports into PostGIS, clips the country's
+borders to the land again (with `LOCATIONS_LAND_POLYGONS_TABLE` set: the import
+writes OSM's, the sea in them), recalculates the derived fields and rebuilds
+the search index. Every extract the import reads gets its diffs, Spain's Canary
+Islands too, and the import reads what `locations_import` does: the cut of
+Italy's for San Marino and the Vatican, made again, and for a US state its
+extract merged with the borders, which are read once, as there. Those files
+have to be there already: `locations_import` the country first.
+
+An update that stops after an extract was replaced -- killed in its import,
+or its recalculation failed -- leaves a file beside the extracts,
+`<country>.<database>.update-unfinished`, and run again it imports the country
+again although its extracts are up to date. The file goes once the import,
+the clip and the recalculation are done; the reindex comes after, and says
+how to go on where it stops.
 
 ```bash
 python manage.py locations_update isle-of-man --dry-run   # how far behind?
@@ -285,6 +298,7 @@ The individual steps are still available if you want them separately:
 
 ```bash
 python manage.py locations_import --update isle-of-man   # re-download in full
+python manage.py locations_clip_borders_to_land --country isle-of-man
 python manage.py locations_recalculate_all
 python manage.py locations_reindex --country isle-of-man
 ```

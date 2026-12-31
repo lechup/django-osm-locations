@@ -155,6 +155,37 @@ class Command(BaseCommand):
             print("Merged: %d objects.\n" % written)
         return merged
 
+    def _borders_files(self, importer):
+        """
+        ``(whole, borders, [(url, fill)])``: where a part's country extract,
+        the borders read out of it, and the neighbours' extracts that fill
+        them are kept.
+        """
+        path, _, name = importer.borders_from.rpartition('/')
+        directory = os.path.join(self.data_dir, path)
+        whole = os.path.join(directory, self._get_osm_file_name(name))
+        borders = os.path.join(directory, '%s-borders-latest.osm.pbf' % name)
+        fills = []
+        for fill in importer.borders_fill_from:
+            fill_path, _, fill_name = fill.rpartition('/')
+            fills.append((self._extract_url(fill_path, fill_name),
+                          os.path.join(self.data_dir, fill_path, self._get_osm_file_name(fill_name))))
+        return whole, borders, fills
+
+    def _files_read(self, country):
+        """
+        Every file the import of ``country`` reads besides its own extract,
+        which _osm_file_to_read downloads where it is missing: the extracts
+        merged into it, or the borders and their fills.
+        """
+        importer = get_importer(country)
+        if importer.extract_bbox:
+            return []
+        if importer.borders_from:
+            _, borders, fills = self._borders_files(importer)
+            return [borders] + [local for _, local in fills]
+        return [path for _, path in self._extra_extracts(country)]
+
     def _with_borders(self, country, importer, main, update=False):
         """
         The part's extract merged with the borders cut off it, taken from the
@@ -162,18 +193,14 @@ class Command(BaseCommand):
         then merged into every part.
         """
         path, _, name = importer.borders_from.rpartition('/')
-        directory = os.path.join(self.data_dir, path)
-        os.makedirs(directory, exist_ok=True)
-        whole = os.path.join(directory, self._get_osm_file_name(name))
-        borders = os.path.join(directory, '%s-borders-latest.osm.pbf' % name)
+        whole, borders, fill_files = self._borders_files(importer)
+        os.makedirs(os.path.dirname(whole), exist_ok=True)
         rebuild = not os.path.exists(borders) or update
         fills = []
-        for fill in importer.borders_fill_from:
-            fill_path, _, fill_name = fill.rpartition('/')
-            local = os.path.join(self.data_dir, fill_path, self._get_osm_file_name(fill_name))
+        for url, local in fill_files:
             if not os.path.exists(local) or update:
                 os.makedirs(os.path.dirname(local), exist_ok=True)
-                self._download(self._extract_url(fill_path, fill_name), local)
+                self._download(url, local)
             fills.append(local)
         # a neighbour added since the borders were read means reading them again;
         # they say they are sorted where the country's extract does -- without
