@@ -30,12 +30,15 @@ BIND = '${LOCATIONS_BIND:-127.0.0.1}:'
 
 
 def tracked(*pathspec):
-    """The files git tracks, of ``pathspec``; the test is skipped outside a checkout."""
-    try:
-        listed = subprocess.run(['git', 'ls-files', '-z', '--'] + list(pathspec), cwd=ROOT,
-                                capture_output=True, check=True).stdout.decode()
-    except (OSError, subprocess.CalledProcessError):
+    """
+    The files git tracks, of ``pathspec``; the test is skipped outside a
+    checkout, and fails where git does not answer in one (a checkout of
+    another owner's: safe.directory).
+    """
+    if not os.path.exists(os.path.join(ROOT, '.git')):
         pytest.skip('not a git checkout')
+    listed = subprocess.run(['git', 'ls-files', '-z', '--'] + list(pathspec), cwd=ROOT,
+                            capture_output=True, check=True).stdout.decode()
     return sorted(name for name in listed.split('\0') if name)
 
 
@@ -51,7 +54,10 @@ def ports_of(service, where):
     so is the host's network.
     """
     assert isinstance(service, dict), where
-    assert service.get('network_mode') != 'host', 'network_mode: host in ' + where
+    # the host's network, or another container's, which may be of the host
+    mode = str(service.get('network_mode') or '')
+    assert mode != 'host' and not mode.startswith(('service:', 'container:')), 'network_mode {} in {}'.format(
+        mode, where)
     ports = service.get('ports') or []
     assert isinstance(ports, list), 'ports not a list in ' + where
     for port in ports:
@@ -63,6 +69,10 @@ def composed(path):
     """Every port the services of a compose file publish."""
     stack = load(path)
     assert 'include' not in stack, 'include in ' + path
+    for name, network in (stack.get('networks') or {}).items():
+        # the predefined host network, under a name of its own
+        network = network or {}
+        assert 'host' not in (network.get('name'), network.get('driver')), 'network {} in {}'.format(name, path)
     found = []
     for name, service in (stack.get('services') or {}).items():
         where = '{} {}'.format(path, name)
@@ -94,6 +104,10 @@ def test_every_port_of_a_stack_is_this_machines_alone(path):
     'services:\n  a:\n    ports:\n      - 5601\n',
     'services:\n  a:\n    extends: {file: other.yml, service: b}\n',
     'include:\n  - other.yml\nservices: {}\n',
+    # the host's network under a name of its own, or another container's
+    'networks:\n  default: {name: host, external: true}\nservices:\n  a: {image: x}\n',
+    'services:\n  a:\n    network_mode: "service:b"\n  b: {image: x}\n',
+    'services:\n  a:\n    network_mode: "container:x"\n',
 ])
 def test_a_port_published_otherwise_is_not_missed(tmp_path, text):
     (tmp_path / 'c.yml').write_text(text)
@@ -185,7 +199,7 @@ def commands(text, python=False):
     The commands of a text, each its words: lines continued by a backslash
     joined; of Python, each list or tuple of strings too, across lines.
     """
-    for line in text.replace('\\\n', ' ').splitlines():
+    for line in text.replace('\r\n', '\n').replace('\\\n', ' ').splitlines():
         yield from words_of(line)
     if python:
         try:
@@ -201,10 +215,17 @@ def commands(text, python=False):
 
 
 def containers(listed):
-    """Of commands, those that run a container: docker or podman run or create."""
+    """
+    Of commands, those that run a container: docker, podman, nerdctl or
+    docker-compose run or create -- of a variable too, "${DOCKER}" or
+    ${DOCKER:-docker}.
+    """
+    def runner(word):
+        word = re.sub(r'^\$\{?([^}:]*)(?::-([^}]*))?\}?$', lambda m: m.group(2) or m.group(1), word)
+        return re.search(r'(?:^|[^\w])(?:docker|podman|nerdctl)(?:-compose)?$', word, re.I)
+
     for words in listed:
-        if any(re.search(r'(?:^|[^\w])(?:docker|podman)$', word, re.I) for word in words) and any(
-                word in ('run', 'create') for word in words):
+        if any(runner(word) for word in words) and any(word in ('run', 'create') for word in words):
             yield words
 
 
@@ -281,6 +302,11 @@ def test_and_whatever_else_runs_a_container():
     ('docker run -d -p 9200 img', ['9200']),
     ('docker run -p 9200/udp img', ['9200/udp']),
     ('"$DOCKER" run -p 9200:9200 img', ['9200:9200']),
+    ('"${DOCKER}" run -d -p 59201:9200 img', ['59201:9200']),
+    ('${DOCKER:-docker} run -p 1:2 img', ['1:2']),
+    ('docker-compose -f x.yml run -p 0.0.0.0:9200:9200 os', ['0.0.0.0:9200:9200']),
+    ('nerdctl run -p 1:2 img', ['1:2']),
+    ('docker run -d \\\r\n  -p 9200:9200 img', ['9200:9200']),
     # after a quoted operator; every IPv6 address's
     ('docker run -e "X=a;b" -p 9200:9200 img', ['9200:9200']),
     ('docker run -d -p [::]:59201:9200 img', ['[::]:59201:9200']),
