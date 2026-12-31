@@ -217,8 +217,19 @@ are:
   Ortskern in each village. A district point is merged into an area it lies
   in, but not into one it is only beside (that rule is for administrative
   borders).
-- Administrative borders of one name in a place are joined as before; areas
-  take no part in that.
+- Administrative borders of one name in a place are joined, those whose
+  centre is inside the place's border: not inside its bounding box, which
+  reaches over the neighbours, where two of theirs called Centrum were one.
+  Areas take no part in that. What this leaves as it was:
+  - a piece whose centre is outside its town's border is not joined (none
+    in Poland: of its 3,874, the 177 in no town's border have no namesake
+    near);
+  - a district inside two places' borders can join their namesakes (3 in
+    Poland, none with a namesake there);
+  - an update over a database built before 0.4.28 keeps a join of two
+    towns, as it undoes no merge (below), and writes the base's own
+    outline: the other town's part is in no district until the database is
+    built again.
 - As with every merged row, an update over a database does not undo a merge
   that a newer extract would not make.
 - Streets and addresses inside an area have it as their district.

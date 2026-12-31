@@ -1487,8 +1487,9 @@ class BaseImporter(object):
     def _get_duplicated_placesubarea_names(cls, place):
         # administrative borders only: a district drawn as a point or as an
         # area of its own is folded into the border it repeats by
-        # _merge_district_points
-        return place.subareas.exclude(border=None).exclude(admin_level=None).values('name').annotate(
+        # _merge_district_points. In the place's border, not its box: a box
+        # reaches over the neighbours, and two of theirs called Centrum were one
+        return place.subareas_within_border.exclude(border=None).exclude(admin_level=None).values('name').annotate(
             Count('name')).filter(name__count__gt=1).values_list(
             'name',
             flat=True
@@ -1503,7 +1504,7 @@ class BaseImporter(object):
         )
         for duplicated_subarea_name in duplicated_subarea_names:
             with transaction.atomic():
-                duplicated_subareas = place.subareas.exclude(border=None).exclude(admin_level=None).filter(
+                duplicated_subareas = place.subareas_within_border.exclude(border=None).exclude(admin_level=None).filter(
                     name=duplicated_subarea_name).order_by('id').iterator()
                 # next(it), not it.next(): the Python 2 spelling survived here
                 # because no extract in the test set had duplicate place

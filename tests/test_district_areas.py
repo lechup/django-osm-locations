@@ -364,3 +364,45 @@ class TestMerge:
                                             is_merged=True, merged_into=second)
         merge()
         assert merged(point) == [(True, first.id)]
+
+
+class TestAdministrativeBordersOfOneName:
+    """
+    Joined in their place, by its border: its box reaches over the
+    neighbours, and two of theirs called Centrum were one row, its border in
+    two towns, the streets of one carrying the other's district.
+    """
+
+    @pytest.fixture
+    def towns(self, db):
+        # an L: its box holds the corner where the other two are
+        ell = Place.objects.create(name='Ell', border=MultiPolygon(Polygon((
+            (0, 0), (3, 0), (3, 1), (1, 1), (1, 3), (0, 3), (0, 0)))))
+        beside = Place.objects.create(name='Beside', border=MultiPolygon(square(1.2, 1.2, 0.6)))
+        corner = Place.objects.create(name='Corner', border=MultiPolygon(square(2.2, 2.2, 0.6)))
+        return ell, beside, corner
+
+    def test_namesakes_of_two_neighbours_stay_two(self, towns):
+        one, two = area('Centrum', 1.4, 1.4, 0.1, 10), area('Centrum', 2.4, 2.4, 0.1, 10)
+        borders = [one.border.wkt, two.border.wkt]
+        for town in towns:
+            merge(town)
+        assert merged(one, two) == [(False, None), (False, None)]
+        assert [one.border.wkt, two.border.wkt] == borders
+
+    def test_namesakes_in_one_place_are_joined(self, towns):
+        ell, _, _ = towns
+        one, two = area('Mitte', 0.2, 0.2, 0.1, 10), area('Mitte', 0.2, 2.2, 0.1, 10)
+        merge(ell)
+        assert merged(one, two) == [(False, None), (True, one.id)]
+        assert one.border.area == pytest.approx(0.02)
+
+    def test_an_update_joins_them_again(self, towns):
+        """It writes each one's own outline again, and leaves the merged one merged."""
+        ell, _, _ = towns
+        one, two = area('Mitte', 0.2, 0.2, 0.1, 10), area('Mitte', 0.2, 2.2, 0.1, 10)
+        merge(ell)
+        PlaceSubarea.objects.filter(pk=one.pk).update(border=MultiPolygon(square(0.2, 0.2, 0.1)))
+        merge(ell)
+        assert merged(one, two) == [(False, None), (True, one.id)]
+        assert one.border.area == pytest.approx(0.02)
