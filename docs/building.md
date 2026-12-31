@@ -255,8 +255,40 @@ python manage.py locations_update isle-of-man
 
 It reads the replication sequence recorded in the extract's own header, asks
 the server how far ahead it is, downloads **only the change files since**,
-merges them into the extract, reimports into PostGIS, recalculates the derived
-fields and rebuilds the search index.
+merges them into the extract, reimports into PostGIS, clips the country's
+borders to the land again (with `LOCATIONS_LAND_POLYGONS_TABLE` set: the import
+writes OSM's, the sea in them), recalculates the derived fields and rebuilds
+the search index. Every extract the import reads gets its diffs, Spain's Canary
+Islands too, and the import reads what `locations_import` does: the cut of
+Italy's for San Marino and the Vatican, made again, and for a US state its
+extract merged with the borders, which are read once, as there. Those files
+have to be there already, with the whole country's extract where the borders
+would be read again (as they will be where the update makes the part's
+extract say it is sorted), and the land table the setting names: all of it,
+of every country named, is looked for before anything is downloaded, and
+`locations_import` the country first where one is missing. `--dry-run` says
+what is missing instead. Where one country stops after another was imported,
+that one is still clipped and recalculated, and the search is not rebuilt.
+
+An update that stops after an extract was replaced -- killed in its import,
+or its recalculation failed -- leaves a file beside the extracts,
+`<country>.<database>.update-unfinished`, and run again it does what is left
+although its extracts are up to date: the import again where it stopped
+before the import's end, or only the clip and the recalculation where it
+stopped after (Ctrl-C included). The file goes once the clip and the
+recalculation are done -- with `--no-recalculate` after the clip, the
+recalculation then yours to run; the reindex comes after, and says how to go
+on where it stops. An extract that other countries read too -- Italy's is San
+Marino's and the Vatican's -- leaves the file for each of them, and so do a
+US state's borders, read again, for every state, before they are written --
+and `locations_import` marks them so too, where it downloads an extract again
+or reads the borders again. A country named that is behind again by the end
+of a run, by what came after its turn, is said, and one imported keeps its
+file. Where the update says to run `locations_import` first, the import moves
+the file on: the next update only clips and recalculates.
+Run for one that this database does not hold, the update imports it. The extracts are the data
+directory's, and the files say how far one database is: keep one data
+directory per database you update.
 
 ```bash
 python manage.py locations_update isle-of-man --dry-run   # how far behind?
@@ -285,6 +317,7 @@ The individual steps are still available if you want them separately:
 
 ```bash
 python manage.py locations_import --update isle-of-man   # re-download in full
+python manage.py locations_clip_borders_to_land --country isle-of-man
 python manage.py locations_recalculate_all
 python manage.py locations_reindex --country isle-of-man
 ```
