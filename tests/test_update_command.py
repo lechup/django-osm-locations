@@ -329,6 +329,37 @@ class TestAnUpdateThatStopped:
             'locations_recalculate_all', 'locations_reindex']
         assert not self.unfinished(extract)
 
+    def test_locations_import_as_told_moves_the_file_on(self, extract, replication):
+        """
+        Told to run it first, then the update again: that imported the
+        country again, hours, for its file still saying "diffs".
+        """
+        marker = extract.parent / 'isle-of-man.{}.update-unfinished'.format(
+            __import__('django.db').db.connection.settings_dict['NAME'])
+        marker.write_text('diffs t from sequence 100\n')
+        importer = mock.MagicMock()
+        importer.registries = []
+        with mock.patch('django_osm_locations.management.commands.locations_import.get_importer',
+                        return_value=importer), \
+                mock.patch('django_osm_locations.management.commands.locations_import.Command.ensure_country'), \
+                mock.patch('django_osm_locations.management.commands.locations_import.Command._osm_file_to_read',
+                           return_value=str(extract)), \
+                mock.patch('django_osm_locations.management.commands.locations_import.Command._get_osm_file_path',
+                           return_value=str(extract)), \
+                mock.patch('django_osm_locations.management.commands.locations_import.Command._download_osm_file',
+                           side_effect=AssertionError('downloaded')):
+            from django.core.management import call_command
+
+            call_command('locations_import', 'isle-of-man', stdout=io.StringIO())
+        assert marker.read_text().split()[0] == 'imported'
+        _, utils = replication
+        utils.get_replication_header.return_value = FakeHeader(sequence=118)
+        with mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)):
+            run('isle-of-man')
+        reimport.assert_not_called()
+        assert not marker.exists()
+
     def test_what_is_left_needs_no_register(self, extract, replication):
         """The clip and the recalculation read none: a register's server down does not stop them."""
         _, utils = replication

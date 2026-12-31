@@ -318,6 +318,16 @@ class Command(BaseCommand):
         return IMPORTED if said and said[0] == IMPORTED else DIFFS
 
     @classmethod
+    def imported(cls, importer_command, country):
+        """
+        ``country`` imported by locations_import: an update of it that stopped
+        before its import has only its clip and recalculation left, done by
+        the next update -- not hours of import again.
+        """
+        if cls._phase(importer_command, country) == DIFFS:
+            cls._mark(importer_command, country, IMPORTED, 'imported by locations_import')
+
+    @classmethod
     def _mark(cls, importer_command, country, phase, note):
         with open(cls._unfinished(importer_command, country), 'w') as handle:
             handle.write('{} {} {}\n'.format(phase, datetime.now(timezone.utc).isoformat(timespec='seconds'), note))

@@ -282,6 +282,8 @@ on where it stops. An extract that other countries read too -- Italy's is San
 Marino's and the Vatican's -- leaves the file for each of them, and so do a
 US state's borders, read again, for every state, before they are written; a
 country imported and then behind again so, in the same run, keeps its file.
+Where the update says to run `locations_import` first, the import moves the
+file on: the next update only clips and recalculates.
 Run for one that this database does not hold, the update imports it. The extracts are the data
 directory's, and the files say how far one database is: keep one data
 directory per database you update.

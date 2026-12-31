@@ -328,6 +328,13 @@ class Command(BaseCommand):
                     importer.do_import()
                 if (not options['merge_only'] and not options['import_only']) or options['merge_only']:
                     importer.do_merge()
+                if not options['merge_only'] and not options['import_only']:
+                    # an update of it that stopped before its import, as the
+                    # update says to go on, is past it now: the clip and the
+                    # recalculation are what is left of it
+                    from .locations_update import Command as Update
+
+                    Update.imported(self, osm_repository_country)
 
     @staticmethod
     def ensure_country(importer_class):
