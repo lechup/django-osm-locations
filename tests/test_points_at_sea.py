@@ -6,6 +6,8 @@ contain a row's centre, so a village drawn at the quay's edge was inside no
 border at all: no country, and so in no pack. Port Bannatyne, on Bute, is 27m
 off the land; across 43 countries 79 of 82 such points were in no pack.
 """
+from unittest import mock
+
 import pytest
 from django.contrib.gis.geos import MultiPolygon, Point, Polygon
 from django.core.management import call_command
@@ -75,7 +77,9 @@ def bordered(model, name, polygon, **kwargs):
 
 
 def recalculate(*types):
-    call_command('locations_recalculate_denormalized_fields', *types, no_search_vector=True)
+    # rows made here have nothing to empty: a run on its own that would is refused
+    call_command('locations_recalculate_denormalized_fields', *types, no_clean_before=True,
+                 no_search_vector=True)
 
 
 def ancestry(row):
@@ -460,3 +464,36 @@ class TestTheSql:
 
     def test_the_levels_that_can_be_at_sea(self):
         assert Denorm.AT_SEA == (Place, PlaceSubarea)
+
+
+class TestARunOnItsOwn:
+    """
+    Run on its own, the command emptied every row's ancestry and gave back
+    only what containment does: no street kept its country, and
+    locations_reindex --country picks rows by it.
+    """
+
+    def test_one_that_would_empty_the_ancestry_is_refused(self):
+        from django.core.management.base import CommandError
+
+        with mock.patch.object(Denorm, 'clean_denorm_fields_before_update') as clean, \
+                pytest.raises(CommandError, match='locations_recalculate_all for the ancestry'):
+            call_command('locations_recalculate_denormalized_fields')
+        clean.assert_not_called()
+
+    def test_the_search_vectors_alone(self):
+        with mock.patch.object(Denorm, 'update_search_vector_field') as vectors, \
+                mock.patch.object(Denorm, 'clean_denorm_fields_before_update') as clean, \
+                mock.patch.object(Denorm, 'update_denorm_fields_for_model_class') as push, \
+                mock.patch('django_osm_locations.management.commands.'
+                           'locations_recalculate_denormalized_fields.relax_durability'):
+            call_command('locations_recalculate_denormalized_fields', search_vector_only=True)
+        vectors.assert_called_once_with()
+        clean.assert_not_called()
+        push.assert_not_called()
+
+    def test_the_search_vectors_alone_take_no_types(self):
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match='takes no types'):
+            call_command('locations_recalculate_denormalized_fields', 'Place', search_vector_only=True)

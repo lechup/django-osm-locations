@@ -276,7 +276,8 @@ class Command(BaseCommand):
         # package queries them any more. Building them cost about two hours of
         # every recalculation, most of it one UPDATE over 2.8 million streets.
         # The columns are left in place for anything downstream still reading
-        # them; run locations_recalculate_denormalized_fields to refresh them.
+        # them; run locations_recalculate_denormalized_fields --search-vector-only
+        # to refresh them.
 
     def report_timings(self, started):
         total = datetime.now() - started

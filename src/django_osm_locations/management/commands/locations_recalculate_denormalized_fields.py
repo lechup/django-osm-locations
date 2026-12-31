@@ -89,6 +89,11 @@ class Command(BaseCommand):
             help='Skip rebuilding the search vectors, which are only correct '
                  'once every ancestor has been pushed down.',
         )
+        parser.add_argument(
+            '--search-vector-only', action='store_true', default=False,
+            help='Only rebuild the search vectors, from the ancestry the rows '
+                 'have: what a run on its own can still do right.',
+        )
 
     @classmethod
     def selected_model_classes(cls, names):
@@ -2489,13 +2494,32 @@ class Command(BaseCommand):
             with connection.cursor() as cursor:
                 cursor.execute(sql)
 
+    #: Why a run on its own is refused: since the inheritance steps, containment
+    #: no longer gives a street its country and country subarea, nor an
+    #: address its country subarea, place and street. Emptied here, nothing
+    #: here refills them, and locations_reindex --country picks rows by country.
+    ON_ITS_OWN = (
+        'On its own this empties the ancestry of every row and gives back only what '
+        'containment does: a street\'s country and country subarea, and an address\'s '
+        'place and street, come from steps of locations_recalculate_all, which this does '
+        'not run, and streets without a country drop out of the next index. Run '
+        'locations_recalculate_all for the ancestry, or this with --search-vector-only for '
+        'the search vectors. A caller that emptied the arrays itself passes --no-clean-before.')
+
     def handle(self, *args, **options):
+        if options.get('search_vector_only'):
+            if options.get('types') or options.get('no_search_vector'):
+                raise CommandError('--search-vector-only takes no types, nor --no-search-vector')
+            stop_logging_queries(self.stdout)
+            relax_durability(self.stdout)
+            self.update_search_vector_field()
+            return
+        if not options.get('no_clean_before'):
+            raise CommandError(self.ON_ITS_OWN)
         stop_logging_queries(self.stdout)
         relax_durability(self.stdout)
         model_classes = self.selected_model_classes(options.get('types'))
 
-        if not options.get('no_clean_before'):
-            self.clean_denorm_fields_before_update()
         self.written = {}
         self.find_points_at_sea(report=self.stdout.write)
         try:
