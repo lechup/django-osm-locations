@@ -98,16 +98,9 @@ class Command(BaseCommand):
         # begun, as a reindex's: done once its one document is in
         body['mappings']['_meta'] = {BUILT: {'complete': False}}
         client.indices.create(index=index, body=body)
-        try:
-            client.index(index=index, id=importer.country_slug, body=document, refresh=True)
-            mark_built(index, 1, client)
-        except BaseException:
-            # empty, it would be the newest of its country, for --forward
-            try:
-                client.indices.delete(index=index)
-            except Exception as error:
-                self.stderr.write('{} not deleted: {}'.format(index, error))
-            raise
+        # one whose document did not go in stays saying so: no --forward's
+        client.index(index=index, id=importer.country_slug, body=document, refresh=True)
+        mark_built(index, 1, client)
         point_aliases([index], client=client, prefix=prefix)
         self.stdout.write('{}: {}'.format(index, importer.country_name))
 

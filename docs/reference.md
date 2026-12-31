@@ -64,7 +64,7 @@ one a command takes is in [Importer names and ISO tokens](building.md#importer-n
 |---|---|
 | `locations_reindex [types]` | build new indexes from PostGIS, check their counts and move the aliases; `--country`, `--replace-all`, `-n/--dry-run`, `--no-promote`, `--tolerance N` (0), `--batch-size` (500), `--bulk-threads` (2), `--former-slugs FILE` (repeatable), `--no-progress` |
 | `locations_index_status [types]` | database counts against what the aliases serve |
-| `locations_index_cleanup [types]` | list indexes (`-l/--list`), report or `--delete` superseded ones beyond `-k/--keep` (1), and with `--delete-unfinished` builds that never finished, `--mark-built INDEX`, `--rollback` / `--forward` with `-c/--country` and `--apply`, `-n/--dry-run` |
+| `locations_index_cleanup [types]` | list indexes (`-l/--list`), report or `--delete` superseded ones beyond `-k/--keep` (1), `--mark-built INDEX` (a whole build that could not say so), `--rollback` / `--forward` with `-c/--country` and `--apply`, `-n/--dry-run` |
 | `locations_build_group_country <group>` | the country document of a country imported in parts, from its loaded parts; `--snapshot` |
 
 ### Packs

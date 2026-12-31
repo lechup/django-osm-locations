@@ -57,7 +57,9 @@ BULK_THREADS = 2
 #: once every document is in and counted, that it was done. An index of
 #: none was built before builds said so. One that never said it was done --
 #: crashed, killed, short, or building still -- is no rollback, nor what
-#: ``locations_index_cleanup --forward`` promotes.
+#: ``locations_index_cleanup --forward`` promotes, nor promoted by the
+#: reindex. It is left as it is: deleted, a bulk still on its way would
+#: make it again, with a mapping of its own and nothing said.
 BUILT = 'built'
 
 
@@ -83,8 +85,14 @@ def unfinished(names, client):
         found.update(client.indices.get_mapping(index=','.join(names[start:start + 40]),
                                                 params={'ignore_unavailable': 'true',
                                                         'request_timeout': MARK_TIMEOUT}))
-    return {name for name, mapping in found.items()
-            if ((mapping.get('mappings') or {}).get('_meta') or {}).get(BUILT, {}).get('complete') is False}
+    return {name for name, mapping in found.items() if _built(mapping).get('complete') is False}
+
+
+def _built(mapping):
+    """What an index's mapping says of its build: ``{}`` where it says nothing, or nothing readable."""
+    meta = (mapping.get('mappings') or {}).get('_meta')
+    built = meta.get(BUILT) if isinstance(meta, dict) else None
+    return built if isinstance(built, dict) else {}
 
 
 #: The refresh while a new index is written, and after: none, then the default.
@@ -291,7 +299,6 @@ class Reindexer:
 
         threads = [threading.Thread(target=sender, name='bulk-{}'.format(n), daemon=True)
                    for n in range(self.bulk_threads)]
-        self.senders = threads
         for thread in threads:
             thread.start()
         try:
@@ -508,10 +515,6 @@ class Reindexer:
             found.append('{}: {} documents served, {} from this database'.format(
                 ', '.join(sorted(counted)), served, documents))
         return found
-
-    def still_sending(self):
-        """Whether a bulk sender of this run is writing still: a second Ctrl-C cut its join short."""
-        return any(thread.is_alive() for thread in getattr(self, 'senders', ()))
 
     def delete(self):
         """Delete the index this run built: one refused, never one served."""

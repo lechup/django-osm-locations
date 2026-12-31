@@ -13,7 +13,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from django_osm_locations.management.commands.locations_index_cleanup import (
-    ALL, BUILDING, LIVE, PENDING, ROLLBACK, STALE, UNFINISHED, UNKNOWN, plan, swap,
+    ALL, LIVE, PENDING, ROLLBACK, STALE, UNFINISHED, UNKNOWN, plan, swap,
 )
 
 STEM = 'locations-streets-'
@@ -87,13 +87,13 @@ class TestABuildThatNeverFinished:
         rows = plan([self.T1, self.T2, self.T3], [self.T1], STEM, 1, [self.T3])
         assert swap(rows, forward=True) == ([self.T1], self.T2)
 
-    def test_newer_than_the_live_one_it_may_be_building_still(self):
-        """Not pending, and never removed: a reindex may be writing it now."""
-        assert statuses([self.T1, self.T3], [self.T1], unfinished=[self.T3])[self.T3] == BUILDING
+    def test_newer_than_the_live_one_it_is_no_pending_one(self):
+        """A reindex may be writing it now."""
+        assert statuses([self.T1, self.T3], [self.T1], unfinished=[self.T3])[self.T3] == UNFINISHED
 
     def test_with_none_live_too(self):
         """The first build of a country, crashed or running."""
-        assert statuses([self.T1], [], unfinished=[self.T1])[self.T1] == BUILDING
+        assert statuses([self.T1], [], unfinished=[self.T1])[self.T1] == UNFINISHED
 
     def test_one_under_the_alias_is_live_whatever_it_says(self):
         assert statuses([self.T1, self.T3], [self.T3], unfinished=[self.T3])[self.T3] == LIVE
@@ -186,27 +186,11 @@ class TestCommand:
         assert deleted == [] and 'nothing to remove' in out
 
     def test_delete_leaves_an_unfinished_build_and_says_so(self):
+        """It may be a build running now: removed by hand, once it is known not to be."""
         deleted, out, old = self.run('--delete', unfinished=True)
         # the real rollback, oldest, is kept now; the broken one is not stale
         assert deleted == []
-        assert '1 unfinished kept: --delete --delete-unfinished' in out
-
-    def test_delete_unfinished_removes_it(self):
-        deleted, out, old = self.run('--delete', '--delete-unfinished', unfinished=True)
-        assert deleted == [name('20260929000000', 'pl')]
-        assert 'removed 1 indexes' in out
-
-    def test_delete_unfinished_leaves_one_that_may_be_building(self):
-        old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
-        building = name('20261001000000', 'pl')
-        fake = FakeReindexer([old, prev, live, building], [live], [building])
-        out = StringIO()
-        with mock.patch(
-                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
-                return_value=[fake]):
-            call_command('locations_index_cleanup', '--delete', '--delete-unfinished', stdout=out)
-        assert fake.client.indices.deleted == [old]
-        assert '1 building, never removed' in out.getvalue()
+        assert '1 unfinished, never removed here' in out
 
     def test_an_index_deleted_since_it_was_listed_is_passed_over(self):
         old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
@@ -230,10 +214,6 @@ class TestCommand:
             with pytest.raises(CommandError, match='nothing is removed or switched'):
                 call_command('locations_index_cleanup', '--delete', stdout=StringIO())
         assert fake.client.indices.deleted == []
-
-    def test_delete_unfinished_alone_is_refused(self):
-        with pytest.raises(CommandError, match='--delete-unfinished goes with --delete'):
-            self.run('--delete-unfinished')
 
     def test_delete_and_list_together_is_refused(self):
         with pytest.raises(CommandError):
@@ -404,6 +384,15 @@ def test_a_state_of_the_united_states_is_read_from_the_name():
 
 
 class TestWhatABuildSaysOfItself:
+    @pytest.mark.parametrize('meta', [{'built': True}, {'built': 'yes'}, 'odd', None])
+    def test_a_marker_it_cannot_read_is_said_nothing(self, meta):
+        """A pack's mapping, made elsewhere, stopped every delete and switch of its type."""
+        from django_osm_locations.search.indexer import unfinished
+
+        client = mock.Mock()
+        client.indices.get_mapping.return_value = {'i': {'mappings': {'_meta': meta}}}
+        assert unfinished(['i'], client) == set()
+
     """The marker in an index's _meta that plan() is fed from: begun, then done."""
 
     class Indices:

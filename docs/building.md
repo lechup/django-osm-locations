@@ -369,26 +369,24 @@ the reindex says which.
 Every rebuild leaves the index it replaced, so indexes pile up.
 `locations_index_cleanup` sorts them per type and per country: *live* (an
 alias points at it; never removed), *unfinished* (its build began and never
-said it was done -- crashed, killed, short -- and a later one was promoted
-since), *building* (the same, newer than the live one or with none live:
-being written still, or stopped and not built again; never removed),
+said it was done -- crashed, killed, short, or being written still),
 *pending* (newer than the live one and not promoted, a `--no-promote` build),
 *rollback* (the newest `--keep` superseded ones, 1 by default) and *stale*
-(the rest). Neither unfinished nor building is ever a rollback, nor what
-`--forward` promotes; `--delete --delete-unfinished` removes the unfinished.
+(the rest). An unfinished index is never a rollback, nor what `--forward`
+promotes, nor removed here: one may be a build running now, and the
+cleanup cannot tell. One that is not, remove by hand (`DELETE /<index>`).
 An index built before 0.4.28, which says nothing, is taken as done. Where the
 cluster will not say, the report takes every index as done and says so, and
-nothing is removed or switched. A
-whole build that could not say so, the cluster too busy to answer, is promoted
-all the same; the reindex fails at its end, naming `locations_index_cleanup
---mark-built <index>`, which says it once checked, and the export refuses a
-build that never said so.
+nothing is removed or switched. A whole build that could not say so, the
+cluster too busy to answer, is not promoted: the reindex fails, naming
+`locations_index_cleanup --mark-built <index>`, which says it once checked,
+and then `--forward` promotes it. The export refuses a build that never said
+so.
 
 ```bash
 python manage.py locations_index_cleanup --list       # every index, its size and status
 python manage.py locations_index_cleanup              # what would be removed
 python manage.py locations_index_cleanup --delete     # remove it
-python manage.py locations_index_cleanup --delete --delete-unfinished   # and the broken builds
 python manage.py locations_index_cleanup --rollback --country pl --apply   # the previous indexes back live
 python manage.py locations_index_cleanup --forward --country pl --apply    # and forward again
 ```

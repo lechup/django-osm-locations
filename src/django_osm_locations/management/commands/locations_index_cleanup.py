@@ -7,19 +7,14 @@ over 20GB. This sorts them out per location type and per country -- Poland's
 rollback is Poland's previous index, not whichever name happens to sort last --
 and removes only when asked to.
 
-Each index gets one of six statuses:
+Each index gets one of five statuses:
 
 * live       -- an alias points at it; never removed
-* unfinished -- its build said it began and never that it was done (crashed,
-                killed, short of documents), and a later build of its group
-                was promoted since, so it is no build still running. Never a
-                rollback, nor what --forward promotes; removed only by
-                ``--delete-unfinished``
-* building   -- the same, newer than the live index, or with none live: being
-                written still, or stopped and not built again since. Never
-                removed; once a later build is promoted it is unfinished.
-                ``--mark-built`` says it is whole, once it is checked: where
-                a build could not say so itself
+* unfinished -- its build said it began and never that it was done: crashed,
+                killed, short of documents, or being written still. Never a
+                rollback, nor what --forward promotes, and never removed here:
+                one may be a build running now. ``--mark-built`` says one is
+                whole, once checked, where its build could not say so itself
 * pending    -- newer than the live index of its group and not yet promoted, a
                 ``locations_reindex --no-promote`` build awaiting inspection;
                 never removed
@@ -45,8 +40,8 @@ from django.core.management.base import BaseCommand, CommandError
 
 from ...search.indexer import mark_built, reindexers, unfinished
 
-LIVE, UNFINISHED, BUILDING, PENDING, ROLLBACK, STALE, UNKNOWN = (
-    'live', 'unfinished', 'building', 'pending', 'rollback', 'stale', 'unknown')
+LIVE, UNFINISHED, PENDING, ROLLBACK, STALE, UNKNOWN = (
+    'live', 'unfinished', 'pending', 'rollback', 'stale', 'unknown')
 
 #: What follows ``<prefix>-<type>-``: an optional country token, then the stamp.
 # a country's code, or a state's: us-ca
@@ -96,8 +91,7 @@ def plan(names, live, stem, keep, unfinished=()):
             if name in live:
                 status = LIVE
             elif name in unfinished:
-                # older than what was promoted since: no build still running
-                status = UNFINISHED if newest_live is not None and stamp < newest_live else BUILDING
+                status = UNFINISHED
             elif newest_live is not None and stamp > newest_live:
                 status = PENDING
             elif name in kept:
@@ -161,12 +155,6 @@ class Command(BaseCommand):
             help='Remove the stale indexes. Without it, only reports what would go.',
         )
         parser.add_argument(
-            '--delete-unfinished',
-            action='store_true',
-            help='Remove the unfinished indexes too: builds that never finished, older '
-                 'than a build promoted since. A newer one, building, is never removed.',
-        )
-        parser.add_argument(
             '--mark-built',
             metavar='INDEX',
             help='Say that INDEX, a build that could not say so itself, is whole: once '
@@ -199,8 +187,6 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if options['keep'] < 0:
             raise CommandError('--keep cannot be negative')
-        if options['delete_unfinished'] and not options['delete']:
-            raise CommandError('--delete-unfinished goes with --delete')
         if options['delete'] and (options['dry_run'] or options['list']):
             raise CommandError('--delete cannot be combined with --dry-run or --list')
         moving = options['rollback'] or options['forward']
@@ -228,8 +214,7 @@ class Command(BaseCommand):
             return self._mark_built(selected, options['mark_built'])
 
         removing = options['delete']
-        removed = (STALE, UNFINISHED) if options['delete_unfinished'] else (STALE,)
-        totals = {LIVE: 0, UNFINISHED: 0, BUILDING: 0, PENDING: 0, ROLLBACK: 0, STALE: 0, UNKNOWN: 0}
+        totals = {LIVE: 0, UNFINISHED: 0, PENDING: 0, ROLLBACK: 0, STALE: 0, UNKNOWN: 0}
         freed = 0
         for reindexer in selected:
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
@@ -248,7 +233,7 @@ class Command(BaseCommand):
                 docs, size = sizes.get(name, ('?', 0))
                 line = '  {:<10} {:>9}  {:>12} docs  {}'.format(
                     status, _human(size), docs, name)
-                if status in removed and not options['list']:
+                if status == STALE and not options['list']:
                     freed += size
                     if removing:
                         reindexer.client.indices.delete(index=name)
@@ -259,11 +244,14 @@ class Command(BaseCommand):
                 self.stdout.write(line)
 
         self.stdout.write('')
-        self.stdout.write('{live} live, {unfinished} unfinished, {building} building, {pending} pending, '
+        self.stdout.write('{live} live, {unfinished} unfinished, {pending} pending, '
                           '{rollback} rollback, {stale} stale, {unknown} unknown'.format(**totals))
+        if totals[UNFINISHED]:
+            self.stdout.write('{} unfinished, never removed here: one may be a build running now. Remove '
+                              'one that is not by hand (DELETE /<index>).'.format(totals[UNFINISHED]))
         if options['list']:
             return
-        going = sum(totals[status] for status in removed)
+        going = totals[STALE]
         if not going:
             self.stdout.write('nothing to remove')
         elif removing:
@@ -274,12 +262,6 @@ class Command(BaseCommand):
                 'would remove {} indexes, {}. Nothing was removed: add --delete '
                 '(make os-index remove delete) to remove them.'.format(
                     going, _human(freed)))
-        if totals[UNFINISHED] and not options['delete_unfinished']:
-            self.stdout.write('{} unfinished kept: --delete --delete-unfinished removes them.'.format(
-                totals[UNFINISHED]))
-        if totals[BUILDING]:
-            self.stdout.write('{} building, never removed: being written, or stopped and not built again '
-                              'since.'.format(totals[BUILDING]))
 
     def _unfinished(self, reindexer, existing, acting):
         """

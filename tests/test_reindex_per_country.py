@@ -366,6 +366,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
                 self.alias = 'locations-{}'.format(name)
                 self.without_geometry = []
                 self.problem = problem
+                self.country_token = 'pl'
 
             def database_count(self):
                 return 5
@@ -393,19 +394,14 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             def delete(self):
                 deleted.append(self.index_name)
 
-            def still_sending(self):
-                return Built.sending
-
             def mark_built(self, documents):
                 if Built.busy:
                     raise ConnectionError('Read timed out')
                 marked.append((self.index_name, documents))
 
-        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=(), busy=False,
-               sending=False):
+        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=(), busy=False):
             Built.after = after
             Built.busy = busy
-            Built.sending = sending
             built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
             for each in built:
                 if each.index.name in short:
@@ -437,33 +433,29 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         assert run.marked == [('locations-streets-20261224000000', 5)]
         assert run.deleted == []
 
-    def test_one_that_cannot_say_so_is_promoted_and_the_run_fails(self, run):
+    def test_one_that_cannot_say_so_is_not_promoted(self, run):
         """
-        Days of building are not lost for a timeout of the one request that
-        says so; and the run fails, so country-db.sh exports nothing before it is said.
+        Under the alias, it would be unfinished once rolled back from. Days of
+        building are not lost for a timeout: marked by hand, --forward promotes it.
         """
         from django.core.management import CommandError
 
         with pytest.raises(CommandError) as stopped:
             run(None, busy=True)
-        assert run.promoted == ['streets', 'places']
+        assert run.promoted == []
         assert run.marked == []
+        assert run.deleted == []
         assert 'Reindex incomplete' in str(stopped.value)
         assert 'locations-streets-20261224000000 is whole, and could not say so in its mapping ' \
-               '(ConnectionError: Read timed out); once the cluster answers: locations_index_cleanup ' \
-               '--mark-built locations-streets-20261224000000' in str(stopped.value)
+               '(ConnectionError: Read timed out), so it is not promoted; once the cluster answers: ' \
+               'locations_index_cleanup --mark-built locations-streets-20261224000000, then --forward ' \
+               '--country pl --apply' in str(stopped.value)
 
-    def test_one_whose_senders_write_still_is_left(self, run):
-        """Deleted, a late bulk would make it again: its own mapping, and no marker."""
-        with pytest.raises(ConnectionError, match='bulk'):
-            run(None, crash=('places',), sending=True)
-        assert run.deleted == []
-
-    def test_a_build_that_raises_is_deleted(self, run):
-        """Half built, it would be the newest of its country: what a rollback or --forward took."""
+    def test_a_build_that_raises_is_left_saying_it_never_finished(self, run):
+        """Deleted, a late bulk would make it again: its own mapping, and nothing said."""
         with pytest.raises(ConnectionError, match='bulk'):
             run(None, crash=('places',))
-        assert run.deleted == ['locations-places-20261224000000']
+        assert run.deleted == []
         assert run.marked == [('locations-streets-20261224000000', 5)]
         assert run.promoted == ['streets']
 
@@ -591,8 +583,9 @@ class TestTheCountryIndexOfItsParts:
         assert created[0][1] == {'built': {'complete': False}}
         assert marked == [created[0][0]] and deleted == []
 
-    def test_one_whose_document_did_not_go_in_is_deleted(self, monkeypatch):
-        """Empty, it was the newest of its country: what --forward promoted."""
+    def test_one_whose_document_did_not_go_in_says_it_never_finished(self, monkeypatch):
+        """Empty, and begun: no --forward's, nor a rollback."""
         with pytest.raises(ConnectionError):
             self.run(monkeypatch, failing=True)
-        assert self.deleted == [self.created[0][0]] and self.marked == []
+        assert self.deleted == [] and self.marked == []
+        assert self.created[0][1] == {'built': {'complete': False}}

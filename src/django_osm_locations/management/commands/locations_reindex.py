@@ -174,7 +174,6 @@ class Command(BaseCommand):
 
         failures = []
         promoted = []
-        unmarked = []
         for position, reindexer in enumerate(targets):
             name = reindexer.index.name
             # counted again: an hour's build of places may see rows merged away
@@ -183,23 +182,9 @@ class Command(BaseCommand):
 
             reindexer.create()
             self.stdout.write('  building {}'.format(reindexer.index_name))
-            try:
-                reindexer.populate(total=expected)
-            except BaseException:
-                # what it built is no build: left, it would be the newest of its
-                # country, which a rollback or --forward could put under the alias.
-                # A run killed outright leaves it saying it never finished, and
-                # so is one whose senders still write: deleted, a late bulk
-                # would make it again, a mapping of its own and no marker
-                try:
-                    if reindexer.still_sending():
-                        self.stderr.write('  {} left, saying it never finished: its bulk senders '
-                                          'still write to it'.format(reindexer.index_name))
-                    else:
-                        reindexer.delete()
-                except Exception as error:
-                    self.stderr.write('  {} not deleted: {}'.format(reindexer.index_name, error))
-                raise
+            # one that raises is left, saying it never finished: no rollback,
+            # nor --forward's (see indexer.BUILT)
+            reindexer.populate(total=expected)
             if reindexer.without_geometry:
                 self.stdout.write('  {} indexed without the geometry OpenSearch refused:'.format(
                     len(reindexer.without_geometry)))
@@ -227,13 +212,16 @@ class Command(BaseCommand):
             try:
                 reindexer.mark_built(actual)
             except Exception as error:
-                # days of building are not lost for a timeout: promoted all the
-                # same, and the run fails at its end, so nothing exports it
-                # before it says so
-                unmarked.append('{} is whole, and could not say so in its mapping ({}: {}); once the '
-                                'cluster answers: locations_index_cleanup --mark-built {}'.format(
-                                    reindexer.index_name, type(error).__name__, error, reindexer.index_name))
-                self.stderr.write('  ' + unmarked[-1])
+                # not promoted: under the alias, it would be unfinished once
+                # rolled back from. Days of building are not lost for a
+                # timeout: marked by hand, --forward promotes it
+                failures.append(
+                    '{} is whole, and could not say so in its mapping ({}: {}), so it is not promoted; '
+                    'once the cluster answers: locations_index_cleanup --mark-built {}, then --forward '
+                    '--country {} --apply'.format(reindexer.index_name, type(error).__name__, error,
+                                                  reindexer.index_name, reindexer.country_token or 'all'))
+                self.stderr.write('  ' + failures[-1])
+                continue
             if options['no_promote']:
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue
@@ -275,9 +263,9 @@ class Command(BaseCommand):
                 if old != reindexer.index_name:
                     self.stdout.write('  previous index kept: {}'.format(old))
 
-        if failures or unmarked:
+        if failures:
             raise CommandError(
-                'Reindex incomplete:\n  ' + '\n  '.join(failures + unmarked)
+                'Reindex incomplete:\n  ' + '\n  '.join(failures)
             )
 
     def _unchecked(self, reindexer, error, promoted, failures):
