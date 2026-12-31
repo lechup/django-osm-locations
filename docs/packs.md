@@ -553,7 +553,11 @@ addresses (see [Addresses from a country's register](data-model.md#addresses-fro
 whose data GUGiK gives free of charge and of any licence, for any use; their
 release notes name it, "PRG, GUGiK". Finland's hold them from Ryhti, the
 register of the Finnish Environment Institute, under CC BY 4.0, which asks
-for its credit, "Lähde: Syke Ryhti", with every copy. `pack-snapshot.sh`
+for its credit, "Lähde: Syke Ryhti", with every copy. Switzerland's and
+Liechtenstein's hold them from the official directory of building addresses
+swisstopo publishes, whose terms ask for the source to be named, "Federal
+Office of Topography swisstopo": in a database of many sources, swisstopo in
+its list of sources, which the pack's NOTICE is. `pack-snapshot.sh`
 names the registers of the pack's country, and packs nothing where it cannot
 tell which they are.
 
