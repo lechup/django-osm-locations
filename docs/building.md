@@ -272,13 +272,18 @@ that one is still clipped and recalculated, and the search is not rebuilt.
 
 An update that stops after an extract was replaced -- killed in its import,
 or its recalculation failed -- leaves a file beside the extracts,
-`<country>.<database>.update-unfinished`, and run again it imports the country
-again although its extracts are up to date. The file goes once the import,
-the clip and the recalculation are done; the reindex comes after, and says
-how to go on where it stops. An extract that other countries read too --
-Italy's is San Marino's and the Vatican's -- leaves the file for each of them.
-The extracts are the data directory's, and the files say how far one
-database is: keep one data directory per database you update.
+`<country>.<database>.update-unfinished`, and run again it does what is left
+although its extracts are up to date: the import again where it stopped
+before the import's end, or only the clip and the recalculation where it
+stopped after (Ctrl-C included). The file goes once the clip and the
+recalculation are done -- with `--no-recalculate` after the clip, the
+recalculation then yours to run; the reindex comes after, and says how to go
+on where it stops. An extract that other countries read too -- Italy's is San
+Marino's and the Vatican's -- leaves the file for each of them, and so do a
+US state's borders, read again, for every state: run for one that this
+database does not hold, the update imports it. The extracts are the data
+directory's, and the files say how far one database is: keep one data
+directory per database you update.
 
 ```bash
 python manage.py locations_update isle-of-man --dry-run   # how far behind?

@@ -307,6 +307,44 @@ class TestAnUpdateThatStopped:
                 run('isle-of-man')
         assert self.unfinished(extract)
 
+    def test_one_stopped_after_its_import_is_not_imported_again(self, extract, replication):
+        """Its recalculation failed: run again, the clip and the recalculation, not hours of import."""
+        _, utils = replication
+
+        def chained(name, **kwargs):
+            if name == 'locations_recalculate_all':
+                raise CommandError('the disk is full')
+
+        with mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.call_command'.format(UPDATE), side_effect=chained):
+            with pytest.raises(CommandError, match='the disk is full'):
+                run('isle-of-man')
+        utils.get_replication_header.return_value = FakeHeader(sequence=118)
+        with mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            output = run('isle-of-man')
+        assert 'stopped after its import: clipped and recalculated now' in output
+        reimport.assert_not_called()
+        assert [call.args[0] for call in chained.call_args_list] == [
+            'locations_recalculate_all', 'locations_reindex']
+        assert not self.unfinished(extract)
+
+    def test_a_ctrl_c_in_the_next_country_leaves_the_first_imported(self, extract, replication):
+        (extract.parent / 'malta-latest.osm.pbf').write_bytes(b'not really a pbf')
+
+        def reimport(country, path, show_progress=None):
+            if country == 'malta':
+                raise KeyboardInterrupt
+
+        with mock.patch('{}.Command._reimport'.format(UPDATE), side_effect=reimport), \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            with pytest.raises(KeyboardInterrupt):
+                run('isle-of-man', 'malta')
+        chained.assert_not_called()
+        phases = {path.name.split('.')[0]: path.read_text().split()[0]
+                  for path in extract.parent.glob('*.update-unfinished')}
+        assert phases == {'isle-of-man': 'imported', 'malta': 'diffs'}
+
     def test_a_reindex_that_stopped_does_not(self, extract, replication):
         """The update is done, as its message says, and the search is rebuilt on its own."""
         def chained(name, **kwargs):
@@ -566,6 +604,43 @@ class TestWhatTheImportReads:
                 run('isle-of-man', 'malta')
         assert str(stopped.value) == ('the database went away\nAnd before that, the update stopped: '
                                       'the disk is full')
+
+    def test_borders_read_again_put_every_state_behind(self, data, replication, headers):
+        """Every state is merged with them: Colorado's line had the old relations, and was up to date."""
+        import os
+
+        from django_osm_locations.management.commands.importers import get_importer
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        importer = Import()
+        open(importer._get_osm_file_path('us-wyoming'), 'wb').close()
+        _, borders, _ = importer._borders_files(get_importer('us-wyoming'))
+        os.makedirs(os.path.dirname(borders), exist_ok=True)
+        open(borders, 'wb').close()
+        os.utime(borders, (0, 0))
+
+        def read_again(country):
+            os.utime(borders, None)
+            return '/m.osm.pbf'
+
+        with mock.patch('{}.ImportCommand._files_read'.format(UPDATE), return_value=[]), \
+                mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE), side_effect=read_again), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)), \
+                mock.patch('{}.call_command'.format(UPDATE)):
+            run('us-wyoming')
+        behind = {path.name.split('.')[0] for path in data.glob('*.update-unfinished')}
+        assert 'us-colorado' in behind and 'us-wyoming' not in behind
+
+    def test_a_country_read_from_anothers_extract_gets_its_row(self, data):
+        """The Vatican, marked by Italy's update, has no row in a database of Italy alone."""
+        from django_osm_locations.management.commands.locations_update import Command as Update
+
+        importer = mock.MagicMock()
+        with mock.patch('{}.get_importer'.format(UPDATE), return_value=importer), \
+                mock.patch('{}.ImportCommand.ensure_country'.format(UPDATE)) as ensure:
+            Update(stdout=io.StringIO())._reimport('vatican', '/vatican-cut.osm.pbf')
+        ensure.assert_called_once_with(importer)
+        importer.return_value.do_import.assert_called_once_with()
 
     def test_a_state_without_the_borders_stops_before_anything(self, data, replication, headers):
         """Made, they are the whole country's extract: 11 GB downloaded in an update."""

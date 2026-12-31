@@ -13,6 +13,10 @@ from .importers import get_importer, registry
 from .locations_clip_borders_to_land import land_polygons_table
 from .locations_import import Command as ImportCommand
 
+#: Where an update stopped, as the file it leaves says: before the import of
+#: a country, or after it, with the clip and the recalculation still to do.
+DIFFS, IMPORTED = 'diffs', 'imported'
+
 
 def _load_replication():
     try:
@@ -114,15 +118,19 @@ class Command(BaseCommand):
         plans = []
         for country in countries:
             behind = self._behind(importer_command, utils, ReplicationServer, country)
-            unfinished = os.path.exists(self._unfinished(importer_command, country))
-            if not behind and not unfinished:
+            phase = self._phase(importer_command, country)
+            if not behind and phase is None:
                 self.stdout.write('  already up to date')
                 continue
-            if unfinished:
+            if phase == IMPORTED:
+                self.stdout.write('  its last update stopped after its import: clipped and recalculated now')
+            elif phase is not None:
                 self.stdout.write('  its last update did not finish: imported again')
-            missing = self._missing(importer_command, country, behind)
+            importing = bool(behind) or phase == DIFFS
+            missing = self._missing(importer_command, country, behind) if importing else []
             if options['dry_run']:
-                self.stdout.write('  would download diffs and reimport' if behind else '  would reimport')
+                self.stdout.write('  would download diffs and reimport' if behind else
+                                  '  would reimport' if importing else '  would clip and recalculate')
                 for path in missing:
                     self.stdout.write('  and would stop first: no {}'.format(path))
                 continue
@@ -156,8 +164,13 @@ class Command(BaseCommand):
                         self._apply_diffs(importer_command, country, path, header, server, options)
                     finally:
                         server.close()
-                if not os.path.exists(self._unfinished(importer_command, country)):
+                phase = self._phase(importer_command, country)
+                if phase is None:
                     # every extract behind, and the server had no diffs
+                    continue
+                if phase == IMPORTED:
+                    # imported by a run that stopped after it: what is left of it
+                    updated.append(country)
                     continue
                 # again, the extracts newer: what the borders need is said by them now
                 missing = self._missing(importer_command, country, ())
@@ -167,9 +180,17 @@ class Command(BaseCommand):
                         'that its extract is newer: the diffs are in, and run again once it is there '
                         '(locations_import {} downloads it) this imports it.'.format(missing[0], country, country))
                 # what the import reads: the cut, or the merge, made again of
-                # the newer extracts
+                # the newer extracts, and a part's borders, read again, are
+                # every part's: those are behind them now
+                borders = self._borders(importer_command, country)
+                read_at = borders and os.path.exists(borders) and os.path.getmtime(borders)
                 to_read = importer_command._osm_file_to_read(country)
+                if borders and os.path.exists(borders) and os.path.getmtime(borders) != read_at:
+                    for part in self._parts_reading(country):
+                        self._mark(importer_command, part, DIFFS, 'the borders read again by the update of {}'.format(country))
                 self._reimport(country, to_read, show_progress=ImportCommand.show_progress(options))
+                # stopped from here, a run does the clip and the recalculation alone
+                self._mark(importer_command, country, IMPORTED, 'imported')
                 updated.append(country)
         except Exception as error:
             if not updated:
@@ -264,6 +285,37 @@ class Command(BaseCommand):
         return [path for path in importer_command._files_read(country, sorted_main=sorted_main)
                 if not os.path.exists(path)]
 
+    @classmethod
+    def _phase(cls, importer_command, country):
+        """
+        Where an unfinished update of ``country`` stopped: None, there is
+        none; IMPORTED, after its import; DIFFS, before it -- or unsaid.
+        """
+        try:
+            with open(cls._unfinished(importer_command, country)) as handle:
+                said = handle.read().split(None, 1)
+        except FileNotFoundError:
+            return None
+        return IMPORTED if said and said[0] == IMPORTED else DIFFS
+
+    @classmethod
+    def _mark(cls, importer_command, country, phase, note):
+        with open(cls._unfinished(importer_command, country), 'w') as handle:
+            handle.write('{} {} {}\n'.format(phase, datetime.now(timezone.utc).isoformat(timespec='seconds'), note))
+
+    @staticmethod
+    def _borders(importer_command, country):
+        """The borders file a part's import is merged with, or None."""
+        importer = get_importer(country)
+        return importer_command._borders_files(importer)[1] if importer.borders_from else None
+
+    @staticmethod
+    def _parts_reading(country):
+        """The other parts merged with ``country``'s borders: every US state with one."""
+        borders_from = get_importer(country).borders_from
+        return [name for name, importer in registry().items()
+                if name != country and importer.borders_from == borders_from]
+
     @staticmethod
     def _readers(importer_command, path, country):
         """``country`` and every other one whose import reads the extract ``path``."""
@@ -295,10 +347,11 @@ class Command(BaseCommand):
     def _unfinished(importer_command, country):
         """
         The file that says an update of ``country`` into this database began
-        and did not finish: written before its first extract is replaced, and
-        removed once the import, the clip and the recalculation are done. The
-        extract's header says how far the file is, not how far the database:
-        without it, an update killed in its import was "already up to date".
+        and did not finish: DIFFS before its first extract is replaced,
+        IMPORTED once it is imported, and removed once the clip and the
+        recalculation (unless --no-recalculate) are done. The extract's header
+        says how far the file is, not how far the database: without it, an
+        update killed in its import was "already up to date".
         """
         return os.path.join(importer_command.data_dir, '{}.{}.update-unfinished'.format(
             country, connection.settings_dict['NAME']))
@@ -326,14 +379,11 @@ class Command(BaseCommand):
 
         sequence = result[0] if isinstance(result, (tuple, list)) else result
         # said before the extract is newer than the database, of every country
-        # read from it: Italy's is San Marino's and the Vatican's too
+        # read from it: Italy's is San Marino's and the Vatican's too. One
+        # imported before is behind again
         for reader in self._readers(importer_command, path, country):
-            marker = self._unfinished(importer_command, reader)
-            if not os.path.exists(marker):
-                with open(marker, 'w') as handle:
-                    handle.write('{} from sequence {} of {}, by the update of {}\n'.format(
-                        datetime.now(timezone.utc).isoformat(timespec='seconds'), header.sequence,
-                        os.path.basename(path), country))
+            self._mark(importer_command, reader, DIFFS, 'from sequence {} of {}, by the update of {}'.format(
+                header.sequence, os.path.basename(path), country))
         # replace only once the new file is complete
         os.replace(outfile, path)
         self.stdout.write('  {} now at sequence {}'.format(os.path.basename(path), sequence))
@@ -384,6 +434,9 @@ class Command(BaseCommand):
         """
         self.stdout.write('  importing {} ...'.format(os.path.basename(path)))
         importer_class = get_importer(country)
+        # as locations_import: a country read from another's extract -- the
+        # Vatican, from Italy's -- may have no row yet
+        ImportCommand.ensure_country(importer_class)
         importer = importer_class(
             importer_class.country_slug, path, show_progress=show_progress,
         )
