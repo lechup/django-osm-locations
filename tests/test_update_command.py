@@ -471,6 +471,83 @@ class TestWhatTheImportReads:
         clips = [call for call in chained.call_args_list if call.args[0] == 'locations_clip_borders_to_land']
         assert len(clips) == 1
 
+    def test_a_later_country_that_would_stop_does_so_before_any_download(self, data, replication, headers):
+        """Not after the hours of the first one's import."""
+        server, _ = replication
+        (data / 'isle-of-man-latest.osm.pbf').write_bytes(b'')
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        open(Import()._get_osm_file_path('us-wyoming'), 'wb').close()
+        with pytest.raises(CommandError, match='us-borders-latest.osm.pbf. Run locations_import us-wyoming'):
+            run('isle-of-man', 'us-wyoming')
+        server.apply_diffs_to_file.assert_not_called()
+
+    def test_a_dry_run_says_what_would_stop_it(self, data, replication, headers):
+        """How far behind? is answered, not refused."""
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        open(Import()._get_osm_file_path('us-wyoming'), 'wb').close()
+        output = run('us-wyoming', '--dry-run')
+        assert 'would download diffs and reimport' in output
+        assert 'and would stop first: no ' in output and 'us-borders-latest.osm.pbf' in output
+
+    def test_one_up_to_date_is_said_so_whatever_it_lacks(self, data, replication, headers):
+        server, _ = replication
+        server.get_state_info.return_value = FakeState(100)
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        open(Import()._get_osm_file_path('us-wyoming'), 'wb').close()
+        assert 'already up to date' in run('us-wyoming')
+
+    def test_borders_the_update_would_make_stale_stop_it_before(self, data, replication):
+        """
+        Updated from Geofabrik, a part's extract says it is sorted; borders that
+        do not are then read again, out of the whole country's: wanted before.
+        """
+        import os
+
+        from django_osm_locations.management.commands.importers import get_importer
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        server, utils = replication
+        utils.get_replication_header.return_value = FakeHeader(
+            url='https://download.geofabrik.de/north-america/us/wyoming-updates')
+        importer = Import()
+        main = importer._get_osm_file_path('us-wyoming')
+        open(main, 'wb').close()
+        whole, borders, fills = importer._borders_files(get_importer('us-wyoming'))
+        for path in [fill for _, fill in fills] + [borders]:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'wb').close()
+        os.utime(borders, (4102444800, 4102444800))   # newer than every fill
+        # the fills say they are sorted, the borders and the part's extract do not, yet
+        sorted_now = lambda path: path not in (borders, main)
+        with mock.patch('django_osm_locations.management.commands.locations_import.is_sorted',
+                        side_effect=sorted_now), \
+                mock.patch('django_osm_locations.utils.extracts.is_sorted', side_effect=sorted_now):
+            with pytest.raises(CommandError, match='us-latest.osm.pbf. Run locations_import us-wyoming'):
+                run('us-wyoming')
+        server.apply_diffs_to_file.assert_not_called()
+
+    def test_those_imported_before_a_stop_are_finished(self, data, replication, headers):
+        """Clipped and recalculated, and their files gone: not imported again for another's stop."""
+        (data / 'isle-of-man-latest.osm.pbf').write_bytes(b'')
+        (data / 'malta-latest.osm.pbf').write_bytes(b'')
+
+        def reimport(country, path, show_progress=None):
+            if country == 'malta':
+                raise RuntimeError('the disk is full')
+
+        with mock.patch('{}.Command._reimport'.format(UPDATE), side_effect=reimport), \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            with pytest.raises(CommandError) as stopped:
+                run('isle-of-man', 'malta')
+        message = str(stopped.value)
+        assert message.startswith('the disk is full')
+        assert 'isle-of-man is updated, clipped and recalculated, and the search was not rebuilt' in message
+        assert [call.args[0] for call in chained.call_args_list] == ['locations_recalculate_all']
+        assert [path.name.split('.')[0] for path in data.glob('*.update-unfinished')] == ['malta']
+
     def test_a_state_without_the_borders_stops_before_anything(self, data, replication, headers):
         """Made, they are the whole country's extract: 11 GB downloaded in an update."""
         server, _ = replication

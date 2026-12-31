@@ -263,9 +263,12 @@ Islands too, and the import reads what `locations_import` does: the cut of
 Italy's for San Marino and the Vatican, made again, and for a US state its
 extract merged with the borders, which are read once, as there. Those files
 have to be there already, with the whole country's extract where the borders
-would be read again, and the land table the setting names: all of it is
-looked for before anything is downloaded, and `locations_import` the country
-first where one is missing.
+would be read again (as they will be where the update makes the part's
+extract say it is sorted), and the land table the setting names: all of it,
+of every country named, is looked for before anything is downloaded, and
+`locations_import` the country first where one is missing. `--dry-run` says
+what is missing instead. Where one country stops after another was imported,
+that one is still clipped and recalculated, and the search is not rebuilt.
 
 An update that stops after an extract was replaced -- killed in its import,
 or its recalculation failed -- leaves a file beside the extracts,

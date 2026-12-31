@@ -6,7 +6,7 @@ from .. import Country
 from ... import registries
 from ...conf import get_data_dir
 from ...utils.download import download_extract, is_geofabrik, missing_at
-from ...utils.extracts import cut_extract, is_stale, merge_extracts, relations_extract
+from ...utils.extracts import cut_extract, is_sorted, is_stale, merge_extracts, relations_extract
 from ...utils.query_log import stop_logging_queries
 from .importers import get_importer, known_countries
 
@@ -173,12 +173,14 @@ class Command(BaseCommand):
                           os.path.join(self.data_dir, fill_path, self._get_osm_file_name(fill_name))))
         return whole, borders, fills
 
-    def _files_read(self, country):
+    def _files_read(self, country, sorted_main=False):
         """
         Every file the import of ``country`` reads besides its own extract,
         which _osm_file_to_read downloads where it is missing: the extracts
         merged into it, or the borders and their fills -- and the whole
-        country's extract, where the borders would be read out of it again.
+        country's extract, where the borders would be read out of it again;
+        ``sorted_main``, as they would be once the part's extract says it is
+        sorted.
         """
         importer = get_importer(country)
         if importer.extract_bbox:
@@ -187,21 +189,24 @@ class Command(BaseCommand):
             whole, borders, fills = self._borders_files(importer)
             needed = [borders] + [local for _, local in fills]
             if all(os.path.exists(path) for path in needed) and self._borders_stale(
-                    whole, borders, needed[1:], self._get_osm_file_path(country)):
+                    whole, borders, needed[1:], self._get_osm_file_path(country), sorted_main):
                 needed.append(whole)
             return needed
         return [path for _, path in self._extra_extracts(country)]
 
     @staticmethod
-    def _borders_stale(whole, borders, fills, main):
+    def _borders_stale(whole, borders, fills, main, sorted_main=False):
         """
         Whether the borders are to be read again: a neighbour added since,
         or, written before 0.4.28, they do not say they are sorted where the
         country's extract does -- without it at hand, the part's, from the
-        same server -- and the neighbours'.
+        same server, or ``sorted_main``, as it will -- and the neighbours'.
         """
         told_by = [whole if os.path.exists(whole) else main] + list(fills)
-        return is_stale(borders, fills, sorted_from=told_by)
+        if is_stale(borders, fills, sorted_from=told_by):
+            return True
+        return (sorted_main and not os.path.exists(whole) and not is_sorted(borders)
+                and all(is_sorted(path) for path in fills))
 
     def _with_borders(self, country, importer, main, update=False):
         """
