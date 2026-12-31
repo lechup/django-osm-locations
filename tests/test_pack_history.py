@@ -112,11 +112,18 @@ class TestHistory:
         assert history[1]['built_with'] == '0.2.2'                            # filled from its release
 
     def test_no_history_yet(self, index):
-        """No index release at all: the first publication."""
+        """No index release at all: the first publication, which says so."""
         rel = release('pl-2026-12-08')
-        packs, history = index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail)
+        packs, history = index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail,
+                                            new_history=True)
         assert [line['pack'] for line in history] == ['pl-2026-12-08']
         assert packs[0]['quality'] is None
+
+    def test_no_index_release_and_no_copy_stops(self, index):
+        """Deleted or made again, it looks like the first: today's packs alone were the history."""
+        rel = release('pl-2026-12-08')
+        with pytest.raises(index.NoHistory, match='there is no packs release'):
+            index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail)
 
     PACKS_WITHOUT_HISTORY = {'tag_name': 'packs', 'assets': [
         {'name': 'packs.json', 'browser_download_url': 'https://dl/packs.json'}]}

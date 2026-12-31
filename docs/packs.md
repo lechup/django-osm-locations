@@ -530,8 +530,9 @@ scripts/pack_index.py --publish                                    # last: the i
 is never marked latest; the history first and alone, as `--clobber` deletes
 an asset before it uploads the new one. The copy the last run wrote in
 `--out-dir` is merged in: where the `packs` release has no `history.jsonl` it
-is where the history starts; with neither it stops, and `--history-seed <a
-copy>` or `--new-history` says where to start. Both scripts need `gh` signed in, use only the
+is where the history starts; with neither, the release there or not, it
+stops, and `--history-seed <a copy>` or `--new-history` (the first
+publication) says where to start. Both scripts need `gh` signed in, use only the
 standard library, and take `--repo` for a repository other than this one.
 `scripts/pack_index.py --backfill` writes history lines from the verdicts of
 the runs before `quality.json` existed.

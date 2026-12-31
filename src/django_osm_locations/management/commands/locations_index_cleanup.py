@@ -211,7 +211,7 @@ class Command(BaseCommand):
         if moving and (options['delete'] or options['list']):
             raise CommandError('--rollback and --forward cannot be combined '
                                'with --delete or --list')
-        if options['mark_built'] and (moving or options['delete'] or options['list']):
+        if options['mark_built'] and (moving or options['delete'] or options['list'] or options['dry_run']):
             raise CommandError('--mark-built goes alone')
         country = (options['country'] or '').lower() or None
         if moving and not country:
@@ -235,7 +235,7 @@ class Command(BaseCommand):
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
             existing = reindexer.existing_indexes()
             rows = plan(existing, reindexer.aliased_indexes(), stem, options['keep'],
-                        self._unfinished(reindexer, existing))
+                        self._unfinished(reindexer, existing, acting=removing))
             if country:
                 rows = [row for row in rows if row[1] == country]
             if not rows:
@@ -281,19 +281,24 @@ class Command(BaseCommand):
             self.stdout.write('{} building, never removed: being written, or stopped and not built again '
                               'since.'.format(totals[BUILDING]))
 
-    def _unfinished(self, reindexer, existing):
+    def _unfinished(self, reindexer, existing, acting):
         """
-        Which builds never finished; where the cluster will not say, none, as
-        before builds said so: a rollback in an emergency is not stopped by
-        the one request it does not need.
+        Which builds never finished. Where the cluster will not say, a report
+        takes each as done, as before builds said so, and says so; nothing is
+        removed or switched on it: taken as done, a crashed build is the
+        rollback, and the real one stale.
         """
         try:
             return unfinished(existing, reindexer.client)
         except Exception as error:
-            self.stderr.write(self.style.WARNING(
-                'Could not read which {} builds finished ({}: {}): each is taken as done, as '
-                'before 0.4.28. Look at what is switched to before --apply.'.format(
-                    reindexer.index.name, type(error).__name__, error)))
+            said = 'Could not read which {} builds finished ({}: {})'.format(
+                reindexer.index.name, type(error).__name__, error)
+            if acting:
+                raise CommandError(
+                    '{}: nothing is removed or switched. Run it again once the cluster answers; the '
+                    'report, without --delete or --apply, shows what it would do, each build taken '
+                    'as done.'.format(said))
+            self.stderr.write(self.style.WARNING('{}: each is taken as done here, as before 0.4.28.'.format(said)))
             return set()
 
     def _mark_built(self, selected, name):
@@ -319,7 +324,7 @@ class Command(BaseCommand):
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
             existing = reindexer.existing_indexes()
             rows = [row for row in plan(existing, reindexer.aliased_indexes(), stem, 1,
-                                        self._unfinished(reindexer, existing))
+                                        self._unfinished(reindexer, existing, acting=apply))
                     if row[1] == country]
             found = swap(rows, forward)
             self.stdout.write(self.style.MIGRATE_HEADING(reindexer.index.name))

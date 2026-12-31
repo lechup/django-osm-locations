@@ -220,6 +220,17 @@ class TestCommand:
             call_command('locations_index_cleanup', '--list', stdout=out)
         assert 'pending' in out.getvalue()
 
+    def test_delete_on_a_cluster_that_will_not_say_removes_nothing(self):
+        old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
+        fake = FakeReindexer([old, prev, live], [live], [prev])
+        fake.client.indices.get_mapping = TestRollback.slow
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            with pytest.raises(CommandError, match='nothing is removed or switched'):
+                call_command('locations_index_cleanup', '--delete', stdout=StringIO())
+        assert fake.client.indices.deleted == []
+
     def test_delete_unfinished_alone_is_refused(self):
         with pytest.raises(CommandError, match='--delete-unfinished goes with --delete'):
             self.run('--delete-unfinished')
@@ -265,9 +276,11 @@ class TestMarkBuilt:
         with pytest.raises(CommandError, match='is no index of streets'):
             self.run('--mark-built', 'locations-places-pl-20261001000000')
 
-    def test_it_goes_alone(self):
+    @pytest.mark.parametrize('other', ['--delete', '--dry-run', '--list'])
+    def test_it_goes_alone(self, other):
+        """A dry run of it wrote the marker all the same."""
         with pytest.raises(CommandError, match='--mark-built goes alone'):
-            self.run('--mark-built', self.BUILT, '--delete')
+            self.run('--mark-built', self.BUILT, other)
 
 
 class FakeAliasIndices(FakeIndices):
@@ -296,22 +309,30 @@ class TestRollback:
         fake.client.indices = FakeAliasIndices(self.PL + self.DK, [self.PL[-1], self.DK[-1]], unfinished)
         return fake
 
-    def test_a_cluster_that_will_not_say_does_not_stop_a_rollback(self):
-        """As before builds said so: the one request a rollback does not need."""
+    @staticmethod
+    def slow(index, params=None):
+        raise ConnectionError('Read timed out')
+
+    def test_a_cluster_that_will_not_say_switches_nothing(self):
+        """Taken as done, a crashed build is the rollback: switched to, it empties the search."""
         fake = self.fake(unfinished=[self.PL[1]])
+        fake.client.indices.get_mapping = self.slow
+        for args in (('--rollback',), ('--forward',)):
+            with pytest.raises(CommandError, match='nothing is removed or switched'):
+                self.run(fake, *args, '--country', 'pl', '--apply')
+        assert fake.client.indices.calls == []
 
-        def slow(index, params=None):
-            raise ConnectionError('Read timed out')
-
-        fake.client.indices.get_mapping = slow
+    def test_its_report_shows_what_it_would_do(self):
+        fake = self.fake(unfinished=[self.PL[1]])
+        fake.client.indices.get_mapping = self.slow
         err = StringIO()
         with mock.patch(
                 'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
                 return_value=[fake]):
-            call_command('locations_index_cleanup', '--rollback', '--country', 'pl', '--apply',
+            call_command('locations_index_cleanup', '--rollback', '--country', 'pl',
                          stdout=StringIO(), stderr=err)
-        assert sorted(fake.client.indices.live) == sorted([self.PL[1], self.DK[-1]])
-        assert 'each is taken as done' in err.getvalue()
+        assert 'each is taken as done here' in err.getvalue()
+        assert fake.client.indices.calls == []
 
     def test_a_rollback_passes_over_an_unfinished_build(self):
         fake = self.fake(unfinished=[self.PL[1]])

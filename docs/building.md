@@ -376,8 +376,9 @@ being written still, or stopped and not built again; never removed),
 *rollback* (the newest `--keep` superseded ones, 1 by default) and *stale*
 (the rest). Neither unfinished nor building is ever a rollback, nor what
 `--forward` promotes; `--delete --delete-unfinished` removes the unfinished.
-An index built before 0.4.28, which says nothing, is taken as done, and so is
-every index where the cluster will not say: a rollback is not stopped by it. A
+An index built before 0.4.28, which says nothing, is taken as done. Where the
+cluster will not say, the report takes every index as done and says so, and
+nothing is removed or switched. A
 whole build that could not say so, the cluster too busy to answer, is promoted
 all the same; the reindex fails at its end, naming `locations_index_cleanup
 --mark-built <index>`, which says it once checked, and the export refuses a

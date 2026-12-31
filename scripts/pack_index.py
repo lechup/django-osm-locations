@@ -285,16 +285,21 @@ def with_history(packs, releases, seed=(), fetch=fetch_url, new_history=False, l
     ``local``, the copy this wrote last time, is merged in too: where the
     index release has no history -- an upload that failed after --clobber
     deleted it, or the release itself deleted -- it is where the history
-    starts, and a line an upload never took up is in it alone. An index
-    release with neither is NoHistory, unless ``seed`` holds a copy or
-    ``new_history`` says to start one: a history of today's packs alone
-    would lose every deleted pack's line, its only record.
+    starts, and a line an upload never took up is in it alone. With
+    neither, the index release there or not, it is NoHistory, unless
+    ``seed`` holds a copy or ``new_history`` says to start one -- the first
+    publication: a history of today's packs alone would lose every deleted
+    pack's line, its only record.
     """
     index = next((r for r in releases if r.get('tag_name') == INDEX_TAG), None)
     url = asset_url(index, HISTORY_ASSET)
-    if index is not None and url is None and not local and not seed and not new_history:
-        raise NoHistory('the {} release has no {}, nor is there a copy here: pass --history-seed <a copy>, '
-                        'or --new-history to start one'.format(INDEX_TAG, HISTORY_ASSET))
+    # the first publication says so: an index release deleted or made again
+    # looks the same, and today's packs alone are no history
+    if url is None and not local and not seed and not new_history:
+        raise NoHistory('{} has no {}, nor is there a copy here: pass --history-seed <a copy>, or '
+                        '--new-history to start one'.format(
+                            'the {} release'.format(INDEX_TAG) if index is not None else
+                            'there is no {} release, so it'.format(INDEX_TAG), HISTORY_ASSET))
     history = read_history(fetch(url)) if url else []
     # and the copy here merged in, always: a line an upload never took up is in it alone
     merge_history(history, local)
