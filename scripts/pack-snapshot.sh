@@ -61,6 +61,12 @@ if len(names) > 1:
     sys.exit(
         '{} holds {} snapshots: {}. Publishing it publishes all of them. '
         'Snapshot one country per directory.'.format(source, len(names), ', '.join(names)))
+# 1 is SUCCESS in the manifest (0 in progress, 2 failed, 3 partial): another
+# cannot be restored, and packed, its database would be dropped after it
+state = held[names.index(wanted)].get('state')
+if state is not None and state != 1:
+    sys.exit('{} is not a whole snapshot (its state in {} is {}, not 1, SUCCESS): it is not packed'.format(
+        wanted, os.path.basename(latest), state))
 PY
 
 # The registers its country's import adds addresses from besides OSM

@@ -355,6 +355,7 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         promoted = []
         checks = []
         deleted = []
+        marked = []
 
         class Built:
             def __init__(self, name, problem):
@@ -390,12 +391,17 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             def delete(self):
                 deleted.append(self.index_name)
 
-        def go(problem=None, *args, after=2, short=(), problem_on='places'):
+            def mark_built(self, documents):
+                marked.append((self.index_name, documents))
+
+        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=()):
             Built.after = after
             built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
             for each in built:
                 if each.index.name in short:
                     each.indexed_count = lambda: 2
+                if each.index.name in crash:
+                    each.populate = lambda total=None: (_ for _ in ()).throw(ConnectionError('bulk'))
             monkeypatch.setattr(command, 'reindexers', lambda names=None, **kwargs: built)
             from django.core.management import call_command
 
@@ -404,7 +410,30 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         go.promoted = promoted
         go.deleted = deleted
         go.checks = checks
+        go.marked = marked
         return go
+
+    def test_a_build_whole_and_counted_says_so(self, run):
+        run()
+        assert run.marked == [('locations-streets-20261224000000', 5), ('locations-places-20261224000000', 5)]
+        assert run.promoted == ['streets', 'places']
+
+    def test_a_short_build_never_says_it_was_done(self, run):
+        """Left, under no alias: unfinished, which no rollback nor --forward takes."""
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError):
+            run(None, short=('places',))
+        assert run.marked == [('locations-streets-20261224000000', 5)]
+        assert run.deleted == []
+
+    def test_a_build_that_raises_is_deleted(self, run):
+        """Half built, it would be the newest of its country: what a rollback or --forward took."""
+        with pytest.raises(ConnectionError, match='bulk'):
+            run(None, crash=('places',))
+        assert run.deleted == ['locations-places-20261224000000']
+        assert run.marked == [('locations-streets-20261224000000', 5)]
+        assert run.promoted == ['streets']
 
     def test_a_type_to_come_that_would_evict_stops_the_first(self, run):
         from django.core.management import CommandError

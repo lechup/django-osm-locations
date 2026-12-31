@@ -182,7 +182,17 @@ class Command(BaseCommand):
 
             reindexer.create()
             self.stdout.write('  building {}'.format(reindexer.index_name))
-            reindexer.populate(total=expected)
+            try:
+                reindexer.populate(total=expected)
+            except BaseException:
+                # what it built is no build: left, it would be the newest of its
+                # country, which a rollback or --forward could put under the alias.
+                # A run killed outright leaves it saying it never finished
+                try:
+                    reindexer.delete()
+                except Exception as error:
+                    self.stderr.write('  {} not deleted: {}'.format(reindexer.index_name, error))
+                raise
             if reindexer.without_geometry:
                 self.stdout.write('  {} indexed without the geometry OpenSearch refused:'.format(
                     len(reindexer.without_geometry)))
@@ -206,6 +216,8 @@ class Command(BaseCommand):
                 )
                 continue
 
+            # whole, and counted: a rollback may come back to it
+            reindexer.mark_built(actual)
             if options['no_promote']:
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue

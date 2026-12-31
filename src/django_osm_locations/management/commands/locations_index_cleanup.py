@@ -7,14 +7,20 @@ over 20GB. This sorts them out per location type and per country -- Poland's
 rollback is Poland's previous index, not whichever name happens to sort last --
 and removes only when asked to.
 
-Each index gets one of four statuses:
+Each index gets one of five statuses:
 
-* live      -- an alias points at it; never removed
-* pending   -- newer than the live index of its group and not yet promoted, a
-               ``locations_reindex --no-promote`` build awaiting inspection;
-               never removed
-* rollback  -- among the newest ``--keep`` superseded indexes of its group
-* stale     -- older than that; what ``--delete`` removes
+* live       -- an alias points at it; never removed
+* unfinished -- its build said it began and never that it was done: crashed,
+                killed, short of documents, or building still. Never a
+                rollback, nor what --forward promotes; removed only by
+                ``--delete-unfinished``, when no build is running
+* pending    -- newer than the live index of its group and not yet promoted, a
+                ``locations_reindex --no-promote`` build awaiting inspection;
+                never removed
+* rollback   -- among the newest ``--keep`` superseded indexes of its group
+* stale      -- older than that; what ``--delete`` removes
+
+An index built before builds said so (indexer.BUILT) is taken as done.
 
 A group is one location type in one country, or the type across all countries
 for indexes built before per-country rebuilds. An index whose name does not
@@ -31,9 +37,9 @@ import re
 
 from django.core.management.base import BaseCommand, CommandError
 
-from ...search.indexer import reindexers
+from ...search.indexer import reindexers, unfinished
 
-LIVE, PENDING, ROLLBACK, STALE, UNKNOWN = 'live', 'pending', 'rollback', 'stale', 'unknown'
+LIVE, UNFINISHED, PENDING, ROLLBACK, STALE, UNKNOWN = 'live', 'unfinished', 'pending', 'rollback', 'stale', 'unknown'
 
 #: What follows ``<prefix>-<type>-``: an optional country token, then the stamp.
 # a country's code, or a state's: us-ca
@@ -53,19 +59,22 @@ def parse(name, stem):
     return match.group('country') or ALL, match.group('stamp')
 
 
-def plan(names, live, stem, keep):
+def plan(names, live, stem, keep, unfinished=()):
     """
-    The status of every index of one location type.
+    The status of every index of one location type; ``unfinished``, those
+    whose build never said it was done, are no rollback, nor pending.
 
     Returns (name, country, stamp, status) tuples sorted by country, then
     oldest first. Pure: the command feeds it from OpenSearch, tests directly.
     """
-    live = set(live)
+    live, unfinished = set(live), set(unfinished) - set(live)
     groups, rows = {}, []
     for name in names:
         parsed = parse(name, stem)
         if parsed is None:
             rows.append((name, '?', '', UNKNOWN))
+        elif name in unfinished:
+            rows.append((name, parsed[0], parsed[1], UNFINISHED))
         else:
             groups.setdefault(parsed[0], []).append((parsed[1], name))
 
@@ -144,6 +153,12 @@ class Command(BaseCommand):
             help='Remove the stale indexes. Without it, only reports what would go.',
         )
         parser.add_argument(
+            '--delete-unfinished',
+            action='store_true',
+            help='Remove the indexes whose build never finished, too. Not while a '
+                 'build runs: its index is unfinished until it is counted.',
+        )
+        parser.add_argument(
             '--rollback',
             action='store_true',
             help="Put a country's previous indexes back under the aliases in "
@@ -170,6 +185,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if options['keep'] < 0:
             raise CommandError('--keep cannot be negative')
+        if options['delete_unfinished'] and not options['delete']:
+            raise CommandError('--delete-unfinished goes with --delete')
         if options['delete'] and (options['dry_run'] or options['list']):
             raise CommandError('--delete cannot be combined with --dry-run or --list')
         moving = options['rollback'] or options['forward']
@@ -193,12 +210,14 @@ class Command(BaseCommand):
             return self._switch(selected, country, options['forward'], options['apply'])
 
         removing = options['delete']
-        totals = {LIVE: 0, PENDING: 0, ROLLBACK: 0, STALE: 0, UNKNOWN: 0}
+        removed = (STALE, UNFINISHED) if options['delete_unfinished'] else (STALE,)
+        totals = {LIVE: 0, UNFINISHED: 0, PENDING: 0, ROLLBACK: 0, STALE: 0, UNKNOWN: 0}
         freed = 0
         for reindexer in selected:
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
-            rows = plan(reindexer.existing_indexes(), reindexer.aliased_indexes(),
-                        stem, options['keep'])
+            existing = reindexer.existing_indexes()
+            rows = plan(existing, reindexer.aliased_indexes(), stem, options['keep'],
+                        unfinished(existing, reindexer.client))
             if country:
                 rows = [row for row in rows if row[1] == country]
             if not rows:
@@ -209,41 +228,46 @@ class Command(BaseCommand):
             for name, _, _, status in rows:
                 totals[status] += 1
                 docs, size = sizes.get(name, ('?', 0))
-                line = '  {:<9} {:>9}  {:>12} docs  {}'.format(
+                line = '  {:<10} {:>9}  {:>12} docs  {}'.format(
                     status, _human(size), docs, name)
-                if status == STALE and not options['list']:
+                if status in removed and not options['list']:
                     freed += size
                     if removing:
                         reindexer.client.indices.delete(index=name)
-                        line = '  {:<9} {:>9}  {:>12} docs  {}'.format(
+                        line = '  {:<10} {:>9}  {:>12} docs  {}'.format(
                             'removed', _human(size), docs, name)
                     else:
                         line = self.style.WARNING(line)
                 self.stdout.write(line)
 
         self.stdout.write('')
-        self.stdout.write('{live} live, {pending} pending, {rollback} rollback, '
+        self.stdout.write('{live} live, {unfinished} unfinished, {pending} pending, {rollback} rollback, '
                           '{stale} stale, {unknown} unknown'.format(**totals))
         if options['list']:
             return
-        if not totals[STALE]:
+        going = sum(totals[status] for status in removed)
+        if not going:
             self.stdout.write('nothing to remove')
         elif removing:
             self.stdout.write(self.style.SUCCESS(
-                'removed {} indexes, {} freed'.format(totals[STALE], _human(freed))))
+                'removed {} indexes, {} freed'.format(going, _human(freed))))
         else:
             self.stdout.write(
                 'would remove {} indexes, {}. Nothing was removed: add --delete '
                 '(make os-index remove delete) to remove them.'.format(
-                    totals[STALE], _human(freed)))
+                    going, _human(freed)))
+        if totals[UNFINISHED] and not options['delete_unfinished']:
+            self.stdout.write('{} unfinished kept: --delete --delete-unfinished removes them, when no '
+                              'build is running.'.format(totals[UNFINISHED]))
 
     def _switch(self, selected, country, forward, apply):
         verb = 'forward' if forward else 'rollback'
         actions = []
         for reindexer in selected:
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
-            rows = [row for row in plan(reindexer.existing_indexes(),
-                                        reindexer.aliased_indexes(), stem, 1)
+            existing = reindexer.existing_indexes()
+            rows = [row for row in plan(existing, reindexer.aliased_indexes(), stem, 1,
+                                        unfinished(existing, reindexer.client))
                     if row[1] == country]
             found = swap(rows, forward)
             self.stdout.write(self.style.MIGRATE_HEADING(reindexer.index.name))

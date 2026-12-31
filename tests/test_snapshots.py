@@ -709,6 +709,20 @@ class TestThePackageCommand:
         with pytest.raises(CommandError, match='PARTIAL'):
             call_command('locations_export_snapshot', 'pl')
 
+    def test_a_failed_snapshot_is_no_pack(self, monkeypatch):
+        """
+        Every shard failed -- the repository's disk full: OpenSearch will not
+        restore it, and country-db.sh would pack it and drop the database.
+        """
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        client = FakeClient(ALIASES)
+        client.snapshot.states = ['FAILED']
+        self._patch(monkeypatch, client)
+        with pytest.raises(CommandError, match='came out FAILED: it cannot be restored'):
+            call_command('locations_export_snapshot', 'pl')
+
 
 class TestLoadingNeedsNoDatabase:
     """

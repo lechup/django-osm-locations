@@ -531,7 +531,8 @@ class TestItsEdition:
 
         client = type('Client', (), {'indices': Indices})()
         Reindexer(INDEXES['addresses'], client=client, prefix='locations', suffix='1', token='fi').create()
-        assert [meta for _index, meta in created] == [{'registries': {'RYHTI': {'data_date': '2026-12-29'}}}]
+        assert [meta for _index, meta in created] == [{'registries': {'RYHTI': {'data_date': '2026-12-29'}},
+                                                       'built': {'complete': False}}]
 
 
 class FakeSearch:

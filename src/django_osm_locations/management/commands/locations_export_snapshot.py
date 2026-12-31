@@ -136,6 +136,16 @@ class Command(BaseCommand):
                 'Snapshot {} came out PARTIAL: some shards did not make it. '
                 'OpenSearch does not treat that as an error, so it would '
                 'publish as though it were whole.'.format(name))
+        if state != 'SUCCESS':
+            # FAILED -- every shard, a full disk -- is no pack: OpenSearch will
+            # not restore it, and country-db.sh would pack it and drop the database
+            try:
+                found = client.snapshot.get(repository=repository, snapshot=name)['snapshots'][0]
+                why = found.get('reason') or found.get('failures') or 'no reason given'
+            except Exception as error:
+                why = 'its reason could not be read: {}'.format(error)
+            raise CommandError('Snapshot {} came out {}: it cannot be restored, and is not a pack ({}).'.format(
+                name, state, why))
 
         self.stdout.write('  {}'.format(describe(metadata)))
         self.stdout.write(

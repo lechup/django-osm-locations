@@ -134,7 +134,10 @@ flowchart TD
    for the next build, `locations_export_snapshot` snapshots the indexes as
    `<iso>-<date>`, and `scripts/pack-snapshot.sh` writes the pack to
    `dist/snapshots/<iso>-<date>/` and its release notes to
-   `local/logs/pack-<iso>.log`. The date is the day of the build.
+   `local/logs/pack-<iso>.log`. The date is the day of the build. A snapshot
+   that did not come out whole (PARTIAL, FAILED) stops both, the export by
+   its state and the packing by the repository's manifest, before anything
+   is removed.
 7. Once the checksums verify, the snapshot repository, the country's indexes
    and the database are removed, and OpenSearch is stopped: it is up only for
    the reindex and the snapshot, its heap being the import's headroom.
@@ -335,7 +338,10 @@ what the database does not hold:
 
 It checks before building, by the rows the database has, and again before each
 type is promoted, with the types still to come; the types promoted before a
-stop stay promoted, and the message names them. A build it refuses is deleted.
+stop stay promoted, and the message names them. A build it refuses is deleted,
+and so is one that raises while it is written. A build says in its index's
+mapping `_meta` that it began, and once all its documents are in and counted,
+that it was done: one short of them, or killed outright, never says so.
 One whose check could not run (the cluster busy, an index red or closed) is
 kept under no alias, and the message says so: `locations_index_cleanup
 --forward` would promote it without the check. `--dry-run` prints what it would
@@ -362,14 +368,19 @@ the reindex says which.
 
 Every rebuild leaves the index it replaced, so indexes pile up.
 `locations_index_cleanup` sorts them per type and per country: *live* (an
-alias points at it; never removed), *pending* (newer than the live one and not
-promoted, a `--no-promote` build), *rollback* (the newest `--keep` superseded
-ones, 1 by default) and *stale* (the rest).
+alias points at it; never removed), *unfinished* (its build began and never
+said it was done: crashed, short, or building still), *pending* (newer than
+the live one and not promoted, a `--no-promote` build), *rollback* (the newest
+`--keep` superseded ones, 1 by default) and *stale* (the rest). An unfinished
+index is never a rollback, nor what `--forward` promotes, and only
+`--delete --delete-unfinished` removes it: not while a build runs. An index
+built before 0.4.28, which says nothing, is taken as done.
 
 ```bash
 python manage.py locations_index_cleanup --list       # every index, its size and status
 python manage.py locations_index_cleanup              # what would be removed
 python manage.py locations_index_cleanup --delete     # remove it
+python manage.py locations_index_cleanup --delete --delete-unfinished   # and the broken builds
 python manage.py locations_index_cleanup --rollback --country pl --apply   # the previous indexes back live
 python manage.py locations_index_cleanup --forward --country pl --apply    # and forward again
 ```

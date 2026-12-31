@@ -52,6 +52,35 @@ def new_index_suffix():
 #: Threads sending bulk requests beside the one building the documents.
 BULK_THREADS = 2
 
+#: What a build says of itself, in its index's mapping ``_meta``: that it
+#: began -- ``{'complete': False}``, written as the index is made -- and,
+#: once every document is in and counted, that it was done. An index of
+#: none was built before builds said so. One that never said it was done --
+#: crashed, killed, short, or building still -- is no rollback, nor what
+#: ``locations_index_cleanup --forward`` promotes.
+BUILT = 'built'
+
+
+def mark_built(index, documents, client):
+    """Say in its ``_meta`` that ``index`` was built whole, of ``documents`` counted."""
+    found = client.indices.get_mapping(index=index)
+    meta = dict((next(iter(found.values())).get('mappings') or {}).get('_meta') or {})
+    # the whole _meta is written again: put_mapping replaces it
+    meta[BUILT] = {'complete': True, 'documents': documents}
+    client.indices.put_mapping(index=index, body={'_meta': meta})
+
+
+def unfinished(names, client):
+    """Of the indexes ``names``, those whose build said it began and never that it was done."""
+    names, found = list(names), {}
+    # some at a time: the names go in the request line, which OpenSearch
+    # takes up to 4 kB of
+    for start in range(0, len(names), 40):
+        found.update(client.indices.get_mapping(index=','.join(names[start:start + 40])))
+    return {name for name, mapping in found.items()
+            if ((mapping.get('mappings') or {}).get('_meta') or {}).get(BUILT, {}).get('complete') is False}
+
+
 #: The refresh while a new index is written, and after: none, then the default.
 #: Nothing searches an index before it is promoted, and every refresh makes a
 #: new segment for the merges to fold in again.
@@ -173,10 +202,17 @@ class Reindexer:
         # the dates of the registers' data its rows were added from, to go
         # with it into its snapshot, for the pack's NOTICE
         editions = registry_editions()
+        meta = body['mappings'].setdefault('_meta', {})
         if editions:
-            body['mappings']['_meta'] = {'registries': editions}
+            meta['registries'] = editions
+        # begun, not done: mark_built says so once it is counted
+        meta[BUILT] = {'complete': False}
         self.client.indices.create(index=self.index_name, body=body)
         return self.index_name
+
+    def mark_built(self, documents):
+        """Say on the index this run built that it is whole: of ``documents``, counted."""
+        mark_built(self.index_name, documents, self.client)
 
     def _batches(self, total=None):
         """

@@ -162,8 +162,12 @@ def publish(repo, md_path, json_path, history_path=None):
     else:
         gh('release', 'create', INDEX_TAG, '-R', repo, '--title', 'Pack index',
            '--notes-file', md_path, '--latest=false')
-    gh('release', 'upload', INDEX_TAG, '-R', repo, '--clobber', md_path, json_path,
-       *([history_path] if history_path else []))
+    # the history first, alone: --clobber deletes an asset before it uploads
+    # the new one, and an upload that fails after the others must not take
+    # the only copy of the deleted packs' lines with it
+    if history_path:
+        gh('release', 'upload', INDEX_TAG, '-R', repo, '--clobber', history_path)
+    gh('release', 'upload', INDEX_TAG, '-R', repo, '--clobber', md_path, json_path)
 
 
 # --- quality and history
@@ -269,14 +273,27 @@ def gather_quality(packs, releases, fetch=fetch_url):
     return found
 
 
-def with_history(packs, releases, seed=(), fetch=fetch_url):
+class NoHistory(Exception):
+    """The index release is there, and its history is not."""
+
+
+def with_history(packs, releases, seed=(), fetch=fetch_url, new_history=False, local=()):
     """
     (packs with their quality summary, the history): the history on the index
     release, with ``seed`` and every pack listed now merged into it.
+
+    An index release with no history -- an upload that failed after
+    --clobber deleted it -- starts from ``local``, the copy this wrote last
+    time, and is NoHistory without one, unless ``seed`` holds a copy or
+    ``new_history`` says to start one: a history of today's packs alone
+    would lose every deleted pack's line, its only record.
     """
     index = next((r for r in releases if r.get('tag_name') == INDEX_TAG), None)
     url = asset_url(index, HISTORY_ASSET)
-    history = read_history(fetch(url)) if url else []
+    if index is not None and url is None and not local and not seed and not new_history:
+        raise NoHistory('the {} release has no {}, nor is there a copy here: pass --history-seed <a copy>, '
+                        'or --new-history to start one'.format(INDEX_TAG, HISTORY_ASSET))
+    history = read_history(fetch(url)) if url else [dict(line) for line in local] if index is not None else []
     merge_history(history, seed)
     qualities = gather_quality(packs, releases, fetch)
     merge_history(history, [history_line(p, qualities.get(p['pack']),
@@ -419,6 +436,8 @@ def main(argv=None):
     parser.add_argument('--publish', action='store_true')
     parser.add_argument('--history-seed', action='append', default=[],
                         help='history lines to merge in before the packs listed now')
+    parser.add_argument('--new-history', action='store_true',
+                        help='start a history where the index release has none')
     parser.add_argument('--backfill', nargs='+', metavar='RUN_DIR',
                         help="write history lines from these runs' verdicts, offline, and stop")
     parser.add_argument('--backfill-out', default='history-backfill.jsonl')
@@ -434,17 +453,26 @@ def main(argv=None):
             ': ' + '; '.join(sorted(set(unread)))[:500] if unread else ''))
         return 0
 
+    md_path = os.path.join(options.out_dir, 'PACKS.md')
+    json_path = os.path.join(options.out_dir, 'packs.json')
+    history_path = os.path.join(options.out_dir, HISTORY_ASSET)
     seed = []
     for path in options.history_seed:
         with open(path, encoding='utf-8') as f:
             seed.extend(read_history(f.read()))
+    # the copy written here last time: where the release lost its own, the
+    # last whole one, not to be written over with less
+    local = []
+    if os.path.exists(history_path):
+        with open(history_path, encoding='utf-8') as f:
+            local = read_history(f.read())
     releases = fetch_releases(options.repo)
     packs = build(releases, fetch_versions(options.repo))
-    packs, history = with_history(packs, releases, seed)
+    try:
+        packs, history = with_history(packs, releases, seed, new_history=options.new_history, local=local)
+    except NoHistory as error:
+        sys.exit(str(error))
     generated = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-    md_path = os.path.join(options.out_dir, 'PACKS.md')
-    json_path = os.path.join(options.out_dir, 'packs.json')
-    history_path = os.path.join(options.out_dir, HISTORY_ASSET)
     with open(md_path, 'w') as f:
         f.write(markdown(packs, generated))
     with open(json_path, 'w') as f:
