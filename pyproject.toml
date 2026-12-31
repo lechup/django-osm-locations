@@ -77,6 +77,8 @@ dev = [
     "psycopg2-binary>=2.9",
     "pytest>=7.0",
     "pytest-django>=4.5",
+    # the compose files and workflows read as Compose and Actions read them
+    "PyYAML>=6.0",
     # make build and make check
     "build>=1.0",
     # 6.1 reads Metadata-Version 2.4, which setuptools writes for a PEP 639 licence

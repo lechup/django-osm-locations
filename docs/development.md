@@ -91,41 +91,13 @@ so `locations-postgis-1`) unless `-p` or `COMPOSE_PROJECT_NAME` named it
 otherwise: each checkout has its own, on the same ports.
 
 127.0.0.1 is only what Docker publishes on the host. Docker Engine before 28
-let a machine of the same network route to a container's own address on its
-bridge past that. Such an engine needs a rule of its own for every stack's
-subnet, which Docker picks from its pool and may change when the network is
-made again -- in the `DOCKER-USER` chain: what is routed to a container goes
-through `FORWARD`, which a rule of ufw's or of `INPUT` never sees.
-
-```bash
-# each stack's network -- there while its containers are stopped too:
-# <project>_default, of the project Compose names it (the test stack's of
-# the checkout's directory, or COMPOSE_PROJECT_NAME; one started with -p
-# foo: docker compose -p foo -f "$f" config). New connections to its
-# subnet from elsewhere dropped, the replies to the containers' own let
-# by -- added once, however often this is run
-for f in docker-compose.local.yml docker-compose.test.yml; do
-  n="$(docker compose -f "$f" config | sed -n 's/^name: //p')_default"
-  s="$(docker network inspect "$n" -f '{{(index .IPAM.Config 0).Subnet}}')" || continue
-  rule="-d $s ! -s $s -m conntrack --ctstate NEW -j DROP"
-  sudo iptables -C DOCKER-USER $rule 2>/dev/null || sudo iptables -I DOCKER-USER $rule
-  echo "$n: $s"
-done
-```
-
-Such a rule closes what `LOCATIONS_BIND=0.0.0.0` opens too, and is gone
-after a reboot unless saved (`iptables-save`, or the distribution's own). It
-is a subnet's, not a stack's: a `down` (`make test-down`, `make test-reset`,
-`make local-down`, `make local-reset`) removes the stack's network, and
-Docker may give that subnet to another project's next, whose published
-ports the rule would close, while the stack's new one has none. Before the
-next `up`, delete the old subnet's rule, as it is listed, and every copy of
-it; after the `up`, run the loop again:
-
-```bash
-sudo iptables -S DOCKER-USER     # -A DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 ...
-sudo iptables -D DOCKER-USER -d 172.20.0.0/16 ! -s 172.20.0.0/16 -m conntrack --ctstate NEW -j DROP
-```
+(the docker.io of many distributions) let a machine of the same network
+route to a container's own address on its bridge past that; Docker 28 or
+later closes it (`docker version`). With an older engine keep the machine
+off networks you do not trust, or add a rule of Docker's
+[packet filtering](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
+for each stack's network -- a subnet Docker gives again, to another
+project's network too, whenever a `down` removes it -- or upgrade.
 
 The scripts and the examples reach OpenSearch at `127.0.0.1`, not
 `localhost`: curl tries `::1` first, which Docker no longer holds, and

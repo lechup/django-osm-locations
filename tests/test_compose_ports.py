@@ -2,82 +2,149 @@
 The stacks' ports, published on this machine alone: their credentials are
 fixed and OpenSearch asks for none, and Docker's publishing goes around the
 host's firewall.
+
+The compose files and the workflows are read as YAML, so anchors, flow
+mappings and the long syntax are what Compose reads; what else runs a
+container -- a script, the Makefile, a doc's example -- is read as a shell
+reads it.
 """
+import ast
 import glob
 import os
 import re
 import shlex
 import subprocess
+import sys
 
 import pytest
+import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-#: A port as compose's short syntax writes it: a number, an address, a
-#: variable -- not a mapping of the long syntax, a folded scalar, an anchor.
-PORT = r'[0-9$\[][^"\'#\s]*'
-
-
-def published(path):
-    """
-    The ports a compose file (or a workflow's services) publishes, as
-    written: of block lists of the short syntax, the only form these files
-    use. Anything else under a ports: key fails here -- the long syntax
-    (target:, published:, which has no host_ip), a flow list, an anchor, a
-    key with no list -- and so does the host's network.
-    """
-    text = open(os.path.join(ROOT, path)).read()
-    assert not re.search(r'network_mode:\s*["\']?host', text), 'network_mode: host in ' + path
-    keys = re.findall(r'^\s*["\']?ports["\']?\s*:', text, re.MULTILINE)
-    found, starts, key = [], [], None
-    for number, line in enumerate(text.splitlines(), 1):
-        if not line.strip() or line.strip().startswith('#'):
-            continue
-        indent = len(line) - len(line.lstrip())
-        if key is not None:
-            if indent > key or (indent == key and line.lstrip().startswith('- ')):
-                port = re.fullmatch(r'\s*-\s+(["\']?)({})\1\s*(#.*)?'.format(PORT), line)
-                assert port, 'not a port of the short syntax, {}:{}: {}'.format(path, number, line.strip())
-                found.append(port.group(2))
-                continue
-            key = None
-        if re.fullmatch(r'\s*ports:\s*(#.*)?', line):
-            key = indent
-            starts.append(len(found))
-    assert len(starts) == len(keys), 'a ports: key not read as a list in ' + path
-    ends = starts[1:] + [len(found)]
-    assert all(end > start for start, end in zip(starts, ends)), 'a ports: key of no port in ' + path
-    return found
-
 
 #: The stacks: compose files of the repository. A developer's own beside
 #: them -- docker-compose.yml is ignored by git -- are theirs.
 STACKS = ['docker-compose.local.yml', 'docker-compose.test.yml']
 
+#: What every port of a stack is published on.
+BIND = '${LOCATIONS_BIND:-127.0.0.1}:'
 
-def test_the_stacks_are_every_compose_file_of_the_repository():
+
+def tracked(*pathspec):
+    """The files git tracks, of ``pathspec``; the test is skipped outside a checkout."""
     try:
-        tracked = subprocess.run(['git', 'ls-files', '--', '*compose*.y*ml'], cwd=ROOT, capture_output=True,
-                                 text=True, check=True).stdout.split()
+        listed = subprocess.run(['git', 'ls-files', '-z', '--'] + list(pathspec), cwd=ROOT,
+                                capture_output=True, check=True).stdout.decode()
     except (OSError, subprocess.CalledProcessError):
         pytest.skip('not a git checkout')
+    return sorted(name for name in listed.split('\0') if name)
+
+
+def load(path):
+    with open(os.path.join(ROOT, path)) as file:
+        return yaml.safe_load(file) or {}
+
+
+def ports_of(service, where):
+    """
+    The ports a service publishes, each as the short syntax writes it: the
+    long syntax (which has no host_ip unless written) is refused here, and
+    so is the host's network.
+    """
+    assert isinstance(service, dict), where
+    assert service.get('network_mode') != 'host', 'network_mode: host in ' + where
+    ports = service.get('ports') or []
+    assert isinstance(ports, list), 'ports not a list in ' + where
+    for port in ports:
+        assert isinstance(port, str), 'a port not of the short syntax in {}: {!r}'.format(where, port)
+    return ports
+
+
+def composed(path):
+    """Every port the services of a compose file publish."""
+    stack = load(path)
+    assert 'include' not in stack, 'include in ' + path
+    found = []
+    for name, service in (stack.get('services') or {}).items():
+        where = '{} {}'.format(path, name)
+        # another file's service publishes that file's ports too
+        assert 'extends' not in service, 'extends in ' + where
+        found += ports_of(service, where)
+    return found
+
+
+def test_the_stacks_are_every_compose_file_of_the_repository():
     # one of a directory too: a stack, read here, or none
-    assert sorted(tracked) == STACKS
-
-
-@pytest.mark.parametrize('path', STACKS)
-def test_and_of_no_file_besides(path):
-    # what extends or includes another file publishes that file's ports too
-    text = open(os.path.join(ROOT, path)).read()
-    assert not re.search(r'^\s*(?:extends|include)\s*:', text, re.MULTILINE), path
+    assert tracked('*compose*.y*ml') == STACKS
 
 
 @pytest.mark.parametrize('path', STACKS)
 def test_every_port_of_a_stack_is_this_machines_alone(path):
-    ports = published(path)
+    ports = composed(path)
     assert ports
     for port in ports:
-        assert port.startswith('${LOCATIONS_BIND:-127.0.0.1}:'), port
+        assert port.startswith(BIND), port
+
+
+@pytest.mark.parametrize('text', [
+    # a flow mapping, the long syntax, the host's network, an anchor's
+    'services:\n  a: {image: x, ports: ["5601:5601"]}\n',
+    'services:\n  a:\n    ports:\n      - target: 9200\n        published: "59202"\n',
+    'services:\n  a:\n    network_mode: host\n',
+    'x: &p ["1:2"]\nservices:\n  a:\n    ports: *p\n',
+    'services:\n  a:\n    ports:\n      - 5601\n',
+    'services:\n  a:\n    extends: {file: other.yml, service: b}\n',
+    'include:\n  - other.yml\nservices: {}\n',
+])
+def test_a_port_published_otherwise_is_not_missed(tmp_path, text):
+    (tmp_path / 'c.yml').write_text(text)
+    with pytest.raises(AssertionError):
+        for port in composed(str(tmp_path / 'c.yml')):
+            assert port.startswith(BIND), port
+
+
+def services_of(workflow):
+    """A workflow's services and job containers, by where they are."""
+    for job_name, job in (load(workflow).get('jobs') or {}).items():
+        for name, service in (job.get('services') or {}).items():
+            yield '{} {} {}'.format(workflow, job_name, name), service
+        if isinstance(job.get('container'), dict):
+            yield '{} {} container'.format(workflow, job_name), job['container']
+
+
+def steps_of(workflow):
+    """What a workflow's steps run."""
+    for job in (load(workflow).get('jobs') or {}).values():
+        for step in job.get('steps') or []:
+            if isinstance(step.get('run'), str):
+                yield step['run']
+
+
+#: The workflows, as paths of the checkout.
+WORKFLOWS = sorted(os.path.relpath(path, ROOT) for path in glob.glob(os.path.join(ROOT, '.github', 'workflows', '*.y*ml')))
+
+
+@pytest.mark.parametrize('workflow', WORKFLOWS)
+def test_and_the_runners_services(workflow):
+    for where, service in services_of(workflow):
+        for port in ports_of(service, where):
+            assert port.startswith('127.0.0.1:'), (where, port)
+        # its options are a docker create's
+        options = ['docker', 'create'] + shlex.split(service.get('options') or '')
+        assert not the_whole_host([options]), where
+        for port in run_published([options]):
+            assert port.startswith('127.0.0.1:'), (where, port)
+
+
+def test_of_which_each_is_found():
+    services = {workflow: [where for where, _ in services_of(workflow)] for workflow in WORKFLOWS}
+    assert len(services['.github/workflows/tests.yml']) == 2
+    assert len(services['.github/workflows/pack-check.yml']) == 1
+
+
+def test_and_the_runner_reaches_it_at_127_0_0_1():
+    # its own OpenSearch, from the runner: localhost is ::1 first
+    workflow = open(os.path.join(ROOT, '.github', 'workflows', 'pack-check.yml')).read()
+    assert 'localhost:5920' not in workflow and '127.0.0.1:59201/_cluster/health' in workflow
 
 
 def words_of(line):
@@ -85,8 +152,8 @@ def words_of(line):
     A line's commands, each its words, as a shell splits them: at ;, &&,
     || and | outside quotes. Words lose the quotes, and the commas and
     brackets at the ends of a list's items -- not an address's, [::]:9200.
-    A word of spaces, a quoted service's options, is split again. A line no
-    shell would read (a quote unclosed, of prose) is split at spaces and those.
+    A line no shell would read (a quote unclosed, of prose) is split at
+    spaces and those.
     """
     try:
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -113,68 +180,53 @@ def words_of(line):
         yield command
 
 
-def commands(text):
+def commands(text, python=False):
     """
-    The commands of a text, each its words: lines continued by a backslash,
-    and a YAML folded scalar's (run: >, options: >-), joined.
+    The commands of a text, each its words: lines continued by a backslash
+    joined; of Python, each list or tuple of strings too, across lines.
     """
-    text = text.replace('\\\n', ' ')
-    lines, folded = [], None
-    for line in text.splitlines():
-        indent = len(line) - len(line.lstrip())
-        if folded is not None and (not line.strip() or indent > folded):
-            lines[-1] += ' ' + line.strip()
-            continue
-        folded = None
-        lines.append(line)
-        # a scalar of the lines below: folded, literal, plain -- an options'
-        # of any of them, a command's of a folded one
-        key = re.fullmatch(r'\s*(?:-\s+)?([\w-]+):\s*(>|\|)?[-+0-9]*\s*(?:#.*)?', line)
-        if key and (key.group(2) == '>' or key.group(1) == 'options'):
-            folded = indent
-    for line in lines:
-        options = None
-        for words in words_of(line):
-            # a service's options are of one line, its ||s quoted or not
-            if words[0] == 'options:' or options is not None:
-                options = (options or []) + words
-                continue
-            yield words
-        if options:
-            yield options
+    for line in text.replace('\\\n', ' ').splitlines():
+        yield from words_of(line)
+    if python:
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.List, ast.Tuple)) and any(
+                    isinstance(item, ast.Constant) and isinstance(item.value, str) for item in node.elts):
+                # what is not a string -- a name, a call -- is a word of no value
+                yield [item.value if isinstance(item, ast.Constant) and isinstance(item.value, str) else '?'
+                       for item in node.elts]
 
 
-def containers(text):
-    """The commands of a text that run a container, and a service's options."""
-    for words in commands(text):
-        runs = any(re.search(r'(?:^|[^\w])(?:docker|podman)$', word, re.I) for word in words) and any(
-            word in ('run', 'create') for word in words)
-        if runs or words[0] == 'options:':
+def containers(listed):
+    """Of commands, those that run a container: docker or podman run or create."""
+    for words in listed:
+        if any(re.search(r'(?:^|[^\w])(?:docker|podman)$', word, re.I) for word in words) and any(
+                word in ('run', 'create') for word in words):
             yield words
 
 
-def run_published(text):
+def run_published(listed):
     """
-    What a text's containers publish with -p or --publish, however written:
-    grouped (-dp), attached (-p9200:9200, -p=, --publish=), across lines, in
-    a list of arguments, of no host's address (-p 9200, -p $PORT:9200, every
-    interface's). A -p of another program's (mkdir -p, psql -p) is not one.
+    What the containers of commands publish with -p or --publish, however
+    written: grouped (-dp), attached (-p9200:9200, -p=, --publish=) -- any
+    value, a variable's too, which is every interface's unless it is
+    127.0.0.1's. A -p of another program's (mkdir -p, psql -p) is not one.
     """
     found = []
-    for words in containers(text):
+    for words in containers(listed):
         for at, word in enumerate(words):
-            flag = re.fullmatch(r'-[a-zA-Z]*p=?(.*)', word) or re.fullmatch(r'--publish(?:=(.*))?', word)
-            if not flag:
-                continue
-            value = flag.group(1) or (words[at + 1] if at + 1 < len(words) else '')
-            if re.fullmatch(r'[\w.:${}\[\]-]*[\d}](?:/\w+)?', value):
-                found.append(value)
+            flag = re.fullmatch(r'-[a-oq-zA-Z]*p=?(.*)', word) or re.fullmatch(r'--publish(?:=(.*))?', word)
+            if flag:
+                found.append(flag.group(1) or (words[at + 1] if at + 1 < len(words) else ''))
     return found
 
 
-def the_whole_host(text):
-    """Whether a text's containers publish every port they have, or are given the host's network."""
-    for words in containers(text):
+def the_whole_host(listed):
+    """Whether the containers of commands publish every port they have, or are given the host's network."""
+    for words in containers(listed):
         for at, word in enumerate(words):
             if re.fullmatch(r'(?:-[a-zA-Z]*P[a-zA-Z]*|--publish-all)(?:=true)?|--net(?:work)?=host', word):
                 return True
@@ -185,38 +237,35 @@ def the_whole_host(text):
 
 def running():
     """
-    What can run a container: every text file git tracks -- the workflows,
-    the scripts, the Makefile, the tests, what the docs say to run -- but
-    this one, whose examples are what it refuses.
+    What can run a container, as commands: every text file git tracks --
+    the scripts, the Makefile, the tests, what the docs say to run, the
+    workflows' steps -- but this one, whose examples are what it refuses.
     """
-    try:
-        tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True,
-                                 check=True).stdout.decode().split('\0')
-    except (OSError, subprocess.CalledProcessError):
-        pytest.skip('not a git checkout')
-    for name in tracked:
+    for name in tracked():
         path = os.path.join(ROOT, name)
-        if not name or os.path.abspath(path) == os.path.abspath(__file__) or not os.path.isfile(path):
-            continue
-        if os.path.getsize(path) > 2 ** 20:
+        if os.path.abspath(path) == os.path.abspath(__file__) or not os.path.isfile(path):
             continue
         with open(path, 'rb') as file:
-            head = file.read(8192)
-        if b'\0' not in head:
-            yield path
+            data = file.read()
+        if b'\0' in data:
+            continue
+        text = data.decode(errors='replace')
+        if name in WORKFLOWS:
+            yield name, [words for run in steps_of(name) for words in commands(run)]
+        else:
+            yield name, list(commands(text, python=name.endswith('.py')))
 
 
 def test_and_the_runners_opensearch_too():
-    workflow = open(os.path.join(ROOT, '.github', 'workflows', 'pack-check.yml')).read()
-    assert run_published(workflow) == ['127.0.0.1:59201:9200']
+    steps = [words for run in steps_of('.github/workflows/pack-check.yml') for words in commands(run)]
+    assert run_published(steps) == ['127.0.0.1:59201:9200']
 
 
 def test_and_whatever_else_runs_a_container():
-    for path in running():
-        text = open(path, errors='replace').read()
-        assert not the_whole_host(text), path
-        for port in run_published(text):
-            assert port.startswith('127.0.0.1:'), (path, port)
+    for name, listed in running():
+        assert not the_whole_host(listed), name
+        for port in run_published(listed):
+            assert port.startswith('127.0.0.1:'), (name, port)
 
 
 @pytest.mark.parametrize('text,ports', [
@@ -225,30 +274,20 @@ def test_and_whatever_else_runs_a_container():
     # Docker's own getting-started form, and a value attached
     ('docker run -dp 9200:9200 img', ['9200:9200']),
     ('docker run -p9200:9200 img', ['9200:9200']),
-    # a folded scalar's lines, a service's options, a script's list of arguments
-    ('run: >\n  docker run -d\n  -p 9200:9200 img\n', ['9200:9200']),
-    ('options: >-\n  --publish 9600:9600\n', ['9600:9600']),
-    ("subprocess.run(['docker', 'run', '-p', '9200:9200', 'img'])", ['9200:9200']),
-    ('docker run -p "${PORT}:9200" img', ['${PORT}:9200']),
-    # of no host's address: every interface's
-    ('docker run -d -p 9200 img', ['9200']),
-    ('docker run -p "$PORT:9200" img', ['$PORT:9200']),
-    ('docker run -p 9200/udp img', ['9200/udp']),
     ('docker run -d -p=9200:9200 img', ['9200:9200']),
+    # any value: a variable's, of no address
+    ('docker run -p "${PORT}:9200" img', ['${PORT}:9200']),
+    ('docker run -p $PORTS img', ['$PORTS']),
+    ('docker run -d -p 9200 img', ['9200']),
+    ('docker run -p 9200/udp img', ['9200/udp']),
     ('"$DOCKER" run -p 9200:9200 img', ['9200:9200']),
-    # after a quoted operator, of a service's options or a command's arguments
-    ('options: >-\n  --health-cmd "curl -fs x || exit 1"\n  -p 9300:9300\n', ['9300:9300']),
+    # after a quoted operator; every IPv6 address's
     ('docker run -e "X=a;b" -p 9200:9200 img', ['9200:9200']),
-    # every IPv6 address's, and a list's item of one
     ('docker run -d -p [::]:59201:9200 img', ['[::]:59201:9200']),
     ('docker run --publish=[::]:9200:9200 img', ['[::]:9200:9200']),
-    ("subprocess.run(['docker', 'run', '-p', '[::1]:1:2', 'img'])", ['[::1]:1:2']),
-    # a service's options quoted, or of a scalar of its own lines
-    ('options: "-p 9300:9300 --health-cmd x"\n', ['9300:9300']),
-    ("options: '--publish 9300:9300'\n", ['9300:9300']),
-    ('options: |\n  --health-cmd x\n  -p 9300:9300\n', ['9300:9300']),
-    ('options:\n  --health-cmd x\n  -p 9300:9300\n', ['9300:9300']),
-    ('options: >- # health\n  -p 9300:9300\n', ['9300:9300']),
+    # a list of arguments, of a line or of several
+    ("subprocess.run(['docker', 'run', '-p', '9200:9200', 'img'])", ['9200:9200']),
+    ("subprocess.run([\n    'docker', 'run',\n    '-p', '[::1]:1:2', img])", ['[::1]:1:2']),
     # what is no container's
     ('mkdir -p /mnt/snapshots && systemd-run -p MemoryMax=4G x', []),
     ('docker run -d img\npsql -h 127.0.0.1 -p 55433 -U x', []),
@@ -256,62 +295,32 @@ def test_and_whatever_else_runs_a_container():
     ('scripts/pack_index.py --publish', []),
 ])
 def test_a_docker_run_is_read_however_written(text, ports):
-    assert sorted(run_published(text)) == sorted(ports)
+    # of Python, a list of a line is read as a line and as a list
+    assert sorted(set(run_published(commands(text, python=True)))) == sorted(ports)
 
 
 @pytest.mark.parametrize('text', ['docker run -d -P img', 'docker run --publish-all img',
                                   'docker run --net=host img', 'docker run --network host img',
                                   'docker run -dP img', 'docker run -d \\\n  -P img',
-                                  'options: >-\n  --network host\n',
                                   'docker run --network="host" img', 'docker run --publish-all=true img',
-                                  'docker run -P=true img', "options: '--network host'\n",
-                                  'options: >-\n  --health-cmd "curl x || exit 1"\n  --network host\n'])
+                                  'docker run -P=true img'])
 def test_and_the_whole_host_is_seen(text):
-    assert the_whole_host(text)
+    assert the_whole_host(commands(text))
 
 
 def test_but_not_grep_p():
-    assert not the_whole_host('grep -P "x" file')
-    assert not the_whole_host('docker run -d img\ngrep -P "x" file')
+    assert not the_whole_host(commands('grep -P "x" file'))
+    assert not the_whole_host(commands('docker run -d img\ngrep -P "x" file'))
 
 
-@pytest.mark.parametrize('name,count', [('tests.yml', 2), ('pack-check.yml', 1)])
-def test_and_the_runners_services(name, count):
-    ports = published(os.path.join('.github', 'workflows', name))
-    assert len(ports) == count
-    for port in ports:
-        assert port.startswith('127.0.0.1:'), port
-
-
-def test_and_the_runner_reaches_it_at_127_0_0_1():
-    # its own OpenSearch, from the runner: localhost is ::1 first
-    workflow = open(os.path.join(ROOT, '.github', 'workflows', 'pack-check.yml')).read()
-    assert 'localhost:5920' not in workflow and '127.0.0.1:59201/_cluster/health' in workflow
-
-
-@pytest.mark.parametrize('text', [
-    'services:\n  a:\n    ports: ["5601:5601"]\n',
-    'services:\n  a:\n    network_mode: host\n',
-    'services:\n  a:\n    ports:\n    - >-\n      5601:5601\n',
-    # the long syntax, which has no host_ip unless written
-    'services:\n  a:\n    ports:\n      - "127.0.0.1:1:2"\n      - target: 9200\n        published: "59202"\n',
-    # an anchor, a key quoted or spaced, a key of no list
-    'services:\n  a:\n    ports:\n      - &p "1:2"\n',
-    'services:\n  a:\n    "ports":\n      - "1:2"\n',
-    'services:\n  a:\n    ports :\n      - "1:2"\n',
-    'services:\n  a:\n    ports:\n    image: x\n',
-])
-def test_a_port_published_otherwise_is_not_missed(tmp_path, text):
-    (tmp_path / 'c.yml').write_text(text)
+@pytest.mark.parametrize('options', ['-p 9300:9300 --health-cmd x', '--health-cmd "curl x || exit 1" --network host',
+                                     '--publish=9300:9300'])
+def test_a_services_options_are_read_as_a_containers(tmp_path, monkeypatch, options):
+    (tmp_path / 'w.yml').write_text(yaml.safe_dump({'jobs': {'j': {'services': {'s': {
+        'image': 'x', 'ports': ['127.0.0.1:1:2'], 'options': options}}}}}))
+    monkeypatch.setattr(sys.modules[__name__], 'ROOT', str(tmp_path))
     with pytest.raises(AssertionError):
-        published(str(tmp_path / 'c.yml'))
-
-
-def test_nor_one_after_a_comment(tmp_path):
-    (tmp_path / 'c.yml').write_text('services:\n  a:\n    ports:  # kibana\n      - "5601:5601"  # x\n'
-                                    '      # more\n      - 127.0.0.1:1:2\n    image: x\n'
-                                    '  b:\n    ports:\n    - "3:4"\n    image: y\n')
-    assert published(str(tmp_path / 'c.yml')) == ['5601:5601', '127.0.0.1:1:2', '3:4']
+        test_and_the_runners_services('w.yml')
 
 
 def test_the_scripts_reach_opensearch_at_127_0_0_1():
