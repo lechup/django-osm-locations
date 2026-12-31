@@ -39,8 +39,8 @@ them.
 The `search_vector` and `search_vector_name` columns are left from before the
 search moved to OpenSearch. Nothing in the package reads them, and
 `locations_recalculate_all` no longer fills them;
-`locations_recalculate_denormalized_fields` still does, for anything
-downstream that reads them.
+`locations_recalculate_denormalized_fields --search-vector-only` still does,
+for anything downstream that reads them, from the ancestry the rows have.
 
 ### Merged rows
 

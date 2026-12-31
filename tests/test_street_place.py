@@ -65,7 +65,7 @@ class TestItIsActuallyCalled:
                             classmethod(lambda cls: None))
 
         Denorm().handle(types=[], no_clean_before=False, no_clean_after=False,
-                        no_search_vector=True)
+                        no_search_vector=True, in_the_walk=True)
 
         assert calls == ['clean_before', 'clean_after', 'street_place']
 
@@ -80,7 +80,7 @@ class TestItIsActuallyCalled:
                             classmethod(lambda cls: None))
 
         Denorm().handle(types=[], no_clean_before=True, no_clean_after=True,
-                        no_search_vector=True)
+                        no_search_vector=True, in_the_walk=True)
 
         assert calls == []
 

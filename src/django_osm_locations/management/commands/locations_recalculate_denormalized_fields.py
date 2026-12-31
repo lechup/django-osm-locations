@@ -89,6 +89,11 @@ class Command(BaseCommand):
             help='Skip rebuilding the search vectors, which are only correct '
                  'once every ancestor has been pushed down.',
         )
+        parser.add_argument(
+            '--search-vector-only', action='store_true', default=False,
+            help='Only rebuild the search vectors, from the ancestry the rows '
+                 'have: what a run on its own can still do right.',
+        )
 
     @classmethod
     def selected_model_classes(cls, names):
@@ -2489,7 +2494,33 @@ class Command(BaseCommand):
             with connection.cursor() as cursor:
                 cursor.execute(sql)
 
+    #: Why a run on its own is refused: since the inheritance steps, containment
+    #: no longer gives a street its country and country subarea, nor an
+    #: address its country subarea, place and street. Emptied here, nothing
+    #: here refills them, and locations_reindex --country picks rows by country.
+    #: With or without cleaning first: on rows that have their ancestry it is
+    #: appended a second time, and on fresh ones what the walk inherits is
+    #: never given. The walk, locations_recalculate_all, says it is the caller.
+    ON_ITS_OWN = (
+        'The ancestry is pushed down by locations_recalculate_all, a level at a time between '
+        'steps of its own: a street\'s country and country subarea, and an address\'s place and '
+        'street, come from those steps, and on its own this would leave streets without a '
+        'country, which drops them out of the next index. Run locations_recalculate_all for the '
+        'ancestry, or this with --search-vector-only for the search vectors.')
+
+    #: Passed by locations_recalculate_all alone, never on the command line.
+    stealth_options = ('in_the_walk',)
+
     def handle(self, *args, **options):
+        if options.get('search_vector_only'):
+            if options.get('types') or options.get('no_search_vector'):
+                raise CommandError('--search-vector-only takes no types, nor --no-search-vector')
+            stop_logging_queries(self.stdout)
+            relax_durability(self.stdout)
+            self.update_search_vector_field()
+            return
+        if not options.get('in_the_walk'):
+            raise CommandError(self.ON_ITS_OWN)
         stop_logging_queries(self.stdout)
         relax_durability(self.stdout)
         model_classes = self.selected_model_classes(options.get('types'))
