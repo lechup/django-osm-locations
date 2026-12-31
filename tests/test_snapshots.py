@@ -8,6 +8,9 @@ done, because either one leaves a consumer with a working index and an empty
 API: a restore brings back index names but not aliases, and a second country
 must join the first rather than evict it.
 """
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+
 import pytest
 
 from django_osm_locations.search import snapshots
@@ -55,12 +58,23 @@ class FakeSnapshot:
         #: reports IN_PROGRESS before it reports SUCCESS
         self.states = list(states or ['SUCCESS'])
         self.gets = 0
+        #: what the snapshot holds: a pack's index, as the loader wants
+        self.indices = ['locations-places-pl-20260101000000']
+        #: shards of an index, as its own metadata in the snapshot says: 1 unless here
+        self.shards = {}
 
     def get(self, repository, snapshot):
         self.gets += 1
         state = self.states[min(self.gets - 1, len(self.states) - 1)]
         return {'snapshots': [{'snapshot': snapshot, 'state': state,
-                               'indices': ['i'], 'shards': {'successful': 1, 'total': 1}}]}
+                               'indices': self.indices, 'shards': {'successful': 1, 'total': 1}}]}
+
+    def status(self, repository, snapshot, params=None):
+        self.status_params = params
+        self.status_retried_on_timeout = self.transport.retry_on_timeout
+        found = self.get(repository, snapshot)['snapshots'][0]
+        return {'snapshots': [{'snapshot': snapshot, 'indices': {
+            index: {'shards_stats': {'total': self.shards.get(index, 1)}} for index in found.get('indices') or []}}]}
 
     def create_repository(self, repository, body):
         if self.fail_register:
@@ -151,8 +165,8 @@ class FakeClient:
 
 
 ALIASES = {
-    'locations-streets': ['locations-streets-pl-20260101', 'locations-streets-dk-20260101'],
-    'locations-places': ['locations-places-pl-20260101'],
+    'locations-streets': ['locations-streets-pl-20260101000000', 'locations-streets-dk-20260101000000'],
+    'locations-places': ['locations-places-pl-20260101000000'],
 }
 
 
@@ -179,12 +193,12 @@ class TestChoosingWhatToPackage:
     def test_one_country_only(self):
         found = snapshots.indexes_for(
             'pl', prefix='locations', client=FakeClient(ALIASES))
-        assert found == ['locations-places-pl-20260101', 'locations-streets-pl-20260101']
+        assert found == ['locations-places-pl-20260101000000', 'locations-streets-pl-20260101000000']
 
     def test_everything_when_no_country_is_named(self):
         found = snapshots.indexes_for(
             None, prefix='locations', client=FakeClient(ALIASES))
-        assert 'locations-streets-dk-20260101' in found
+        assert 'locations-streets-dk-20260101000000' in found
         assert len(found) == 3
 
     def test_it_packages_what_is_served_not_what_is_named(self):
@@ -197,12 +211,12 @@ class TestChoosingWhatToPackage:
             'locations-streets-pl-19990101']
 
     def test_a_type_with_no_alias_is_skipped_rather_than_failing(self):
-        client = FakeClient({'locations-streets': ['locations-streets-pl-20260101']})
+        client = FakeClient({'locations-streets': ['locations-streets-pl-20260101000000']})
         assert snapshots.indexes_for('pl', prefix='locations', client=client) == [
-            'locations-streets-pl-20260101']
+            'locations-streets-pl-20260101000000']
 
     def test_a_country_token_that_merely_starts_the_same_is_not_a_match(self):
-        client = FakeClient({'locations-streets': ['locations-streets-plus-20260101']})
+        client = FakeClient({'locations-streets': ['locations-streets-plus-20260101000000']})
         assert snapshots.indexes_for('pl', prefix='locations', client=client) == []
 
 
@@ -257,6 +271,15 @@ class TestRestoring:
         _, body, _ = client.snapshot.restored[0]
         assert body['include_aliases'] is False
 
+    def test_nor_where_its_shards_may_go_its_blocks_or_its_replicas(self):
+        # a foreign or crafted pack's would leave them unassigned, or unwritable, or yellow
+        client = FakeClient()
+        snapshots.restore('pl-2026-09-24', client=client)
+        _, body, _ = client.snapshot.restored[0]
+        ignored = body['ignore_index_settings'].split(',')
+        assert {'index.routing.allocation.*', 'index.blocks.*'} <= set(ignored)
+        assert body['index_settings'] == {'index.number_of_replicas': 0, 'index.auto_expand_replicas': 'false'}
+
     def test_it_does_not_hold_the_request_open_either(self):
         """A restore of this size outlives the timeout the same way."""
         client = FakeClient()
@@ -270,6 +293,15 @@ class TestRestoring:
         snapshots.restore('x', client=client)
         _, _, params = client.snapshot.restored[0]
         assert params['request_timeout'] == snapshots.RESTORE_REQUEST_TIMEOUT >= 300
+
+    def test_none_of_none_to_restore(self):
+        # a body of no indices restores every name the snapshot holds
+        client = FakeClient()
+        with pytest.raises(ValueError, match='no index'):
+            snapshots.restore('x', client=client, indices=[])
+        assert client.snapshot.restored == []
+        snapshots.restore('x', client=client, indices=['a'])
+        assert client.snapshot.restored[0][1]['indices'] == 'a'
 
     def test_it_is_asked_once(self):
         client = FakeClient()
@@ -589,7 +621,7 @@ class TestThePackageCommand:
         name, body, _ = client.snapshot.created[0]
         assert name == 'pl-2026-09-24'
         assert body['indices'] == (
-            'locations-places-pl-20260101,locations-streets-pl-20260101')
+            'locations-places-pl-20260101000000,locations-streets-pl-20260101000000')
 
     def test_what_it_packages_is_merged_before_the_snapshot(self, monkeypatch):
         from django.core.management import call_command
@@ -598,7 +630,7 @@ class TestThePackageCommand:
         self._patch(monkeypatch, client)
         call_command('locations_export_snapshot', 'pl', '--name', 'pl-2026-09-24')
         assert client.merged == [
-            (['locations-places-pl-20260101', 'locations-streets-pl-20260101'], 0)]
+            (['locations-places-pl-20260101000000', 'locations-streets-pl-20260101000000'], 0)]
 
     def test_a_merge_that_fails_is_not_published(self, monkeypatch):
         from django.core.management import call_command
@@ -613,6 +645,47 @@ class TestThePackageCommand:
         with pytest.raises(CommandError, match='4 deleted documents'):
             call_command('locations_export_snapshot', 'pl')
         assert client.snapshot.created == []
+
+    @pytest.mark.parametrize('args,aliases', [
+        # a site of one country indexed whole, named for the country: the loader would refuse it
+        (['--name', 'pl-2026-12-20'], {'locations-places': ['locations-places-20261220000000']}),
+        # one country's, named for another
+        (['pl', '--name', 'de-2026-12-20'], {'locations-places': ['locations-places-pl-20261220000000']}),
+    ])
+    def test_one_the_loader_would_refuse_is_refused_before_the_merge(self, monkeypatch, args, aliases):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        client = FakeClient(aliases)
+        self._patch(monkeypatch, client)
+        with pytest.raises(CommandError, match='would refuse it'):
+            call_command('locations_export_snapshot', *args)
+        assert client.merged == [] and client.snapshot.created == []
+
+    @pytest.mark.parametrize('aliases,said', [
+        # a group country built twice: the second retires none
+        ({'locations-countries': ['locations-countries-us-20261220000000', 'locations-countries-us-20261230000000']},
+         'Two indexes of a type and part'),
+        # names no pack has: of no stamp new_index_suffix writes
+        ({'locations-places': ['locations-places-pl-2026']}, 'not named as a pack'),
+    ])
+    def test_and_what_else_it_would_refuse(self, monkeypatch, aliases, said):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        client = FakeClient(aliases)
+        self._patch(monkeypatch, client)
+        with pytest.raises(CommandError, match=said):
+            call_command('locations_export_snapshot')
+        assert client.merged == [] and client.snapshot.created == []
+
+    def test_but_one_of_a_name_of_its_own_is_packed(self, monkeypatch):
+        from django.core.management import call_command
+
+        client = FakeClient({'locations-places': ['locations-places-20261220000000']})
+        self._patch(monkeypatch, client)
+        call_command('locations_export_snapshot', '--name', 'poland-2026-12-20')
+        assert client.snapshot.created
 
     def test_it_refuses_a_country_that_is_not_indexed(self, monkeypatch):
         from django.core.management import call_command
@@ -660,7 +733,7 @@ class TestLoadingNeedsNoDatabase:
 
         prefix = get_index_prefix()
         client = FakeClient()
-        indexes = ['{}-streets-pl-20261002'.format(prefix), '{}-addresses-pl-20261002'.format(prefix)]
+        indexes = ['{}-streets-pl-20261002000000'.format(prefix), '{}-addresses-pl-20261002000000'.format(prefix)]
         client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
             'snapshot': snapshot, 'state': 'SUCCESS', 'indices': indexes,
             'shards': {'successful': 2, 'total': 2}}]}
@@ -1048,7 +1121,17 @@ class TestASiteOfItsOwnPrefix:
 
     def test_names_that_say_nothing_or_disagree_give_none(self):
         assert snapshots.packed_under(['i']) is None
-        assert snapshots.packed_under(self.PACKED + self.LOADED) is None
+
+    def test_a_prefix_holding_a_types_name_is_the_whole_of_it(self):
+        assert snapshots.packed_under(['myapp-places-places-pl-20261120000000',
+                                       'myapp-places-streets-pl-20261120000000']) == 'myapp-places'
+        assert snapshots.packed_under(['dev-streets-countries-pl-20261120000000']) == 'dev-streets'
+        assert snapshots.packed_under(['a-places-pl-1', 'b-places-pl-1']) is None
+        # of two sites, one prefix beginning the other's: the other's are, under it, of a
+        # type no version has (de-places), so the pack is refused -- left out with --ignore-version,
+        # as a newer type ending in a known one's name is (postal-addresses)
+        assert snapshots.packed_under(self.PACKED + self.LOADED) == 'locations'
+        assert snapshots.not_a_packs(self.PACKED + self.LOADED, 'locations') == self.LOADED
 
     def test_under_its_own_prefix_nothing_is_renamed(self):
         assert snapshots.renamed(self.PACKED, 'locations', 'locations') == (self.PACKED, None)
@@ -1070,10 +1153,12 @@ class TestASiteOfItsOwnPrefix:
         packed = self.PACKED
         client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
             'snapshot': snapshot, 'state': 'SUCCESS', 'indices': packed,
-            'shards': {'successful': 3, 'total': 3}}]}
+            'shards': {'successful': len(packed), 'total': len(packed)}}]}
         out = StringIO()
-        call_command('locations_import_snapshot', 'de-2026-12-14', stdout=out)
+        call_command('locations_import_snapshot', self.NAME, stdout=out)
         return out.getvalue()
+
+    NAME = 'de-2026-12-14'
 
     def test_the_pack_joins_only_its_own_sites_aliases(self, monkeypatch):
         client = FakeClient(aliases=self.POLAND)
@@ -1136,6 +1221,7 @@ class TestWhatLoadingAgainDoes:
     """The stop for a pack off its aliases says what loading it again would do to what answers now."""
 
     LOADED, PACKED = TestASiteOfItsOwnPrefix.LOADED, TestASiteOfItsOwnPrefix.PACKED
+    NAME = TestASiteOfItsOwnPrefix.NAME
     _load = TestASiteOfItsOwnPrefix._load
 
     def stop(self, monkeypatch, aliases):
@@ -1175,6 +1261,7 @@ class TestAnIndexOfEverythingLoadedAgain:
         assert 'replacing none of it, so what both hold twice: {}'.format(', '.join(now)) in message
 
     PACKED = ['locations-places-20261201000000']
+    NAME = 'all-2026-12-01'
     _load = TestASiteOfItsOwnPrefix._load
 
 
@@ -1201,3 +1288,412 @@ class TestAGroupWithAPartOutOfSearch:
         with pytest.raises(CommandError, match='us-al-2026-10-18 is in the cluster, but under no alias'):
             call_command('locations_import_snapshot', '--group', 'us')
         assert loaded == ['us-wy']
+
+
+class TestALoadedPackIsAPack:
+    """
+    A restore makes an index of every name a snapshot holds: a pack's alone
+    is loaded, of a snapshot taken whole, by a reader that knows it can.
+    """
+
+    def _load(self, monkeypatch, indices, state='SUCCESS', metadata=None, *args, client=None, prefix='locations',
+              name='pl-2026-11-20'):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = client or FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: prefix)
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': snapshot, 'state': state, 'indices': indices, 'metadata': metadata,
+            'shards': {'successful': 1, 'total': 1}}]}
+        out = StringIO()
+        call_command('locations_import_snapshot', name, *args, stdout=out)
+        return client, out.getvalue()
+
+    @pytest.mark.parametrize('indices', [
+        ['locations-places-pl-20261120000000', 'evil'],
+        ['other-application-index'],
+        ['locations-places-pl-20261120000000', 'locations-gardens-pl-20261120000000'],
+        ['locations-places-pl-20261120000000', 'locations-places-pl-20261120000000x'],
+        # a stamp retire_older would never read, so nothing newer replaced it
+        ['locations-places-pl-1'],
+        ['locations-places-pl-202611200000001'],
+        # another site's, of a prefix holding a type's name, under this one's
+        ['myapp-places-places-pl-29991231235959', 'myapp-streets-pl-20261120000000'],
+        # a token no country's or state's: it would not be replaced, nor cleaned up
+        ['locations-places-pl-x1-20261120000000'],
+        ['P-places-us-places-29991231235959', 'P-streets-pl-20261120000000'],
+        # a stamp that is no time, or one to come: the cleanup would keep it as the newest
+        ['locations-places-pl-20261399000000'],
+        ['locations-places-pl-29991231235959'],
+        # a prefix no index can have, a terminal's escapes in it
+        ['\x1b[2K\x1b[1Aall good-places-pl-20261120000000'],
+        ['Locations-places-pl-20261120000000'],
+        # what $ and \\d would let by
+        ['locations-places-pl-20261120000000\n'],
+        ['locations-places-pl-\u0662\u0660\u0662\u0666\u0661\u0661\u0662\u0660\u0660\u0660\u0660\u0660\u0660\u0660'],
+    ])
+    def test_one_holding_other_indexes_is_refused_before_anything_is_restored(self, monkeypatch, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, indices, client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('name,indices', [
+        ('pl-2026-11-20', ['locations-places-pl-20261120000000', 'locations-place-subareas-pl-20261120000000']),
+        ('us-ca-2026-11-20', ['locations-streets-us-ca-20261120000000']),
+        ('all-2026-11-20', ['locations-places-20261120000000']),
+        # a name of the operator's own (--name) says no part
+        ('poland-before-the-fix', ['locations-places-pl-20261120000000']),
+        ('poland-2026-12-22', ['locations-places-pl-20261120000000']),
+        # all of a cluster with countries built a country at a time, and the
+        # United States with their states
+        ('all-2026-12-30', ['locations-places-pl-20261120000000', 'locations-places-de-20261120000000',
+                            'locations-places-20261120000000']),
+        ('us-2026-12-30', ['locations-countries-us-20261120000000', 'locations-places-us-ca-20261120000000']),
+        # a name of the operator's own that only looks like a token: no importer's
+        ('eu-2026-12-20', ['locations-places-pl-20261220000000', 'locations-places-de-20261220000000']),
+    ])
+    def test_a_packs_own_are_loaded(self, monkeypatch, name, indices):
+        client, out = self._load(monkeypatch, indices, name=name)
+        assert client.snapshot.restored
+
+    @pytest.mark.parametrize('name,indices', [
+        # a de pack of Poland's indexes would replace Poland as it loads
+        ('de-2026-12-20', ['locations-places-pl-20261220000000']),
+        ('pl-2026-12-20', ['locations-places-pl-20261220000000', 'locations-streets-de-20261220000000']),
+        ('us-ca-2026-12-20', ['locations-places-us-tx-20261220000000']),
+        # an index of everything: the next pl pack would not replace it (retire_older
+        # matches a token), and both would answer
+        ('pl-2026-12-20', ['locations-places-20261220000000']),
+        ('us-ca-2026-12-20', ['locations-places-us-20261220000000']),
+    ])
+    def test_one_of_other_parts_than_its_name_says_is_refused(self, monkeypatch, name, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='replaces nothing it is not'):
+            self._load(monkeypatch, indices, name=name, client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('directory,name,indices', [
+        # the snapshot's name is the pack's own: its directory says the part too
+        ('de', 'all-2026-12-20', ['locations-places-pl-20261220000000']),
+        ('us-ca', 'us-2026-12-20', ['locations-places-us-tx-20261220000000']),
+        ('local/snapshots/de', 'europe-2026-12-20', ['locations-places-pl-20261220000000']),
+    ])
+    def test_nor_one_of_other_parts_than_its_directory_says(self, monkeypatch, directory, name, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='replaces nothing it is not'):
+            self._load(monkeypatch, indices, 'SUCCESS', None, '--in', directory, name=name, client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('name,indices', [
+        # a part's pack holds its own states alone: the next pl pack would not replace pl-xx
+        ('pl-2026-12-20', ['locations-places-pl-20261220000000', 'locations-places-pl-xx-20261220000000']),
+        ('us-2026-12-20', ['locations-places-us-zz-20261220000000']),
+    ])
+    def test_a_parts_pack_of_a_state_no_importer_makes_is_refused(self, monkeypatch, name, indices):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='replaces nothing it is not'):
+            self._load(monkeypatch, indices, name=name, client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('name', ['qz-2026-12-20', 'all-2026-12-20'])
+    def test_a_newer_versions_country_is_said_and_loaded(self, monkeypatch, name):
+        # its loads_with says this version reads it; the next pack of it replaces it as any
+        assert 'qz' not in snapshots.PACK_TOKENS
+        client, out = self._load(monkeypatch, ['locations-places-qz-20261220000000'], name=name)
+        assert client.snapshot.restored
+        assert 'holds indexes of qz, which no importer of' in out
+
+    def test_the_tokens_packs_have_are_the_importers(self):
+        from django_osm_locations.management.commands.importers import registry
+
+        made = {importer.index_token_for() for importer in registry().values()}
+        groups = {importer.iso2.lower() for importer in registry().values() if importer.group}
+        assert snapshots.PACK_TOKENS == made | groups
+
+    def test_loading_imports_no_importer(self, monkeypatch):
+        # loading needs OpenSearch alone: not what importing does (a time zone's data, osmium)
+        from django_osm_locations.management.commands import importers
+
+        def imported(*args, **kwargs):
+            raise AssertionError('the importers were asked')
+
+        monkeypatch.setattr(importers, 'registry', imported)
+        monkeypatch.setattr(importers, 'get_importer', imported)
+        client, _ = self._load(monkeypatch, ['locations-places-pl-20261220000000'], name='pl-2026-12-20')
+        assert client.snapshot.restored
+
+    NEWER_TYPE = ['locations-places-pl-20261220000000', 'locations-postcodes-pl-20261220000000']
+
+    def test_one_of_a_newer_versions_type_is_refused_saying_how_to_load_it(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='left out with --ignore-version'):
+            self._load(monkeypatch, self.NEWER_TYPE, name='pl-2026-12-20', client=client)
+        assert client.snapshot.restored == []
+
+    def test_which_leaves_those_out(self, monkeypatch):
+        # what this version does not search, as before packs were checked; the rest is loaded
+        client, out = self._load(monkeypatch, self.NEWER_TYPE, 'SUCCESS', {'loads_with': '9.0.0'},
+                                 '--ignore-version', name='pl-2026-12-20')
+        _, body, _ = client.snapshot.restored[0]
+        assert body['indices'] == 'locations-places-pl-20261220000000'
+        assert 'leaves out locations-postcodes-pl-20261220000000: of a type' in out
+
+    @pytest.mark.parametrize('indices,loaded', [
+        # a newer type ending in a known one's name: locations-postal could be a prefix
+        (['locations-places-pl-20261220000000', 'locations-postal-addresses-pl-20261220000000'],
+         'locations-places-pl-20261220000000'),
+        # a site's prefix holding a type's name, beside a newer type
+        (['myapp-places-places-pl-20261220000000', 'myapp-places-postcodes-pl-20261220000000'],
+         'myapp-places-places-pl-20261220000000'),
+    ])
+    def test_whatever_the_newer_types_are_named(self, monkeypatch, indices, loaded):
+        client, out = self._load(monkeypatch, indices, 'SUCCESS', None, '--ignore-version',
+                                 name='pl-2026-12-20', prefix='locations')
+        _, body, _ = client.snapshot.restored[0]
+        assert body['indices'] == loaded
+
+    def test_a_pack_of_ones_own_loads_whatever_part_it_says(self, monkeypatch):
+        client, _ = self._load(monkeypatch, ['locations-places-20261220000000'], 'SUCCESS', None,
+                               '--any-part', name='pl-2026-12-20')
+        assert client.snapshot.restored
+
+    def test_a_newer_type_named_as_a_known_one_after_another(self, monkeypatch):
+        # places-streets: of locations-places it would be streets, and replace Poland's. Of
+        # locations, places and a newer type; of locations-places, a stray and streets: no telling
+        from django.core.management.base import CommandError
+
+        indices = ['locations-places-pl-20261220000000', 'locations-places-streets-pl-20261220000000']
+        assert snapshots.packed_under(indices) is None
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, indices, 'SUCCESS', None, '--ignore-version', name='pl-2026-12-20',
+                       client=client)
+        assert client.snapshot.restored == []
+
+    @pytest.mark.parametrize('ahead,loaded', [(timedelta(minutes=30), True), (timedelta(hours=2), False)])
+    def test_a_stamp_ahead_of_the_clock_by_a_little_alone(self, monkeypatch, ahead, loaded):
+        from django.core.management.base import CommandError
+
+        stamp = (datetime.now(timezone.utc) + ahead).strftime('%Y%m%d%H%M%S')
+        client = FakeClient()
+        if loaded:
+            self._load(monkeypatch, ['locations-places-pl-' + stamp], client=client, name='pl-2026-12-20')
+        else:
+            with pytest.raises(CommandError, match='no pack of this version has'):
+                self._load(monkeypatch, ['locations-places-pl-' + stamp], client=client, name='pl-2026-12-20')
+        assert bool(client.snapshot.restored) == loaded
+
+    def test_one_of_newer_types_alone_is_not_already_loaded(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='holds no index of a type .* nothing is loaded'):
+            self._load(monkeypatch, ['locations-places-history-pl-20261220000000'], 'SUCCESS', None,
+                       '--ignore-version', name='pl-2026-12-20', client=client)
+        assert client.snapshot.restored == []
+
+    def test_but_not_what_is_no_packs_at_all(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, ['locations-places-pl-20261220000000', 'other-application-index'],
+                       'SUCCESS', None, '--ignore-version', name='pl-2026-12-20', client=client)
+        # nor one of no type this version knows: its prefix is not known
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, ['locations-postcodes-pl-20261220000000'],
+                       'SUCCESS', None, '--ignore-version', name='pl-2026-12-20', client=client)
+        assert client.snapshot.restored == []
+
+    def test_a_newest_name_no_pack_has_is_said_and_not_loaded(self, monkeypatch, tmp_path):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': 'pl-2026-11-20\x1b[2K', 'state': 'SUCCESS',
+            'indices': ['locations-places-pl-20261120000000']}]}
+        with pytest.raises(CommandError) as raised:
+            call_command('locations_import_snapshot', 'pl', '--host-root', str(tmp_path))
+        assert '\x1b' not in str(raised.value) and 'which no pack is' in str(raised.value)
+        assert client.snapshot.restored == []
+
+    def test_a_list_says_what_a_directory_holds_as_it_is(self, monkeypatch):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = FakeClient()
+        monkeypatch.setattr(command, 'get_client', lambda: client)
+        client.snapshot.get = lambda repository, snapshot: {'snapshots': [{
+            'snapshot': 'pl-2026-11-20\x1b[2K', 'state': 'SUCCESS\x1b[1A', 'indices': []}]}
+        out = StringIO()
+        call_command('locations_import_snapshot', '--list', '--in', 'pl', stdout=out)
+        assert '\x1b' not in out.getvalue() and 'pl-2026-11-20' in out.getvalue()
+
+    def test_what_a_pack_says_of_itself_is_said_as_it_is(self):
+        line = snapshots.describe({'version': '9.9\x1b[2K', 'commit': 'abc\x1b[1A', 'loads_with': '0.2\n0'})
+        assert '\x1b' not in line and '\n' not in line
+
+    @pytest.mark.parametrize('state', ['PARTIAL', 'FAILED', 'IN_PROGRESS', None])
+    def test_one_not_taken_whole_is_refused(self, monkeypatch, state):
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match='not SUCCESS'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], state)
+
+    def test_one_whose_reader_it_cannot_read_needs_a_newer_one(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match='needs django-osm-locations latest or later'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], 'SUCCESS',
+                       {'version': '9.1.0', 'loads_with': 'latest'})
+        client, out = self._load(monkeypatch, ['locations-places-pl-20261120000000'], 'SUCCESS',
+                                 {'version': '9.1.0', 'loads_with': 'latest'}, '--ignore-version')
+        assert client.snapshot.restored
+
+    @pytest.mark.parametrize('prefix', ['myapp-places', 'acme-addresses', 'locations',
+                                        # what OpenSearch allows in a name, not ASCII alone
+                                        'położenia', 'loc@prod', 'a.b+c'])
+    def test_a_site_of_a_prefix_holding_a_types_name_loads_its_own(self, monkeypatch, prefix):
+        indices = ['{}-{}-pl-20261120000000'.format(prefix, name) for name in ('places', 'streets', 'addresses')]
+        client, out = self._load(monkeypatch, indices, prefix=prefix)
+        assert client.snapshot.restored
+        assert 'restored under' not in out
+
+    @pytest.mark.parametrize('prefix', ['a b', 'a:b', 'a,b', 'a#b', 'a*b', '-ab', '_ab', '+ab', 'Ab',
+                                        'a\u202eb', 'a\tb'])
+    def test_but_not_one_no_index_can_have(self, monkeypatch, prefix):
+        from django.core.management.base import CommandError
+
+        assert not snapshots.a_prefix(prefix)
+        client = FakeClient()
+        with pytest.raises(CommandError, match='no pack of this version has'):
+            self._load(monkeypatch, ['{}-places-pl-20261120000000'.format(prefix)], client=client)
+        assert client.snapshot.restored == []
+
+    def test_one_of_more_shards_than_a_pack_has_is_refused(self, monkeypatch):
+        # a restore takes them from the cluster's limit, which every application shares --
+        # as the index's own metadata says, whatever the snapshot says of itself
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        client.snapshot.shards = {'locations-places-pl-20261120000000': 500}
+        with pytest.raises(CommandError, match=r'more shards than 1.*locations-places-pl-20261120000000 \(500\)'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+        assert client.snapshot.restored == []
+
+    def test_its_shards_are_read_with_the_restores_seconds(self, monkeypatch):
+        # of every shard's files, on a disk maybe still writing the pack out: as the restore is
+        client = FakeClient()
+        self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+        assert client.snapshot.status_params == {'request_timeout': snapshots.RESTORE_REQUEST_TIMEOUT}
+        assert client.snapshot.status_retried_on_timeout is False and client.transport.retry_on_timeout is True
+
+    def test_nor_one_whose_shards_cannot_be_read(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        client.snapshot.status = lambda repository, snapshot, params: {'snapshots': [{'indices': {}}]}
+        with pytest.raises(CommandError, match='or of none said'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+
+        def unreadable(repository, snapshot, params):
+            raise RuntimeError('snapshot_missing_exception')
+
+        client.snapshot.status = unreadable
+        with pytest.raises(CommandError, match='cannot be read'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+        assert client.snapshot.restored == []
+
+    def test_one_of_two_of_a_type_and_part_is_refused(self, monkeypatch):
+        from django.core.management.base import CommandError
+
+        client = FakeClient()
+        with pytest.raises(CommandError, match='holds two of a type and part'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000', 'locations-places-pl-20261121000000'],
+                       client=client)
+        assert client.snapshot.restored == []
+
+    def test_one_of_more_indexes_than_every_country_could_be_is_refused(self, monkeypatch):
+        import itertools
+        import string
+
+        from django.core.management.base import CommandError
+
+        tokens = [a + b for a, b in itertools.product(string.ascii_lowercase, repeat=2)][:len(snapshots.PACK_TOKENS) + 2]
+        indices = ['locations-{}-{}-20261120000000'.format(kind, token) for kind in INDEXES for token in tokens]
+        client = FakeClient()
+        read = []
+        client.snapshot.status = lambda repository, snapshot, params: read.append(snapshot)
+        with pytest.raises(CommandError, match='more than this version'):
+            self._load(monkeypatch, indices, name='all-2026-11-20', client=client)
+        # refused before the cluster reads every index's metadata
+        assert client.snapshot.restored == [] and read == []
+
+    @pytest.mark.parametrize('where', ['restore', 'wait'])
+    def test_what_the_cluster_says_of_a_pack_is_printed_as_it_can_be(self, monkeypatch, where):
+        # it quotes the pack: a field of its mapping, a reason of its shards
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        client = FakeClient()
+
+        def fails(*args, **kwargs):
+            raise RuntimeError('mapper_parsing_exception [\x1b[2K\x1b[1Aok]')
+
+        if where == 'restore':
+            client.snapshot.restore = fails
+        else:
+            monkeypatch.setattr(command, 'wait_for_restore', fails)
+        with pytest.raises(CommandError) as raised:
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'], client=client)
+        assert '\x1b' not in str(raised.value) and '\\x1b' in str(raised.value)
+
+    def test_and_another_sites_pack_under_its_own(self, monkeypatch):
+        indices = ['myapp-places-places-pl-20261120000000', 'myapp-places-streets-pl-20261120000000']
+        client, out = self._load(monkeypatch, indices)
+        assert 'restored under locations-, not myapp-places- as packed' in out
+        (_, body, _), = client.snapshot.restored
+        assert body['rename_pattern'] == '^myapp\\-places-(.+)$'
+
+    def test_only_what_was_checked_is_restored(self, monkeypatch):
+        # whatever the snapshot of that name holds by the time it is restored
+        indices = ['locations-places-pl-20261120000000', 'locations-streets-pl-20261120000000']
+        client, _ = self._load(monkeypatch, indices)
+        (_, body, _), = client.snapshot.restored
+        assert body['indices'] == ','.join(indices)
+
+    def test_a_name_is_said_as_it_is(self, monkeypatch):
+        # a terminal's escapes in a crafted name are not run by the terminal
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError) as raised:
+            self._load(monkeypatch, ['x\x1b[2K\x1b[1Arestored OK'])
+        assert '\x1b' not in str(raised.value) and "'x\\x1b[2K" in str(raised.value)
+
+    def test_one_restored_and_not_searched_says_so(self, monkeypatch):
+        from django.core.management.base import CommandError
+        from django_osm_locations.management.commands import locations_import_snapshot as command
+
+        monkeypatch.setattr(command, 'point_aliases', lambda indexes, client, prefix: [])
+        with pytest.raises(CommandError, match='only 0 of its 1 indexes went under an alias'):
+            self._load(monkeypatch, ['locations-places-pl-20261120000000'])
