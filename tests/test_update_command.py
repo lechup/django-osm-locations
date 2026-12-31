@@ -660,41 +660,87 @@ class TestWhatTheImportReads:
 
     @pytest.fixture
     def states(self, data):
-        """Wyoming's and Ohio's extracts, the borders of both there; whether they are read again is the test's."""
+        """
+        Wyoming's and Ohio's extracts, the whole country's, the borders and
+        their fills; Wyoming's the borders are read again for, as _with_borders
+        decides it, out of the reading and merging, which the test may stop.
+        """
+        import os
+
+        from django_osm_locations.management.commands.importers import get_importer
         from django_osm_locations.management.commands.locations_import import Command as Import
 
-        for state in ('us-wyoming', 'us-ohio'):
-            open(Import()._get_osm_file_path(state), 'wb').close()
+        importer = Import()
+        whole, borders, fills = importer._borders_files(get_importer('us-wyoming'))
+        for path in [importer._get_osm_file_path(state) for state in ('us-wyoming', 'us-ohio')] + \
+                [whole, borders] + [fill for _, fill in fills]:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'wb').close()
+        imported = 'django_osm_locations.management.commands.locations_import'
         with mock.patch('{}.ImportCommand._files_read'.format(UPDATE), return_value=[]), \
                 mock.patch('{}.ImportCommand._borders_stale'.format(UPDATE),
                            side_effect=lambda whole, borders, fills, main, sorted_main=False:
                            main.endswith('wyoming-latest.osm.pbf')), \
+                mock.patch('{}.ImportCommand._download'.format(UPDATE), side_effect=AssertionError('downloaded')), \
+                mock.patch('{}.relations_extract'.format(imported), return_value=(0, [])) as reading, \
+                mock.patch('{}.merge_extracts'.format(imported), return_value=0), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)), \
                 mock.patch('{}.call_command'.format(UPDATE)):
-            yield
+            yield reading
 
     def test_borders_read_again_put_every_state_behind(self, data, replication, headers, states):
         """
         Every state is merged with them: Colorado's line had the old relations,
         and was up to date. Said before they are written: a run killed in the
-        merge after them said nothing, and the next saw them unchanged.
+        reading of them said nothing, and the next saw them unchanged.
         """
-        with mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE),
-                        side_effect=RuntimeError('the disk is full')), \
-                mock.patch('{}.Command._reimport'.format(UPDATE)):
-            with pytest.raises(RuntimeError, match='the disk is full'):
-                run('us-wyoming')
+        states.side_effect = RuntimeError('the disk is full')
+        with pytest.raises(RuntimeError, match='the disk is full'):
+            run('us-wyoming')
         phases = self.phases(data)
         assert phases['us-colorado'] == phases['us-wyoming'] == 'diffs'
 
     def test_one_behind_again_by_what_came_after_its_import_keeps_its_file(self, data, replication, headers,
                                                                              states):
         """Ohio imported, then Wyoming's borders read again: Ohio's rows are of the old ones."""
-        with mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE), return_value='/m.osm.pbf'), \
-                mock.patch('{}.Command._reimport'.format(UPDATE)):
-            output = run('us-ohio', 'us-wyoming')
+        output = run('us-ohio', 'us-wyoming')
         phases = self.phases(data)
         assert phases['us-ohio'] == 'diffs' and 'us-wyoming' not in phases
-        assert 'us-ohio is behind again, by what came after its import: run this again for it' in output
+        assert 'us-ohio is behind again, by what this run brought after its turn: run this again for it' in output
+
+    def test_one_up_to_date_when_weighed_and_behind_since_is_said(self, data, replication, headers, states):
+        """Ohio had nothing to download, and was told nothing of the borders read for Wyoming."""
+        _, utils = replication
+        utils.get_replication_header.side_effect = lambda path: FakeHeader(
+            sequence=118 if 'ohio' in str(path) else 100)
+        output = run('us-ohio', 'us-wyoming')
+        assert 'already up to date' in output
+        assert self.phases(data)['us-ohio'] == 'diffs'
+        assert 'us-ohio is behind again, by what this run brought after its turn' in output
+
+    def test_locations_import_marks_the_others_reading_what_it_downloads_again(self, data):
+        """locations_import --update san-marino, as an update said: Italy's and the Vatican's rows are of the old one."""
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        importer = Import()
+        italy = importer._get_osm_file_path('italy')
+        with mock.patch.object(Import, '_download') as download:
+            importer._replacing('https://example.invalid/italy', italy, 'san-marino')
+            assert self.phases(data) == {}  # downloaded the first time: nobody read it here
+            open(italy, 'wb').close()
+            importer._replacing('https://example.invalid/italy', italy, 'san-marino')
+        assert download.call_count == 2
+        assert self.phases(data) == {'italy': 'diffs', 'vatican': 'diffs'}
+
+    def test_locations_import_reading_the_borders_again_marks_the_other_parts(self, data, states):
+        from django_osm_locations.management.commands.importers import get_importer
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        importer = Import()
+        main = importer._get_osm_file_path('us-wyoming')
+        importer._with_borders('us-wyoming', get_importer('us-wyoming'), main)
+        phases = self.phases(data)
+        assert phases['us-ohio'] == 'diffs' and 'us-wyoming' not in phases
 
     def test_a_country_read_from_anothers_extract_gets_its_row(self, data):
         """The Vatican, marked by Italy's update, has no row in a database of Italy alone."""

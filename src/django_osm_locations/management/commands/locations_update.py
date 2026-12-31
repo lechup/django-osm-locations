@@ -115,12 +115,13 @@ class Command(BaseCommand):
         # how far behind each is, and what its import will read, of every
         # country before anything is downloaded: one that would stop does so
         # before the hours of another's import
-        plans = []
+        plans, current = [], []
         for country in countries:
             behind = self._behind(importer_command, utils, ReplicationServer, country)
             phase = self._phase(importer_command, country)
             if not behind and phase is None:
                 self.stdout.write('  already up to date')
+                current.append(country)
                 continue
             if phase == IMPORTED:
                 self.stdout.write('  its last update stopped after its import: clipped and recalculated now')
@@ -193,14 +194,9 @@ class Command(BaseCommand):
                     # behind since it was weighed: another's diffs brought its extract
                     self._ensure_registers(country)
                     ensured.add(country)
-                # a part's borders, read again, are every part's: those are
-                # behind from then, and said before they are written
-                if self._borders_read_again(importer_command, country):
-                    for part in self._parts_reading(country):
-                        self._mark(importer_command, part, DIFFS,
-                                   'the borders read again by the update of {}'.format(country))
                 # what the import reads: the cut, or the merge, made again of
-                # the newer extracts
+                # the newer extracts -- and a part's borders read again, which
+                # marks the other parts behind (_with_borders)
                 to_read = importer_command._osm_file_to_read(country)
                 self._reimport(country, to_read, show_progress=ImportCommand.show_progress(options))
                 # stopped from here, a run does the clip and the recalculation alone
@@ -211,6 +207,13 @@ class Command(BaseCommand):
                 raise
             # those imported are finished below, and the stop said after
             stopped = error
+        finally:
+            # one up to date when weighed, or imported, and behind since -- by
+            # another's diffs, by the borders read again for another -- is said
+            for country in current + updated:
+                if self._phase(importer_command, country) == DIFFS:
+                    self.stdout.write('{} is behind again, by what this run brought after its turn: run this '
+                                      'again for it'.format(country))
 
         if not updated:
             return
@@ -239,9 +242,6 @@ class Command(BaseCommand):
             if self._phase(importer_command, country) == IMPORTED:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(self._unfinished(importer_command, country))
-            else:
-                self.stdout.write('{} is behind again, by what came after its import: run this again for it'.format(
-                    country))
         if stopped is not None:
             raise CommandError(
                 '{}\n{} {} updated, clipped and recalculated, and the search was not rebuilt: run this '
@@ -328,19 +328,15 @@ class Command(BaseCommand):
             cls._mark(importer_command, country, IMPORTED, 'imported by locations_import')
 
     @classmethod
+    def behind(cls, importer_command, countries, note):
+        """``countries`` marked behind: what their import reads is newer than their rows."""
+        for country in countries:
+            cls._mark(importer_command, country, DIFFS, note)
+
+    @classmethod
     def _mark(cls, importer_command, country, phase, note):
         with open(cls._unfinished(importer_command, country), 'w') as handle:
             handle.write('{} {} {}\n'.format(phase, datetime.now(timezone.utc).isoformat(timespec='seconds'), note))
-
-    @staticmethod
-    def _borders_read_again(importer_command, country):
-        """Whether the import of ``country`` reads its part's borders again, as _with_borders decides it."""
-        importer = get_importer(country)
-        if not importer.borders_from:
-            return False
-        whole, borders, fills = importer_command._borders_files(importer)
-        return not os.path.exists(borders) or importer_command._borders_stale(
-            whole, borders, [local for _, local in fills], importer_command._get_osm_file_path(country))
 
     @staticmethod
     def _parts_reading(country):

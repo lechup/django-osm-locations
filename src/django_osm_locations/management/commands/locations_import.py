@@ -111,7 +111,21 @@ class Command(BaseCommand):
         return self._extract_url(get_importer(country).geofabrik_path, self._extract_name(country))
 
     def _download_osm_file(self, country):
-        return self._download(self._get_osm_url(country), self._get_osm_file_path(country))
+        return self._replacing(self._get_osm_url(country), self._get_osm_file_path(country), country)
+
+    def _replacing(self, url, path, country):
+        """
+        ``path`` downloaded, for ``country``: where it is there already, every
+        other country whose import reads it -- Italy's extract is San
+        Marino's and the Vatican's -- is marked behind first, as the update
+        marks those its diffs reach (see locations_update).
+        """
+        if os.path.exists(path):
+            from .locations_update import Command as Update
+
+            Update.behind(self, Update._readers(self, path, country)[1:],
+                          '{} downloaded again for {}'.format(os.path.basename(path), country))
+        return self._download(url, path)
 
     def _extra_extracts(self, country):
         """``(url, local path)`` of every further extract the country needs."""
@@ -147,7 +161,7 @@ class Command(BaseCommand):
             return main
         for url, path in extras:
             if not os.path.exists(path) or update:
-                self._download(url, path)
+                self._replacing(url, path, country)
         sources = [main] + [path for _, path in extras]
         merged = self._merged_osm_file_path(country)
         if is_stale(merged, sources):
@@ -222,12 +236,19 @@ class Command(BaseCommand):
         for url, local in fill_files:
             if not os.path.exists(local) or update:
                 os.makedirs(os.path.dirname(local), exist_ok=True)
-                self._download(url, local)
+                self._replacing(url, local, country)
             fills.append(local)
         rebuild = rebuild or self._borders_stale(whole, borders, fills, main)
         if rebuild:
             if not os.path.exists(whole) or update:
-                self._download(self._extract_url(path, name), whole)
+                self._replacing(self._extract_url(path, name), whole, country)
+            if os.path.exists(borders):
+                # every part is merged with them: the others' rows are of the
+                # old ones from now, said before they are written
+                from .locations_update import Command as Update
+
+                Update.behind(self, Update._parts_reading(country),
+                              'the borders read again for {}'.format(country))
             print("Reading the borders out of %s ..." % os.path.basename(whole))
             written, missing = relations_extract(whole, borders, importer.is_border_relation,
                                                  fill_from=fills)
