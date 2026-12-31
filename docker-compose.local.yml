@@ -19,7 +19,9 @@ services:
       POSTGRES_USER: locations
       POSTGRES_PASSWORD: locations
     ports:
-      - "${LOCATIONS_LOCAL_DB_PORT:-55433}:5432"
+      # this machine's alone: user and password are fixed, the user a
+      # superuser (LOCATIONS_BIND=0.0.0.0 publishes it on every IPv4 interface)
+      - "${LOCATIONS_BIND:-127.0.0.1}:${LOCATIONS_LOCAL_DB_PORT:-55433}:5432"
     volumes:
       - postgis-data:/var/lib/postgresql/data
     # Tuned for bulk loading rather than for a busy server. synchronous_commit
@@ -91,7 +93,9 @@ services:
       # consumer restoring a published index has to configure too.
       path.repo: /snapshots
     ports:
-      - "${LOCATIONS_LOCAL_OPENSEARCH_PORT:-59201}:9200"
+      # this machine's alone: its security plugin is off, so anyone who
+      # reaches it can read or delete every index and snapshot
+      - "${LOCATIONS_BIND:-127.0.0.1}:${LOCATIONS_LOCAL_OPENSEARCH_PORT:-59201}:9200"
     volumes:
       - opensearch-data:/usr/share/opensearch/data
       # A bind mount rather than a named volume: the point of a snapshot is

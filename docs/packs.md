@@ -355,8 +355,8 @@ with this one — and the checks start from an empty directory, as
 
 ```bash
 make local-up                                                  # country-db stopped its OpenSearch
-loaded=$(curl -s 'localhost:59201/_cat/indices/locations-*?h=index' | paste -sd, -)
-[ -n "$loaded" ] && curl -s -XDELETE "localhost:59201/$loaded"     # nothing else loaded
+loaded=$(curl -s '127.0.0.1:59201/_cat/indices/locations-*?h=index' | paste -sd, -)
+[ -n "$loaded" ] && curl -s -XDELETE "127.0.0.1:59201/$loaded"     # nothing else loaded
 rm -rf check/pl && mkdir -p check/pl/geo
 rm -rf local/snapshots/pl                                      # the old pack, downloaded as above
 cat downloads/pl-2026-12-17/pl-2026-12-17.tar.gz.part* | tar -xzf - -C local/snapshots

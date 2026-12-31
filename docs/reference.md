@@ -7,7 +7,7 @@ needs one, as the last column says.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `LOCATIONS_OPENSEARCH_HOSTS` | `["http://localhost:9200"]` | the cluster, as opensearch-py takes it; needed for search, the API, indexing and packs |
+| `LOCATIONS_OPENSEARCH_HOSTS` | `["http://127.0.0.1:9200"]` | the cluster, as opensearch-py takes it; needed for search, the API, indexing and packs |
 | `LOCATIONS_OPENSEARCH_INDEX_PREFIX` | `"locations"` | the start of every alias and index name; two sites on one cluster set different ones (see [Several sites](packs.md#several-sites-one-cluster)) |
 | `LOCATIONS_OPENSEARCH_CLIENT_KWARGS` | `{}` | further arguments to the OpenSearch client — credentials, TLS, timeouts — over its defaults of `timeout=30`, `retry_on_timeout=True`, `max_retries=3` |
 | `LOCATIONS_SEARCH_TIMEOUT` | `"2s"` | the time limit of each search request the API sends; one that runs out answers with what it found; `None` for no limit |

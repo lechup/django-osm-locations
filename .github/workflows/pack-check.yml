@@ -36,8 +36,9 @@ jobs:
         env:
           POSTGRES_USER: locations
           POSTGRES_PASSWORD: locations
+        # this runner's alone, as the stacks': the credentials are fixed
         ports:
-          - 55433:5432
+          - 127.0.0.1:55433:5432
         options: >-
           --health-cmd "pg_isready -U locations"
           --health-interval 2s --health-timeout 3s --health-retries 30
@@ -91,12 +92,12 @@ jobs:
         # as docker-compose.local.yml runs it; its indexes on /, the
         # unpacked snapshots on /mnt
         run: |
-          docker run -d --name opensearch -p 59201:9200 \
+          docker run -d --name opensearch -p 127.0.0.1:59201:9200 \
             -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true \
             -e DISABLE_INSTALL_DEMO_CONFIG=true -e "OPENSEARCH_JAVA_OPTS=-Xms3g -Xmx3g" \
             -e path.repo=/snapshots --ulimit nofile=65536:65536 \
             -v /mnt/snapshots:/snapshots opensearchproject/opensearch:2.18.0
-          timeout 300 bash -c 'until curl -fsS http://localhost:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
+          timeout 300 bash -c 'until curl -fsS http://127.0.0.1:59201/_cluster/health >/dev/null 2>&1; do sleep 5; done'
       - name: The old pack, then the new one
         # the token for the releases' downloads, which the script hands to gh
         env:

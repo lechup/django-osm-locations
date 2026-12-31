@@ -43,7 +43,68 @@ imports:
 | local | `docker-compose.local.yml` | 55433, 8 GB limit | 59201, 3 GB heap, `path.repo` `/snapshots` from `local/snapshots` | real imports, packs and the demo |
 
 Both use `postgis/postgis:16-3.4` and `opensearchproject/opensearch:2.18.0`,
-with OpenSearch's security plugin off.
+with OpenSearch's security plugin off, and publish their ports on 127.0.0.1
+alone: PostgreSQL's user and password are fixed (`locations`, a superuser)
+and OpenSearch asks for none, so anyone who reached them could read, change
+or delete every database, index and snapshot -- and Docker's publishing goes
+around the host's firewall. That keeps the network out, not this machine:
+its other users, and a page in a browser on it -- by DNS rebinding, since
+OpenSearch does not check the `Host` it is asked by -- still reach them. On a
+machine of several users, or browsing the web while the stack runs, stop it
+when it is not needed (`make local-stop`, and `make test-down` for the test
+stack). Its security plugin is off: on, it
+needs certificates or a demo admin password, and https and credentials in
+`OPENSEARCH` and `LOCATIONS_OPENSEARCH_CLIENT_KWARGS`, none of which the
+stack sets up.
+`LOCATIONS_BIND=0.0.0.0` publishes them on every
+IPv4 interface (the short form of before published on IPv6 too, which
+nothing does now), for a machine where nobody else is on the network -- both stacks
+at once, the test stack too whenever it is next brought up. Put it in the
+checkout's `.env` (ignored by git, read by every compose command run there),
+not in one shell's environment: an `up` that sees another value than the
+container was made with -- the queue's unit, another terminal -- recreates
+it, and restarts it under whatever was running. The local stack is every
+checkout's (below), so the same value goes in the `.env` of every checkout
+that brings it up -- a worktree has none of its own until it is copied there:
+`cp ../locations/.env .`.
+
+A container keeps the binding it was created with: `restart`, `start` and
+`docker start` leave one made before this on every interface. The first
+`docker compose ... up` after it recreates both containers of a stack, which
+restarts them (the data is in volumes, and stays) -- and nearly every `make`
+target runs `local-up` first, `make country-db` `up -d postgis`. So bring the
+local stack up once when no import, reindex or queue is running, and look:
+
+```bash
+docker compose -f docker-compose.local.yml up -d
+docker port locations-local-postgis-1      # 5432/tcp -> 127.0.0.1:55433
+docker port locations-local-opensearch-1   # 9200/tcp -> 127.0.0.1:59201
+```
+
+The local stack's project name is fixed (`locations-local`), so every
+checkout brings up the same containers: one of a commit before this --
+another worktree, an old branch -- that runs `up` (`make shell`, `make
+dbshell`, `make country-db`) recreates them on every interface again, and
+restarts them. Bring it up only from checkouts that have this. The test
+stack's project is named after the checkout's directory (`locations` here,
+so `locations-postgis-1`) unless `-p` or `COMPOSE_PROJECT_NAME` named it
+otherwise: each checkout has its own, on the same ports.
+
+127.0.0.1 is only what Docker publishes on the host. Docker Engine before 28
+(the docker.io of many distributions) let a machine of the same network
+route to a container's own address on its bridge past that; Docker 28 or
+later closes it (`docker version`). With an older engine keep the machine
+off networks you do not trust, or add a rule of Docker's
+[packet filtering](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
+for each stack's network -- a subnet Docker gives again, to another
+project's network too, whenever a `down` removes it -- or upgrade.
+
+The scripts and the examples reach OpenSearch at `127.0.0.1`, not
+`localhost`: curl tries `::1` first, which Docker no longer holds, and
+another program listening there -- an ssh tunnel to a server's cluster --
+would get their requests, the deletes too. A copy of a script made before
+this, one a long run of its own reads, still says `localhost`: copy it
+again before the stack is made again on 127.0.0.1.
 
 ```bash
 make local-up                      # persistent PostGIS + OpenSearch

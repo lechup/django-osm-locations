@@ -79,7 +79,7 @@ DATABASES = {
     }
 }
 
-LOCATIONS_OPENSEARCH_HOSTS = ["http://localhost:9200"]
+LOCATIONS_OPENSEARCH_HOSTS = ["http://127.0.0.1:9200"]
 ```
 
 ```python
@@ -116,6 +116,21 @@ docker run -d --name opensearch -p 127.0.0.1:9200:9200 \
     -e path.repo=/snapshots -v /srv/snapshots:/snapshots \
     opensearchproject/opensearch:2.18.0
 ```
+
+With its security plugin off, whoever reaches it can read or delete every
+index: 127.0.0.1 keeps the network out, not this machine's other users, nor a
+page in a browser here -- by DNS rebinding, since OpenSearch does not check
+the `Host` it is asked by. And on Docker before 28 (the docker.io of many
+distributions) it keeps out only what goes through the port: a host on the
+same network can route to the container's own address. Docker 28 or later
+closes that; with an older one keep the trial off networks you do not trust,
+or add a rule of Docker's
+[packet filtering](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
+for the container's address, checked again at every start -- its address on
+the default bridge is given again each time.
+
+Stop the trial cluster when it is not needed (`docker stop opensearch`); one
+that stays needs its security plugin on.
 
 Download the pack, check it, unpack it, and load it:
 

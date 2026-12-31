@@ -30,8 +30,9 @@ jobs:
           POSTGRES_DB: locations_test
           POSTGRES_USER: locations
           POSTGRES_PASSWORD: locations
+        # this runner's alone, as the stacks': the credentials are fixed
         ports:
-          - 55432:5432
+          - 127.0.0.1:55432:5432
         options: >-
           --health-cmd "pg_isready -U locations -d locations_test"
           --health-interval 2s --health-timeout 3s --health-retries 30
@@ -45,7 +46,7 @@ jobs:
           bootstrap.memory_lock: "false"
           path.repo: /tmp/snapshots
         ports:
-          - 59200:9200
+          - 127.0.0.1:59200:9200
         options: >-
           --ulimit nofile=65536:65536
           --health-cmd "curl -fsS http://localhost:9200/_cluster/health || exit 1"

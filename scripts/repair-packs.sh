@@ -17,7 +17,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-OPENSEARCH=${OPENSEARCH:-http://localhost:59201}
+OPENSEARCH=${OPENSEARCH:-http://127.0.0.1:59201}
 export PYTHON=${PYTHON:-.venv/bin/python}
 export DJANGO_SETTINGS_MODULE=${DJANGO_SETTINGS_MODULE:-local.settings}
 # nothing here reads the database, but Django opens one: any that exists will do
