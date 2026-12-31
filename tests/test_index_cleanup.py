@@ -296,6 +296,23 @@ class TestRollback:
         fake.client.indices = FakeAliasIndices(self.PL + self.DK, [self.PL[-1], self.DK[-1]], unfinished)
         return fake
 
+    def test_a_cluster_that_will_not_say_does_not_stop_a_rollback(self):
+        """As before builds said so: the one request a rollback does not need."""
+        fake = self.fake(unfinished=[self.PL[1]])
+
+        def slow(index, params=None):
+            raise ConnectionError('Read timed out')
+
+        fake.client.indices.get_mapping = slow
+        err = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', '--rollback', '--country', 'pl', '--apply',
+                         stdout=StringIO(), stderr=err)
+        assert sorted(fake.client.indices.live) == sorted([self.PL[1], self.DK[-1]])
+        assert 'each is taken as done' in err.getvalue()
+
     def test_a_rollback_passes_over_an_unfinished_build(self):
         fake = self.fake(unfinished=[self.PL[1]])
         self.run(fake, '--rollback', '--country', 'pl', '--apply')

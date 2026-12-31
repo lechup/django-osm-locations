@@ -393,14 +393,19 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             def delete(self):
                 deleted.append(self.index_name)
 
+            def still_sending(self):
+                return Built.sending
+
             def mark_built(self, documents):
                 if Built.busy:
                     raise ConnectionError('Read timed out')
                 marked.append((self.index_name, documents))
 
-        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=(), busy=False):
+        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=(), busy=False,
+               sending=False):
             Built.after = after
             Built.busy = busy
+            Built.sending = sending
             built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
             for each in built:
                 if each.index.name in short:
@@ -432,13 +437,27 @@ class TestTheLastCheckIsOfWhatWasBuilt:
         assert run.marked == [('locations-streets-20261224000000', 5)]
         assert run.deleted == []
 
-    def test_one_that_cannot_say_so_is_promoted_all_the_same(self, run, capsys):
-        """Days of building are not lost for a timeout of the one request that says so."""
-        assert run(None, busy=True) == ['streets', 'places']
+    def test_one_that_cannot_say_so_is_promoted_and_the_run_fails(self, run):
+        """
+        Days of building are not lost for a timeout of the one request that
+        says so; and the run fails, so country-db.sh exports nothing before it is said.
+        """
+        from django.core.management import CommandError
+
+        with pytest.raises(CommandError) as stopped:
+            run(None, busy=True)
+        assert run.promoted == ['streets', 'places']
         assert run.marked == []
-        assert 'is whole, and could not say so in its mapping (ConnectionError: Read timed out); ' \
-               'once the cluster answers: locations_index_cleanup --mark-built ' \
-               'locations-streets-20261224000000' in capsys.readouterr().err
+        assert 'Reindex incomplete' in str(stopped.value)
+        assert 'locations-streets-20261224000000 is whole, and could not say so in its mapping ' \
+               '(ConnectionError: Read timed out); once the cluster answers: locations_index_cleanup ' \
+               '--mark-built locations-streets-20261224000000' in str(stopped.value)
+
+    def test_one_whose_senders_write_still_is_left(self, run):
+        """Deleted, a late bulk would make it again: its own mapping, and no marker."""
+        with pytest.raises(ConnectionError, match='bulk'):
+            run(None, crash=('places',), sending=True)
+        assert run.deleted == []
 
     def test_a_build_that_raises_is_deleted(self, run):
         """Half built, it would be the newest of its country: what a rollback or --forward took."""

@@ -376,10 +376,12 @@ being written still, or stopped and not built again; never removed),
 *rollback* (the newest `--keep` superseded ones, 1 by default) and *stale*
 (the rest). Neither unfinished nor building is ever a rollback, nor what
 `--forward` promotes; `--delete --delete-unfinished` removes the unfinished.
-An index built before 0.4.28, which says nothing, is taken as done. A whole
-build that could not say so, the cluster too busy to answer, is promoted all
-the same, and the reindex prints `locations_index_cleanup --mark-built
-<index>`, which says it once checked.
+An index built before 0.4.28, which says nothing, is taken as done, and so is
+every index where the cluster will not say: a rollback is not stopped by it. A
+whole build that could not say so, the cluster too busy to answer, is promoted
+all the same; the reindex fails at its end, naming `locations_index_cleanup
+--mark-built <index>`, which says it once checked, and the export refuses a
+build that never said so.
 
 ```bash
 python manage.py locations_index_cleanup --list       # every index, its size and status

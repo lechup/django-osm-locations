@@ -157,8 +157,8 @@ class TestHistory:
                                     new_history=True)
         assert [line['pack'] for line in new] == ['pl-2026-12-08']
 
-    def test_the_release_s_own_comes_before_the_local_copy(self, index):
-        """The local copy is read only where the release has none: an older one is no history."""
+    def test_the_release_s_own_first_and_what_only_the_copy_here_has(self, index):
+        """An upload that failed before --clobber deleted the old asset: the newest line is here alone."""
         rel = release('pl-2026-12-08')
         packs_release = {'tag_name': 'packs', 'assets': [
             {'name': 'history.jsonl', 'browser_download_url': 'https://dl/history'}]}
@@ -166,7 +166,7 @@ class TestHistory:
         fetched = {'https://dl/history': json.dumps(self.line(index, 'pl-2026-11-26')) + '\n'}
         _, history = index.with_history(index.build(releases, VERSIONS), releases, fetch=fetched.__getitem__,
                                         local=[self.line(index, 'pl-2026-11-17')])
-        assert [line['pack'] for line in history] == ['pl-2026-11-26', 'pl-2026-12-08']
+        assert [line['pack'] for line in history] == ['pl-2026-11-26', 'pl-2026-11-17', 'pl-2026-12-08']
 
     def test_the_command_stops_before_it_writes_anything(self, index, monkeypatch, tmp_path):
         rel = release('pl-2026-12-08')

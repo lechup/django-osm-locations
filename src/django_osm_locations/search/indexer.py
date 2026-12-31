@@ -81,7 +81,8 @@ def unfinished(names, client):
     # takes up to 4 kB of; and one deleted since it was listed is passed over
     for start in range(0, len(names), 40):
         found.update(client.indices.get_mapping(index=','.join(names[start:start + 40]),
-                                                params={'ignore_unavailable': 'true'}))
+                                                params={'ignore_unavailable': 'true',
+                                                        'request_timeout': MARK_TIMEOUT}))
     return {name for name, mapping in found.items()
             if ((mapping.get('mappings') or {}).get('_meta') or {}).get(BUILT, {}).get('complete') is False}
 
@@ -290,6 +291,7 @@ class Reindexer:
 
         threads = [threading.Thread(target=sender, name='bulk-{}'.format(n), daemon=True)
                    for n in range(self.bulk_threads)]
+        self.senders = threads
         for thread in threads:
             thread.start()
         try:
@@ -506,6 +508,10 @@ class Reindexer:
             found.append('{}: {} documents served, {} from this database'.format(
                 ', '.join(sorted(counted)), served, documents))
         return found
+
+    def still_sending(self):
+        """Whether a bulk sender of this run is writing still: a second Ctrl-C cut its join short."""
+        return any(thread.is_alive() for thread in getattr(self, 'senders', ()))
 
     def delete(self):
         """Delete the index this run built: one refused, never one served."""

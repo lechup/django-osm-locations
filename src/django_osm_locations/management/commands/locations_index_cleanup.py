@@ -235,7 +235,7 @@ class Command(BaseCommand):
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
             existing = reindexer.existing_indexes()
             rows = plan(existing, reindexer.aliased_indexes(), stem, options['keep'],
-                        unfinished(existing, reindexer.client))
+                        self._unfinished(reindexer, existing))
             if country:
                 rows = [row for row in rows if row[1] == country]
             if not rows:
@@ -281,6 +281,21 @@ class Command(BaseCommand):
             self.stdout.write('{} building, never removed: being written, or stopped and not built again '
                               'since.'.format(totals[BUILDING]))
 
+    def _unfinished(self, reindexer, existing):
+        """
+        Which builds never finished; where the cluster will not say, none, as
+        before builds said so: a rollback in an emergency is not stopped by
+        the one request it does not need.
+        """
+        try:
+            return unfinished(existing, reindexer.client)
+        except Exception as error:
+            self.stderr.write(self.style.WARNING(
+                'Could not read which {} builds finished ({}: {}): each is taken as done, as '
+                'before 0.4.28. Look at what is switched to before --apply.'.format(
+                    reindexer.index.name, type(error).__name__, error)))
+            return set()
+
     def _mark_built(self, selected, name):
         """Say of ``name``, a build of one of the types and unfinished, that it is whole."""
         for reindexer in selected:
@@ -304,7 +319,7 @@ class Command(BaseCommand):
             stem = '{}-{}-'.format(reindexer.prefix, reindexer.index.name)
             existing = reindexer.existing_indexes()
             rows = [row for row in plan(existing, reindexer.aliased_indexes(), stem, 1,
-                                        unfinished(existing, reindexer.client))
+                                        self._unfinished(reindexer, existing))
                     if row[1] == country]
             found = swap(rows, forward)
             self.stdout.write(self.style.MIGRATE_HEADING(reindexer.index.name))

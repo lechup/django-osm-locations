@@ -282,20 +282,22 @@ def with_history(packs, releases, seed=(), fetch=fetch_url, new_history=False, l
     (packs with their quality summary, the history): the history on the index
     release, with ``seed`` and every pack listed now merged into it.
 
-    Where the index release has no history -- an upload that failed after
-    --clobber deleted it, or the release itself deleted -- it starts from
-    ``local``, the copy this wrote last time. An index release with neither
-    is NoHistory, unless ``seed`` holds a copy or ``new_history`` says to
-    start one: a history of today's packs alone would lose every deleted
-    pack's line, its only record.
+    ``local``, the copy this wrote last time, is merged in too: where the
+    index release has no history -- an upload that failed after --clobber
+    deleted it, or the release itself deleted -- it is where the history
+    starts, and a line an upload never took up is in it alone. An index
+    release with neither is NoHistory, unless ``seed`` holds a copy or
+    ``new_history`` says to start one: a history of today's packs alone
+    would lose every deleted pack's line, its only record.
     """
     index = next((r for r in releases if r.get('tag_name') == INDEX_TAG), None)
     url = asset_url(index, HISTORY_ASSET)
     if index is not None and url is None and not local and not seed and not new_history:
         raise NoHistory('the {} release has no {}, nor is there a copy here: pass --history-seed <a copy>, '
                         'or --new-history to start one'.format(INDEX_TAG, HISTORY_ASSET))
-    # with no index release at all -- deleted by hand -- the copy here is the history too
-    history = read_history(fetch(url)) if url else [dict(line) for line in local]
+    history = read_history(fetch(url)) if url else []
+    # and the copy here merged in, always: a line an upload never took up is in it alone
+    merge_history(history, local)
     merge_history(history, seed)
     qualities = gather_quality(packs, releases, fetch)
     merge_history(history, [history_line(p, qualities.get(p['pack']),

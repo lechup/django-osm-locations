@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from ...registries import exported_registries
 from ...search.client import get_client, get_index_prefix
+from ...search.indexer import unfinished
 from ...search.snapshots import (
     DEFAULT_REPOSITORY_PATH,
     _pack_shape,
@@ -84,6 +85,13 @@ class Command(BaseCommand):
                 "The indexes of {} are not named as a pack's of the prefix {} -- {} -- so "
                 'locations_import_snapshot would refuse it, or load it under another.'.format(
                     country or 'every country', prefix, ', '.join(odd or indexes)))
+        # a build that never said it was done, packed, is unfinished in
+        # every cluster it is loaded into: no rollback, and removable
+        broken = sorted(unfinished(indexes, client))
+        if broken:
+            raise CommandError(
+                '{} never said its build was done. Rebuild it, or, a whole build that could not say '
+                'so, locations_index_cleanup --mark-built it once checked.'.format(', '.join(broken)))
         again = twice(indexes, prefix)
         if again:
             raise CommandError(
