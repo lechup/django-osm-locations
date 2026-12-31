@@ -548,6 +548,25 @@ class TestWhatTheImportReads:
         assert [call.args[0] for call in chained.call_args_list] == ['locations_recalculate_all']
         assert [path.name.split('.')[0] for path in data.glob('*.update-unfinished')] == ['malta']
 
+    def test_a_stop_before_a_failed_recalculation_is_said_too(self, data, replication, headers):
+        """The first stop was lost behind the second."""
+        (data / 'isle-of-man-latest.osm.pbf').write_bytes(b'')
+        (data / 'malta-latest.osm.pbf').write_bytes(b'')
+
+        def reimport(country, path, show_progress=None):
+            if country == 'malta':
+                raise RuntimeError('the disk is full')
+
+        def chained(name, **kwargs):
+            raise CommandError('the database went away')
+
+        with mock.patch('{}.Command._reimport'.format(UPDATE), side_effect=reimport), \
+                mock.patch('{}.call_command'.format(UPDATE), side_effect=chained):
+            with pytest.raises(CommandError) as stopped:
+                run('isle-of-man', 'malta')
+        assert str(stopped.value) == ('the database went away\nAnd before that, the update stopped: '
+                                      'the disk is full')
+
     def test_a_state_without_the_borders_stops_before_anything(self, data, replication, headers):
         """Made, they are the whole country's extract: 11 GB downloaded in an update."""
         server, _ = replication

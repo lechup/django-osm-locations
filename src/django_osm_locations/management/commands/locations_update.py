@@ -180,17 +180,23 @@ class Command(BaseCommand):
         if not updated:
             return
 
-        # the import writes OSM's borders, the sea and all, over the clipped
-        # ones: the clip again, as after locations_import
-        if land_polygons_table():
-            # once a country: the clip of a US state is of the whole United States
-            for country in {get_importer(country).country_slug: country for country in updated}.values():
-                self.stdout.write('Clipping {} to the land ...'.format(country))
-                call_command('locations_clip_borders_to_land', country=country)
+        try:
+            # the import writes OSM's borders, the sea and all, over the clipped
+            # ones: the clip again, as after locations_import
+            if land_polygons_table():
+                # once a country: the clip of a US state is of the whole United States
+                for country in {get_importer(country).country_slug: country for country in updated}.values():
+                    self.stdout.write('Clipping {} to the land ...'.format(country))
+                    call_command('locations_clip_borders_to_land', country=country)
 
-        if not options['no_recalculate']:
-            self.stdout.write('Recalculating derived fields ...')
-            call_command('locations_recalculate_all')
+            if not options['no_recalculate']:
+                self.stdout.write('Recalculating derived fields ...')
+                call_command('locations_recalculate_all')
+        except Exception as error:
+            if stopped is None:
+                raise
+            # the stop before, said too: not lost behind this one
+            raise CommandError('{}\nAnd before that, the update stopped: {}'.format(error, stopped)) from stopped
 
         # the database holds the update, whole: run again, it is up to date
         for country in updated:
