@@ -272,7 +272,10 @@ or its recalculation failed -- leaves a file beside the extracts,
 `<country>.<database>.update-unfinished`, and run again it imports the country
 again although its extracts are up to date. The file goes once the import,
 the clip and the recalculation are done; the reindex comes after, and says
-how to go on where it stops.
+how to go on where it stops. An extract that other countries read too --
+Italy's is San Marino's and the Vatican's -- leaves the file for each of them.
+The extracts are the data directory's, and the files say how far one
+database is: keep one data directory per database you update.
 
 ```bash
 python manage.py locations_update isle-of-man --dry-run   # how far behind?

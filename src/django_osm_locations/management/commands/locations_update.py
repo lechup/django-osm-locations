@@ -9,7 +9,7 @@ from django.db import connection
 from ... import registries
 from ...utils.download import is_geofabrik
 from ...utils.extracts import SORTED, is_sorted
-from .importers import get_importer
+from .importers import get_importer, registry
 from .locations_clip_borders_to_land import land_polygons_table
 from .locations_import import Command as ImportCommand
 
@@ -176,6 +176,14 @@ class Command(BaseCommand):
             if not os.path.exists(self._unfinished(importer_command, country)):
                 # every extract behind said so, and the server had no diffs
                 continue
+            # again: newer, a part's extract may say it is sorted now, and its
+            # borders, which did not, are to be read again out of the whole country's
+            for path in importer_command._files_read(country):
+                if not os.path.exists(path):
+                    raise CommandError(
+                        'No extract at {}, and the borders of {} are to be read again out of it now '
+                        'that its extract is newer: the diffs are in, and run again once it is there '
+                        '(locations_import {} downloads it) this imports it.'.format(path, country, country))
             # what the import reads: the cut, or the merge, made again of the
             # newer extracts
             to_read = importer_command._osm_file_to_read(country)
@@ -188,7 +196,8 @@ class Command(BaseCommand):
         # the import writes OSM's borders, the sea and all, over the clipped
         # ones: the clip again, as after locations_import
         if land_polygons_table():
-            for country in updated:
+            # once a country: the clip of a US state is of the whole United States
+            for country in {get_importer(country).country_slug: country for country in updated}.values():
                 self.stdout.write('Clipping {} to the land ...'.format(country))
                 call_command('locations_clip_borders_to_land', country=country)
 
@@ -211,6 +220,19 @@ class Command(BaseCommand):
                     '{}\nThe update itself is done: the extracts and the database hold the new '
                     'data, and run again it finds nothing to download. Rebuild the search on its '
                     'own, with locations_reindex (make reindex).'.format(stopped))
+
+    @staticmethod
+    def _readers(importer_command, path, country):
+        """``country`` and every other one whose import reads the extract ``path``."""
+        found = [country]
+        for name in registry():
+            if name == country:
+                continue
+            paths = [importer_command._get_osm_file_path(name, create=False)]
+            paths += [extra for _, extra in importer_command._extra_extracts(name)]
+            if path in paths:
+                found.append(name)
+        return found
 
     @staticmethod
     def _check_the_land():
@@ -259,13 +281,15 @@ class Command(BaseCommand):
             return
 
         sequence = result[0] if isinstance(result, (tuple, list)) else result
-        # said before the extract is newer than the database
-        marker = self._unfinished(importer_command, country)
-        if not os.path.exists(marker):
-            with open(marker, 'w') as handle:
-                handle.write('{} from sequence {} of {}\n'.format(
-                    datetime.now(timezone.utc).isoformat(timespec='seconds'), header.sequence,
-                    os.path.basename(path)))
+        # said before the extract is newer than the database, of every country
+        # read from it: Italy's is San Marino's and the Vatican's too
+        for reader in self._readers(importer_command, path, country):
+            marker = self._unfinished(importer_command, reader)
+            if not os.path.exists(marker):
+                with open(marker, 'w') as handle:
+                    handle.write('{} from sequence {} of {}, by the update of {}\n'.format(
+                        datetime.now(timezone.utc).isoformat(timespec='seconds'), header.sequence,
+                        os.path.basename(path), country))
         # replace only once the new file is complete
         os.replace(outfile, path)
         self.stdout.write('  {} now at sequence {}'.format(os.path.basename(path), sequence))

@@ -416,6 +416,61 @@ class TestWhatTheImportReads:
         assert reimport.call_args.args[:2] == ('us-wyoming', '/m.osm.pbf')
         assert server.apply_diffs_to_file.call_count == 1
 
+    def test_an_extract_two_countries_read_brings_both(self, data, replication):
+        """Italy's is San Marino's and the Vatican's: the second was "already up to date"."""
+        server, utils = replication
+        (data / 'italy-latest.osm.pbf').write_bytes(b'')
+        at = {'sequence': 100}
+        utils.get_replication_header.side_effect = lambda path: FakeHeader(sequence=at['sequence'])
+
+        def apply_diffs_to_file(infile, outfile, start_id, **kwargs):
+            with open(outfile, 'wb') as handle:
+                handle.write(b'updated extract')
+            at['sequence'] = 118
+            return (118, 0)
+
+        server.apply_diffs_to_file.side_effect = apply_diffs_to_file
+        with mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE),
+                        side_effect=lambda country: '/{}-cut.osm.pbf'.format(country)), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)):
+            run('san-marino', 'vatican')
+        assert server.apply_diffs_to_file.call_count == 1
+        assert [call.args[:2] for call in reimport.call_args_list] == [
+            ('san-marino', '/san-marino-cut.osm.pbf'), ('vatican', '/vatican-cut.osm.pbf')]
+        # and Italy, not updated here, is imported on its next update
+        assert [path.name.split('.')[0] for path in data.glob('*.update-unfinished')] == ['italy']
+
+    def test_borders_that_are_to_be_read_again_once_the_extract_is_newer(self, data, replication, headers):
+        """A part's extract, newer, says it is sorted: its borders, which do not, are read again."""
+        (data / 'isle-of-man-latest.osm.pbf').write_bytes(b'')
+        with mock.patch('{}.ImportCommand._files_read'.format(UPDATE),
+                        side_effect=[[], ['/data/north-america/us-latest.osm.pbf']]), \
+                mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE)) as to_read, \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            with pytest.raises(CommandError, match='us-latest.osm.pbf, and the borders of isle-of-man'):
+                run('isle-of-man')
+        to_read.assert_not_called()
+        chained.assert_not_called()
+        assert list(data.glob('isle-of-man.*.update-unfinished'))
+
+    def test_states_are_clipped_once_their_country(self, data, replication, headers, settings):
+        """The clip of a state is of the whole United States: once for all of them."""
+        settings.LOCATIONS_LAND_POLYGONS_TABLE = 'locations_land'
+        from django_osm_locations.management.commands.locations_import import Command as Import
+
+        for state in ('us-wyoming', 'us-colorado'):
+            open(Import()._get_osm_file_path(state), 'wb').close()
+        with mock.patch('{}.ImportCommand._files_read'.format(UPDATE), return_value=[]), \
+                mock.patch('{}.ImportCommand._osm_file_to_read'.format(UPDATE), return_value='/m.osm.pbf'), \
+                mock.patch('{}.Command._check_the_land'.format(UPDATE)), \
+                mock.patch('{}.Command._reimport'.format(UPDATE)) as reimport, \
+                mock.patch('{}.call_command'.format(UPDATE)) as chained:
+            run('us-wyoming', 'us-colorado')
+        assert reimport.call_count == 2
+        clips = [call for call in chained.call_args_list if call.args[0] == 'locations_clip_borders_to_land']
+        assert len(clips) == 1
+
     def test_a_state_without_the_borders_stops_before_anything(self, data, replication, headers):
         """Made, they are the whole country's extract: 11 GB downloaded in an update."""
         server, _ = replication

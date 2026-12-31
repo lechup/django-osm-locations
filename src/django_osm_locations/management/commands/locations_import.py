@@ -97,13 +97,14 @@ class Command(BaseCommand):
         """The Geofabrik extract a country is read from: San Marino's is Italy's."""
         return get_importer(country).geofabrik_name
 
-    def _get_osm_file_path(self, country):
+    def _get_osm_file_path(self, country, create=True):
         # Outside Europe under the extract's own path: the state of Georgia
         # and the country are both georgia-latest.osm.pbf.
         path = get_importer(country).geofabrik_path
         directory = self.data_dir if path == 'europe/' else os.path.join(
             self.data_dir, path.strip('/'))
-        os.makedirs(directory, exist_ok=True)
+        if create:
+            os.makedirs(directory, exist_ok=True)
         return os.path.join(directory, self._get_osm_file_name(self._extract_name(country)))
 
     def _get_osm_url(self, country):
