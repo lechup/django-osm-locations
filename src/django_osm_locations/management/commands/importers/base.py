@@ -628,14 +628,13 @@ class BaseImporter(object):
         self._merge_places()
 
         # remove duplicates from locations below places eg:
-        # districts drawn as two relations, and streets (one street can be
-        # saved as more than one line in OSM)
-        places = self.country.places.not_merged().exclude(border=None)
-        self._merge_district_borders(places)
-        places_count = places.count()
+        # streets (one street can be saved as more than one line in OSM)
+        places = self.country.places.not_merged().exclude(border=None).iterator()
+        places_count = self.country.places.not_merged().exclude(border=None).count()
         joined = []
-        for place in progress(places.iterator(), total=places_count,
+        for place in progress(places, total=places_count,
                 desc='Doing merge of Places...', leave=False):
+            self._merge_place_subareas(place)
             joined += self._merge_place_streets(place) or []
         self._centre_joined_streets(joined)
 
@@ -1484,51 +1483,36 @@ class BaseImporter(object):
             self._is_node_placesubarea(osm_id, tags, coords),
         ])
 
-    #: Each administrative district and the place it is in: the smallest
-    #: of ``%s`` whose border holds its centre.
-    SQL_FOR_DISTRICT_BORDERS_IN_A_PLACE = """
-        SELECT DISTINCT ON (s.id) s.id, s.name, p.id
-        FROM "locations_placesubarea" s
-        JOIN "locations_place" p ON p.border && s.center AND ST_Intersects(p.border, s.center)
-        WHERE s.admin_level IS NOT NULL AND s.border IS NOT NULL AND p.id = ANY(%s)
-        ORDER BY s.id, ST_Area(p.border), p.id
-    """
+    @classmethod
+    def _get_duplicated_placesubarea_names(cls, place):
+        # administrative borders only: a district drawn as a point or as an
+        # area of its own is folded into the border it repeats by
+        # _merge_district_points. In the place's border, not its box: a box
+        # reaches over the neighbours, and two of theirs called Centrum were one
+        return place.subareas_within_border.exclude(border=None).exclude(admin_level=None).values('name').annotate(
+            Count('name')).filter(name__count__gt=1).values_list(
+            'name',
+            flat=True
+        ).order_by()
 
     @classmethod
-    def _merge_district_borders(cls, places):
-        """
-        Join the administrative districts of one name in a place: a district
-        drawn as two relations is one row, its borders together, the first
-        imported its base.
-
-        Each district is in one place, the smallest of ``places`` whose border
-        holds its centre -- not whose box does: a box reaches over the
-        neighbours, and two of theirs called Centrum were one. In one place,
-        a district two places' borders hold joins nothing across them, and no
-        order of the places changes what is joined.
-
-        Every merge makes these joins again, those of a run before undone
-        first: an update writes each district's own outline, and joins what a
-        fresh build joins -- a join of two towns made before is undone. A
-        merge on its own, with no import before it, leaves a base the outline
-        it was given. Administrative borders only: a district drawn as a point
-        or as an area of its own is folded into the border it repeats by
-        _merge_district_points.
-        """
-        with connection.cursor() as cursor:
-            cursor.execute(cls.SQL_FOR_DISTRICT_BORDERS_IN_A_PLACE, [list(places.values_list('id', flat=True))])
-            rows = cursor.fetchall()
-        PlaceSubarea.objects.filter(id__in=[district for district, _, _ in rows], is_merged=True).exclude(
-            merged_into__admin_level=None).exclude(merged_into__border=None).update(
-            is_merged=False, merged_into=None)
-        groups = {}
-        for district, name, place in rows:
-            groups.setdefault((place, name), []).append(district)
-        groups = [ids for ids in groups.values() if len(ids) > 1]
-        for ids in progress(groups, desc='Doing merge of PlaceSubareas...', leave=False):
+    def _merge_place_subareas(cls, place):
+        duplicated_subarea_names = progress(
+            cls._get_duplicated_placesubarea_names(place),
+            desc='Doing merge of PlaceSubareas for {}...'.format(place),
+            leave=False
+        )
+        for duplicated_subarea_name in duplicated_subarea_names:
             with transaction.atomic():
-                merge_base, *joined = PlaceSubarea.objects.filter(id__in=ids).order_by('id')
-                for duplicated_subarea in joined:
+                duplicated_subareas = place.subareas_within_border.exclude(border=None).exclude(admin_level=None).filter(
+                    name=duplicated_subarea_name).order_by('id').iterator()
+                # next(it), not it.next(): the Python 2 spelling survived here
+                # because no extract in the test set had duplicate place
+                # subareas to merge
+                merge_base = next(duplicated_subareas, None)
+                if merge_base is None:
+                    continue
+                for duplicated_subarea in duplicated_subareas:
                     merge_base.border += duplicated_subarea.border
                     duplicated_subarea.mark_as_merged(into=merge_base)
                 merge_base.border = cls._merge_multipolygon(merge_base.border)
@@ -1710,11 +1694,11 @@ class BaseImporter(object):
         An area that others of its name were merged into is their outlines
         together, so a street in a part only one of them covered keeps the
         district -- as administrative borders of a name are joined by
-        _merge_district_borders. An area merged into an administrative district
+        _merge_place_subareas. An area merged into an administrative district
         adds nothing to its border, the one the country draws.
 
         Every merge joins them again, from what is merged into it, as
-        _merge_district_borders does: an update writes the area's own outline.
+        _merge_place_subareas does: an update writes the area's own outline.
         """
         pieces = PlaceSubarea.objects.filter(is_merged=True, merged_into__isnull=False).exclude(border=None)
         joined = PlaceSubarea.objects.filter(is_merged=False, admin_level=None).exclude(border=None).filter(

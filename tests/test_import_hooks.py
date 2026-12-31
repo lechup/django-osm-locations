@@ -87,7 +87,6 @@ class TestMergeHooks:
         instance.country = mock.MagicMock()
         instance.country.places.not_merged.return_value.exclude.return_value.iterator.return_value = iter([])
         instance.country.places.not_merged.return_value.exclude.return_value.count.return_value = 0
-        instance._merge_district_borders = lambda places: None
         return instance
 
     def test_hooks_bracket_the_merge(self, importer):
@@ -108,6 +107,7 @@ class TestMergeHooks:
         importer.country.places.not_merged.return_value.exclude.return_value.iterator.return_value = iter(places)
         importer.country.places.not_merged.return_value.exclude.return_value.count.return_value = 2
         importer._merge_places = importer._merge_district_points = lambda: None
+        importer._merge_place_subareas = lambda place: None
         importer._merge_place_streets = lambda place: order.append(place.pk) or [place.pk * 10]
         importer._centre_joined_streets = lambda ids: order.append(('centred', ids))
 

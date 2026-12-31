@@ -150,5 +150,6 @@ class TestMerge:
         city = Place.objects.create(name='Stadt', border=MultiPolygon(square(7.0, 51.0, 1.0)))
         PlaceSubarea.objects.create(name='Nord', center=Point(7.2, 51.8), node_osm_id=16)
         PlaceSubarea.objects.create(name='Nord', center=Point(7.8, 51.8), node_osm_id=17)
-        BaseImporter._merge_district_borders(Place.objects.filter(pk=city.pk))
+        assert list(BaseImporter._get_duplicated_placesubarea_names(city)) == []
+        BaseImporter._merge_place_subareas(city)
         assert PlaceSubarea.objects.filter(name='Nord', is_merged=False).count() == 2
