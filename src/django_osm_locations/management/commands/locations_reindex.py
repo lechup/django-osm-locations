@@ -217,7 +217,15 @@ class Command(BaseCommand):
                 continue
 
             # whole, and counted: a rollback may come back to it
-            reindexer.mark_built(actual)
+            try:
+                reindexer.mark_built(actual)
+            except Exception as error:
+                # days of building are not lost for a timeout: promoted all the same,
+                # and said once the cluster answers
+                self.stderr.write(
+                    '  {} is whole, and could not say so in its mapping ({}: {}); once the cluster '
+                    'answers: locations_index_cleanup --mark-built {}'.format(
+                        reindexer.index_name, type(error).__name__, error, reindexer.index_name))
             if options['no_promote']:
                 self.stdout.write('  built but not promoted (--no-promote)')
                 continue

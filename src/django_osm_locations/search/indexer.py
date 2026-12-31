@@ -61,22 +61,27 @@ BULK_THREADS = 2
 BUILT = 'built'
 
 
+#: Seconds to say it, after days of building: a cluster busy merging is slow to answer.
+MARK_TIMEOUT = 120
+
+
 def mark_built(index, documents, client):
     """Say in its ``_meta`` that ``index`` was built whole, of ``documents`` counted."""
-    found = client.indices.get_mapping(index=index)
+    found = client.indices.get_mapping(index=index, params={'request_timeout': MARK_TIMEOUT})
     meta = dict((next(iter(found.values())).get('mappings') or {}).get('_meta') or {})
     # the whole _meta is written again: put_mapping replaces it
     meta[BUILT] = {'complete': True, 'documents': documents}
-    client.indices.put_mapping(index=index, body={'_meta': meta})
+    client.indices.put_mapping(index=index, body={'_meta': meta}, params={'request_timeout': MARK_TIMEOUT})
 
 
 def unfinished(names, client):
     """Of the indexes ``names``, those whose build said it began and never that it was done."""
     names, found = list(names), {}
     # some at a time: the names go in the request line, which OpenSearch
-    # takes up to 4 kB of
+    # takes up to 4 kB of; and one deleted since it was listed is passed over
     for start in range(0, len(names), 40):
-        found.update(client.indices.get_mapping(index=','.join(names[start:start + 40])))
+        found.update(client.indices.get_mapping(index=','.join(names[start:start + 40]),
+                                                params={'ignore_unavailable': 'true'}))
     return {name for name, mapping in found.items()
             if ((mapping.get('mappings') or {}).get('_meta') or {}).get(BUILT, {}).get('complete') is False}
 

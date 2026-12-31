@@ -369,12 +369,17 @@ the reindex says which.
 Every rebuild leaves the index it replaced, so indexes pile up.
 `locations_index_cleanup` sorts them per type and per country: *live* (an
 alias points at it; never removed), *unfinished* (its build began and never
-said it was done: crashed, short, or building still), *pending* (newer than
-the live one and not promoted, a `--no-promote` build), *rollback* (the newest
-`--keep` superseded ones, 1 by default) and *stale* (the rest). An unfinished
-index is never a rollback, nor what `--forward` promotes, and only
-`--delete --delete-unfinished` removes it: not while a build runs. An index
-built before 0.4.28, which says nothing, is taken as done.
+said it was done -- crashed, killed, short -- and a later one was promoted
+since), *building* (the same, newer than the live one or with none live:
+being written still, or stopped and not built again; never removed),
+*pending* (newer than the live one and not promoted, a `--no-promote` build),
+*rollback* (the newest `--keep` superseded ones, 1 by default) and *stale*
+(the rest). Neither unfinished nor building is ever a rollback, nor what
+`--forward` promotes; `--delete --delete-unfinished` removes the unfinished.
+An index built before 0.4.28, which says nothing, is taken as done. A whole
+build that could not say so, the cluster too busy to answer, is promoted all
+the same, and the reindex prints `locations_index_cleanup --mark-built
+<index>`, which says it once checked.
 
 ```bash
 python manage.py locations_index_cleanup --list       # every index, its size and status

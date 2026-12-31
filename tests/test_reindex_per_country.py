@@ -6,6 +6,8 @@ mechanism by which countries published separately are searched as one. What it
 costs is care in promote(): rebuilding Poland must leave Denmark under the
 alias, or each import would silently evict the last.
 """
+import io
+
 import pytest
 
 from django_osm_locations.models import Country
@@ -392,10 +394,13 @@ class TestTheLastCheckIsOfWhatWasBuilt:
                 deleted.append(self.index_name)
 
             def mark_built(self, documents):
+                if Built.busy:
+                    raise ConnectionError('Read timed out')
                 marked.append((self.index_name, documents))
 
-        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=()):
+        def go(problem=None, *args, after=2, short=(), problem_on='places', crash=(), busy=False):
             Built.after = after
+            Built.busy = busy
             built = [Built(name, problem if name == problem_on else None) for name in ('streets', 'places')]
             for each in built:
                 if each.index.name in short:
@@ -426,6 +431,14 @@ class TestTheLastCheckIsOfWhatWasBuilt:
             run(None, short=('places',))
         assert run.marked == [('locations-streets-20261224000000', 5)]
         assert run.deleted == []
+
+    def test_one_that_cannot_say_so_is_promoted_all_the_same(self, run, capsys):
+        """Days of building are not lost for a timeout of the one request that says so."""
+        assert run(None, busy=True) == ['streets', 'places']
+        assert run.marked == []
+        assert 'is whole, and could not say so in its mapping (ConnectionError: Read timed out); ' \
+               'once the cluster answers: locations_index_cleanup --mark-built ' \
+               'locations-streets-20261224000000' in capsys.readouterr().err
 
     def test_a_build_that_raises_is_deleted(self, run):
         """Half built, it would be the newest of its country: what a rollback or --forward took."""
@@ -517,3 +530,50 @@ class TestTheLastCheckIsOfWhatWasBuilt:
     def test_replace_all_is_not_checked(self, run):
         assert run('locations-places-pl-20261224000000: a country index', '--replace-all') == \
             ['streets', 'places']
+
+
+class TestTheCountryIndexOfItsParts:
+    """locations_build_group_country's one index says it began, and goes where its document did not."""
+
+    def run(self, monkeypatch, failing=False):
+        from django_osm_locations.management.commands import locations_build_group_country as command
+
+        created, deleted, marked = self.created, self.deleted, self.marked = [], [], []
+
+        class Indices:
+            def create(self, index, body):
+                created.append((index, body['mappings'].get('_meta')))
+
+            def delete(self, index):
+                deleted.append(index)
+
+        class Client:
+            indices = Indices()
+
+            def search(self, index, body):
+                return {'hits': {'hits': []}}
+
+            def index(self, **kwargs):
+                if failing:
+                    raise ConnectionError('Read timed out')
+
+        monkeypatch.setattr(command, 'get_client', lambda timeout=None: Client())
+        monkeypatch.setattr(command, 'get_index_prefix', lambda: 'locations')
+        monkeypatch.setattr(command, 'country_document', lambda importer, parts: {'name': 'United States'})
+        monkeypatch.setattr(command, 'mark_built', lambda index, documents, client: marked.append(index))
+        monkeypatch.setattr(command, 'point_aliases', lambda indexes, client, prefix: None)
+        from django.core.management import call_command
+
+        call_command('locations_build_group_country', 'united-states', stdout=io.StringIO())
+        return created, deleted, marked
+
+    def test_it_is_made_begun_and_said_done(self, monkeypatch):
+        created, deleted, marked = self.run(monkeypatch)
+        assert created[0][1] == {'built': {'complete': False}}
+        assert marked == [created[0][0]] and deleted == []
+
+    def test_one_whose_document_did_not_go_in_is_deleted(self, monkeypatch):
+        """Empty, it was the newest of its country: what --forward promoted."""
+        with pytest.raises(ConnectionError):
+            self.run(monkeypatch, failing=True)
+        assert self.deleted == [self.created[0][0]] and self.marked == []

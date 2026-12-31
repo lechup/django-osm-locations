@@ -140,6 +140,13 @@ class TestHistory:
                                             local=local)
         assert [line['pack'] for line in history] == ['pl-2026-11-17', 'pl-2026-11-26', 'pl-2026-12-08']
 
+    def test_the_index_release_deleted_starts_from_the_copy_too(self, index):
+        """Deleted by hand: today's packs alone were written over the only copy left."""
+        rel = release('pl-2026-12-08')
+        local = [self.line(index, 'pl-2026-11-17')]
+        _, history = index.with_history(index.build([rel], VERSIONS), [rel], fetch=pytest.fail, local=local)
+        assert [line['pack'] for line in history] == ['pl-2026-11-17', 'pl-2026-12-08']
+
     def test_or_a_seed_or_asked_to_start_one(self, index):
         rel = release('pl-2026-12-08')
         releases = [rel, self.PACKS_WITHOUT_HISTORY]

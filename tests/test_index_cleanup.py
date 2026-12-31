@@ -13,7 +13,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from django_osm_locations.management.commands.locations_index_cleanup import (
-    ALL, LIVE, PENDING, ROLLBACK, STALE, UNFINISHED, UNKNOWN, plan, swap,
+    ALL, BUILDING, LIVE, PENDING, ROLLBACK, STALE, UNFINISHED, UNKNOWN, plan, swap,
 )
 
 STEM = 'locations-streets-'
@@ -87,8 +87,13 @@ class TestABuildThatNeverFinished:
         rows = plan([self.T1, self.T2, self.T3], [self.T1], STEM, 1, [self.T3])
         assert swap(rows, forward=True) == ([self.T1], self.T2)
 
-    def test_nor_is_it_pending_when_newer_than_the_live_one(self):
-        assert statuses([self.T1, self.T3], [self.T1], unfinished=[self.T3])[self.T3] == UNFINISHED
+    def test_newer_than_the_live_one_it_may_be_building_still(self):
+        """Not pending, and never removed: a reindex may be writing it now."""
+        assert statuses([self.T1, self.T3], [self.T1], unfinished=[self.T3])[self.T3] == BUILDING
+
+    def test_with_none_live_too(self):
+        """The first build of a country, crashed or running."""
+        assert statuses([self.T1], [], unfinished=[self.T1])[self.T1] == BUILDING
 
     def test_one_under_the_alias_is_live_whatever_it_says(self):
         assert statuses([self.T1, self.T3], [self.T3], unfinished=[self.T3])[self.T3] == LIVE
@@ -115,9 +120,16 @@ class FakeIndices:
     def delete(self, index):
         self.deleted.append(index)
 
-    def get_mapping(self, index):
+    def get_mapping(self, index, params=None):
         built = lambda name: {'built': {'complete': False}} if name in self.unfinished else {}
-        return {name: {'mappings': {'_meta': built(name)}} for name in index.split(',')}
+        # ignore_unavailable: one deleted since it was listed is left out
+        return {name: {'mappings': {'_meta': built(name)}} for name in index.split(',')
+                if name in self.existing}
+
+    def put_mapping(self, index, body, params=None):
+        self.put = getattr(self, 'put', []) + [(index, body)]
+        if body['_meta'].get('built', {}).get('complete'):
+            self.unfinished.discard(index)
 
 
 class FakeReindexer:
@@ -138,6 +150,9 @@ class FakeReindexer:
 
     def aliased_indexes(self):
         return self.client.indices.live
+
+    def indexed_count(self, name=None):
+        return 10
 
 
 class TestCommand:
@@ -181,6 +196,30 @@ class TestCommand:
         assert deleted == [name('20260929000000', 'pl')]
         assert 'removed 1 indexes' in out
 
+    def test_delete_unfinished_leaves_one_that_may_be_building(self):
+        old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
+        building = name('20261001000000', 'pl')
+        fake = FakeReindexer([old, prev, live, building], [live], [building])
+        out = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', '--delete', '--delete-unfinished', stdout=out)
+        assert fake.client.indices.deleted == [old]
+        assert '1 building, never removed' in out.getvalue()
+
+    def test_an_index_deleted_since_it_was_listed_is_passed_over(self):
+        old, prev, live = (name(s, 'pl') for s in ('20260928000000', '20260929000000', '20260930000000'))
+        fake = FakeReindexer([old, prev, live], [live])
+        listed = fake.client.indices.existing + [name('20261001000000', 'pl')]
+        fake.existing_indexes = lambda: listed
+        out = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', '--list', stdout=out)
+        assert 'pending' in out.getvalue()
+
     def test_delete_unfinished_alone_is_refused(self):
         with pytest.raises(CommandError, match='--delete-unfinished goes with --delete'):
             self.run('--delete-unfinished')
@@ -188,6 +227,47 @@ class TestCommand:
     def test_delete_and_list_together_is_refused(self):
         with pytest.raises(CommandError):
             self.run('--delete', '--list')
+
+
+class TestMarkBuilt:
+    """A whole build that could not say so -- the cluster too busy to answer, days in."""
+
+    BUILT = name('20261001000000', 'pl')
+
+    def run(self, *args, unfinished=True):
+        live = name('20260930000000', 'pl')
+        fake = FakeReindexer([live, self.BUILT], [live], [self.BUILT] if unfinished else ())
+        out = StringIO()
+        with mock.patch(
+                'django_osm_locations.management.commands.locations_index_cleanup.reindexers',
+                return_value=[fake]):
+            call_command('locations_index_cleanup', *args, stdout=out)
+        return fake, out.getvalue()
+
+    def test_it_says_so_with_its_documents_counted(self):
+        fake, out = self.run('--mark-built', self.BUILT)
+        assert fake.client.indices.put == [(self.BUILT, {'_meta': {'built': {'complete': True,
+                                                                             'documents': 10}}})]
+        assert '{}: built, 10 documents'.format(self.BUILT) in out
+
+    def test_then_forward_takes_it(self):
+        fake, _ = self.run('--mark-built', self.BUILT)
+        rows = plan(fake.client.indices.existing, fake.client.indices.live, STEM, 1,
+                    fake.client.indices.unfinished)
+        assert swap(rows, forward=True)[1] == self.BUILT
+
+    def test_one_that_does_not_say_it_is_unfinished_is_left(self):
+        fake, out = self.run('--mark-built', self.BUILT, unfinished=False)
+        assert not getattr(fake.client.indices, 'put', [])
+        assert 'nothing to do' in out
+
+    def test_an_index_not_of_the_types(self):
+        with pytest.raises(CommandError, match='is no index of streets'):
+            self.run('--mark-built', 'locations-places-pl-20261001000000')
+
+    def test_it_goes_alone(self):
+        with pytest.raises(CommandError, match='--mark-built goes alone'):
+            self.run('--mark-built', self.BUILT, '--delete')
 
 
 class FakeAliasIndices(FakeIndices):
@@ -292,11 +372,11 @@ class TestWhatABuildSaysOfItself:
         def __init__(self, metas):
             self.metas, self.put = metas, []
 
-        def get_mapping(self, index):
+        def get_mapping(self, index, params=None):
             return {name: {'mappings': {'_meta': self.metas[name]} if self.metas[name] is not None else {}}
                     for name in index.split(',')}
 
-        def put_mapping(self, index, body):
+        def put_mapping(self, index, body, params=None):
             self.put.append((index, body))
             self.metas[index] = body['_meta']
 

@@ -18,7 +18,7 @@ from datetime import date
 from django.core.management.base import BaseCommand, CommandError
 
 from ...search.client import get_client, get_index_prefix
-from ...search.indexer import mark_built, new_index_suffix
+from ...search.indexer import BUILT, mark_built, new_index_suffix
 from ...search.indexes import INDEXES
 from ...search.snapshots import create, point_aliases, register_repository, repository_for
 from .importers import get_importer, group_members
@@ -94,9 +94,20 @@ class Command(BaseCommand):
 
         document = country_document(importer, parts)
         index = INDEXES['countries'].index_name(prefix, new_index_suffix(), token)
-        client.indices.create(index=index, body=INDEXES['countries'].body())
-        client.index(index=index, id=importer.country_slug, body=document, refresh=True)
-        mark_built(index, 1, client)
+        body = INDEXES['countries'].body()
+        # begun, as a reindex's: done once its one document is in
+        body['mappings']['_meta'] = {BUILT: {'complete': False}}
+        client.indices.create(index=index, body=body)
+        try:
+            client.index(index=index, id=importer.country_slug, body=document, refresh=True)
+            mark_built(index, 1, client)
+        except BaseException:
+            # empty, it would be the newest of its country, for --forward
+            try:
+                client.indices.delete(index=index)
+            except Exception as error:
+                self.stderr.write('{} not deleted: {}'.format(index, error))
+            raise
         point_aliases([index], client=client, prefix=prefix)
         self.stdout.write('{}: {}'.format(index, importer.country_name))
 
