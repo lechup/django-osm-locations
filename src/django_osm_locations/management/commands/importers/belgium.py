@@ -1,3 +1,4 @@
+from ....registries.best import BestBrussels, BestFlanders, BestWallonia
 from .nordic import AdminLevelImporter
 
 
@@ -15,6 +16,9 @@ class BelgiumImporter(AdminLevelImporter):
 
     The extract reaches into the Netherlands, Germany, Luxembourg and France,
     which the country boundary filter excludes.
+
+    The houses OSM has not come from BeST-Address, of each region's register
+    (registries.best).
     """
 
     geofabrik_name = 'belgium'
@@ -25,3 +29,4 @@ class BelgiumImporter(AdminLevelImporter):
     countrysubarea_levels = ('4', '6', '7')
     place_levels = ('8',)
     placesubarea_levels = ('9',)
+    registries = (BestFlanders, BestWallonia, BestBrussels)
