@@ -22,8 +22,9 @@ HEADER = ('EPSG:3812_x,EPSG:3812_y,EPSG:4326_lat,EPSG:4326_lon,address_id,box_nu
           'street_id,streetname_de,streetname_fr,streetname_nl,region_code,status').split(',')
 #: Ghent's Korenmarkt, Brussels' Grand-Place, Namur's Place d'Armes, Eupen's
 #: Marktplatz and Liège's Place Saint-Lambert.
-GENT, BRUSSELS, NAMUR, EUPEN, LIEGE = (
-    (3.7219, 51.0547), (4.3525, 50.8467), (4.8670, 50.4640), (6.0361, 50.6285), (5.5729, 50.6450))
+GENT, BRUSSELS, NAMUR, EUPEN, LIEGE, SANKT_VITH, MALMEDY = (
+    (3.7219, 51.0547), (4.3525, 50.8467), (4.8670, 50.4640), (6.0361, 50.6285), (5.5729, 50.6450),
+    (6.1264, 50.2830), (6.0285, 50.4260))
 
 
 def in_metres(lon, lat):
@@ -117,13 +118,21 @@ class TestItsFile:
             row(GENT, '5', street_nl='Korenmarkt', address_id=11, box='0001'),
             row(GENT, '5', street_nl='Korenmarkt', address_id=10),
             row(GENT, '5', street_nl='Korenmarkt', address_id=12, box='0002'),
-            # a house of boxes alone: the first
-            row(east(GENT, 40), '7', street_nl='Korenmarkt', address_id=21, box='RDC'),
+            # a house of boxes alone: the one of the least id, whatever their order
             row(east(GENT, 40), '7', street_nl='Korenmarkt', address_id=22, box='0001'),
+            row(east(GENT, 40), '7', street_nl='Korenmarkt', address_id=21, box='RDC'),
+            row(east(GENT, 40), '7', street_nl='Korenmarkt', address_id=23, box='0002'),
         ])
         points = [point for rows in BestFlanders.points(path, say=said.append) for point in rows]
         assert [(point[0], point[1]) for point in points] == [('BEST-VLG:10', '5'), ('BEST-VLG:21', '7')]
-        assert said == ['  3 points of a letter box, or a house again left out']
+        assert said == ['  4 points of a letter box, or a house again left out']
+
+    def test_a_number_of_a_street_of_one_name_in_two_municipalities_twice(self, tmp_path):
+        path = write_register(tmp_path, [
+            row(GENT, '1', street_nl='Kerkstraat', street_id='', municipality_id='44021'),
+            row(east(GENT, 9000), '1', street_nl='Kerkstraat', street_id='', municipality_id='44083', address_id=2),
+        ])
+        assert [point[7] for point in read(path)] == ['44021', '44083']
 
     def test_leaves_out_and_counts_what_it_does_not_add(self, tmp_path):
         said = []
@@ -154,18 +163,24 @@ class TestItsFile:
         assert (point[3], point[6]) == ('Grand-Place - Grote Markt', 'Bruxelles - Brussel')
         assert BestBrussels.names(point[4]) == ['Grand-Place', 'Grote Markt']
 
-    def test_wallonia_in_german_where_it_has_the_name_and_in_its_section(self, tmp_path):
+    def test_wallonia_in_its_section_and_in_german_in_its_german_speaking_community(self, tmp_path):
         path = write_register(tmp_path, [
             wallonia(EUPEN, '1', 'Place du Marché', de='Marktplatz', municipality=('Eupen', 'Eupen', 'Eupen'),
-                     post=('Eupen', '')),
+                     municipality_id='63023', post=('', '')),
+            # which BeST gives no section of the post: its municipality's German name
+            wallonia(SANKT_VITH, '2', 'Rue Principale', de='Hauptstraße',
+                     municipality=('Sankt Vith', 'Saint-Vith', 'Sankt Vith'), municipality_id='63067', post=('', '')),
+            # and not elsewhere, where OSM names its streets in French
+            wallonia(MALMEDY, '4', 'Rue Neuve', de='Neue Straße', municipality=('Malmedy', 'Malmedy', 'Malmedy'),
+                     municipality_id='63049', post=('Malmedy', '')),
             wallonia(NAMUR, '3', "Place d'Armes", post=('Jambes (5100)', '')),
             wallonia(LIEGE, '5', 'Place Saint-Lambert', municipality=('Lüttich', 'Liège', 'Luik'),
                      post=('Liège_', '')),
             wallonia(east(NAMUR, 500), '7', 'Rue de Fer', post=('', '')),
         ], name='openaddress-bewal.zip')
         assert [(point[3], point[6]) for point in read(path, BestWallonia)] == [
-            ('Marktplatz', 'Eupen'), ("Place d'Armes", 'Jambes'), ('Place Saint-Lambert', 'Liège'),
-            ('Rue de Fer', 'Namur')]
+            ('Marktplatz', 'Eupen'), ('Hauptstraße', 'Sankt Vith'), ('Rue Neuve', 'Malmedy'),
+            ("Place d'Armes", 'Jambes'), ('Place Saint-Lambert', 'Liège'), ('Rue de Fer', 'Namur')]
 
 
 class TestItsFileIsChecked:
@@ -340,8 +355,8 @@ def world(importer, tmp_path):
         brussels(east(BRUSSELS, 300), '9', 'Rue au Beurre', 'Boterstraat', address_id=3, street_id='2'),
     ], name='openaddress-bebru.zip')
     walloon = write_register(tmp_path, [
-        wallonia(EUPEN, '1', 'Place du Marché', de='Marktplatz', address_id=1,
-                 municipality=('Eupen', 'Eupen', 'Eupen'), post=('Eupen', ''), postcode='4700'),
+        wallonia(EUPEN, '1', 'Place du Marché', de='Marktplatz', address_id=1, municipality_id='63023',
+                 municipality=('Eupen', 'Eupen', 'Eupen'), post=('', ''), postcode='4700'),
     ], name='openaddress-bewal.zip')
     added = {register.code: register.add_addresses(importer, points=register.points(path, **quiet), **quiet)
              for register, path in ((BestFlanders, flanders), (BestBrussels, capital), (BestWallonia, walloon))}

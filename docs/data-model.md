@@ -521,12 +521,15 @@ box, or the first of its boxes where it has none; an address proposed,
 retired or rejected is left out, and so is one at Lambert 2008's origin,
 130,462 of Wallonia's in December 2026, which have no position. A house is
 paired by its street and number, not its town, and named as OSM names each
-region's streets: in Dutch in Flanders; in French in Wallonia and in German
-in its east, where the register has the German name; in Brussels in both,
-`Rue Laneau - Laneaustraat`, and paired by either. Its town is its
+region's streets: in Dutch in Flanders; in French in Wallonia, and in
+German in the German-speaking Community's nine municipalities; in Brussels
+in both, `Rue Laneau - Laneaustraat`, and paired by either. Its town is its
 municipality's in Flanders, where OSM's houses name one (a quarter do); the
 post's in Wallonia, the municipality's section (`Jambes` of Namur), as OSM's
-do; in Brussels the commune's, in both languages where they differ.
+do, and the municipality's German name in the German-speaking Community
+(`Sankt Vith`, not `Saint-Vith`), whose sections BeST does not give; in
+Brussels the commune's, in both languages where they differ. A house of
+letter boxes alone takes the least id of them, whatever the file's order.
 
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with

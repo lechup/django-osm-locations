@@ -21,12 +21,14 @@ proposed, retired or rejected is left out.
 Its id is the address's BeST id, of up to eight digits, whole in the eight
 characters a slug takes (registry_token). It is paired by its street and
 number, not its town, and named as OSM names Belgium's streets: in Dutch in
-Flanders, in French in Wallonia and in German in its east, where the
-register has the German name, and in Brussels in both, "Rue Laneau -
-Laneaustraat", paired by either. Its town is its municipality's name in
-Flanders, where OSM's houses name one; in Wallonia the post's, the section
-of the municipality ("Jambes" of Namur), as OSM's do; in Brussels the
-commune's, in both languages where they differ.
+Flanders, in French in Wallonia and in German in its German-speaking
+Community, and in Brussels in both, "Rue Laneau - Laneaustraat", paired by
+either. Its town is its municipality's name in Flanders, where OSM's houses
+name one; in Wallonia the post's, the section of the municipality ("Jambes"
+of Namur), as OSM's do, and in the German-speaking Community its
+municipality's German name ("Sankt Vith"); in Brussels the commune's, in
+both languages where they differ. A house of letter boxes alone takes the
+least id of them.
 """
 import csv
 import io
@@ -45,6 +47,12 @@ UNREADABLE = (OSError, EOFError, zipfile.BadZipFile, zlib.error, UnicodeDecodeEr
 #: Belgian Lambert 2008's reach about the country, in metres: a point in
 #: Lambert 72 (EPSG:31370), 500 km less in each, or in degrees, is outside it.
 BOUNDS = (500_000, 500_000, 800_000, 800_000)
+#: The German-speaking Community's nine municipalities, by their NIS codes --
+#: Eupen, Kelmis, Lontzen, Raeren, Amel, Büllingen, Bütgenbach, Burg-Reuland,
+#: Sankt Vith -- whose streets and towns OSM names in German. BeST names their
+#: streets in German too (and no other's, in December 2026), and gives them
+#: no section of the post.
+GERMAN_SPEAKING = frozenset(('63001', '63012', '63013', '63023', '63040', '63048', '63061', '63067', '63087'))
 #: "(7033)" after a Walloon section's name, where two share it, and the
 #: underscore after Liège's of the city itself ("Liège_", 45,440 of them).
 POSTCODE_AFTER = re.compile(r'(\s*\(\d{4}\)|_+)$')
@@ -58,6 +66,12 @@ def joined(*names):
         if name and name not in found:
             found.append(name)
     return ' - '.join(found)
+
+
+def _id(point):
+    """A point's BeST id, as a number: ``BEST-VLG:1234567`` is 1234567."""
+    local = point[0].partition(':')[2]
+    return int(local) if local.isdigit() else float('inf')
 
 
 class Best(PointRegister):
@@ -214,19 +228,22 @@ class Best(PointRegister):
             if not (math.isfinite(x) and math.isfinite(y)) or not cls._placed(x, y):
                 left['with no position'] += 1
                 continue
-            key = (row['street_id'] or street.lower(), number)
+            key = (row['municipality_id'], row['street_id'] or street.lower(), number)
             if key in houses:
                 left['of a letter box, or a house again'] += 1
                 continue
             postcode = row['postcode'] if POSTCODE.match(row['postcode']) else ''
             point = ('{}:{}'.format(cls.code, row['address_id'] if row['address_id'].isdigit() else ''),
-                     number, postcode, street, cls.street_name(street), key[0], cls.town(row),
+                     number, postcode, street, cls.street_name(street), key[1], cls.town(row),
                      row['municipality_id'], x, y)
             if row['box_number']:
-                if key not in boxes:
-                    boxes[key] = point
-                else:
+                # of a house of boxes alone, the one of the least id, whatever
+                # the order of the file, so that its id stays from one to the next
+                held = boxes.get(key)
+                if held is not None:
                     left['of a letter box, or a house again'] += 1
+                if held is None or _id(point) < _id(held):
+                    boxes[key] = point
                 continue
             houses.add(key)
             if boxes.pop(key, None) is not None:
@@ -264,9 +281,10 @@ class BestFlanders(Best):
 
 class BestWallonia(Best):
     """
-    Wallonia's addresses, the SPW's: in French, in German in its east, where
-    the register has the German name (OSM's houses there have it), in the
-    post's section of their municipality.
+    Wallonia's addresses, the SPW's: in French, in the post's section of
+    their municipality; in the German-speaking Community's nine
+    municipalities in German, street and town, as OSM's houses there are
+    (Hauptstraße in Sankt Vith, not Saint-Vith).
     """
     code = 'BEST-WAL'
     attribution = 'BeST-Address (FPS BOSA), of the Service public de Wallonie (SPW)'
@@ -285,10 +303,13 @@ class BestWallonia(Best):
 
     @classmethod
     def street(cls, row):
-        return ' '.join((row['streetname_de'] or row['streetname_fr']).split())
+        german = row['municipality_id'] in GERMAN_SPEAKING and row['streetname_de']
+        return ' '.join((german or row['streetname_fr'] or row['streetname_de']).split())
 
     @classmethod
     def town(cls, row):
+        if row['municipality_id'] in GERMAN_SPEAKING and row['municipality_name_de']:
+            return ' '.join(row['municipality_name_de'].split())
         section = POSTCODE_AFTER.sub('', ' '.join(row['postname_fr'].split()))
         return section or ' '.join(row['municipality_name_fr'].split())
 
