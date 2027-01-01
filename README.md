@@ -208,4 +208,8 @@ addresses that the Federal Office of Topography publishes (Liechtenstein's is
 its Amt für Tiefbau und Geoinformation's), under
 [swisstopo's terms of use for free geodata](https://www.swisstopo.admin.ch/ogd-conditions):
 "Federal Office of Topography swisstopo".
+Austria's come from the address register of the Bundesamt für Eich- und
+Vermessungswesen (BEV), its data of a reference date, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
+"© Österreichisches Adressregister, Stichtagsdaten vom" and the date.
 Each pack's `NOTICE` gives the credits and licences of its data.

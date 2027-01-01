@@ -557,7 +557,11 @@ for its credit, "Lähde: Syke Ryhti", with every copy. Switzerland's and
 Liechtenstein's hold them from the official directory of building addresses
 swisstopo publishes, whose terms ask for the source to be named, "Federal
 Office of Topography swisstopo": in a database of many sources, swisstopo in
-its list of sources, which the pack's NOTICE is. `pack-snapshot.sh`
+its list of sources, which the pack's NOTICE is. Austria's hold them from
+BEV's address register under CC BY 4.0, whose credit carries the reference
+date of its data in every product, "© Österreichisches Adressregister,
+Stichtagsdaten vom 01.10.2026": in the NOTICE and the release notes, and no
+pack is made where the date cannot be told. `pack-snapshot.sh`
 names the registers of the pack's country, and packs nothing where it cannot
 tell which they are.
 

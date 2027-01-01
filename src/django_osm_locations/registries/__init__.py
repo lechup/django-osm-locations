@@ -11,7 +11,8 @@ wherever both have it.
 Finland's, Ryhti, holds more than OSM does: 1.1 million of its 1.9 million
 addresses of 2026-12-29 were not among OSM's 853,588. Switzerland's,
 swisstopo's directory of building addresses, had 341,415 of its 2.47 million
-OSM had not.
+OSM had not; Austria's, BEV's address register, about 276,685 of its 2.5
+million.
 
 A country's importer names its registers (``BaseImporter.registries``). The
 import downloads each with the extract, before anything is read, and adds its
@@ -74,6 +75,15 @@ class Registry:
     #: Whether its licence asks for the date of its data with the credit:
     #: a pack is not made without it.
     needs_date = False
+
+    @classmethod
+    def credit_of(cls, day):
+        """
+        The credit its licence asks for, word for word, of its data of
+        ``day`` (a date, or None where it is not known): its ``credit``, which
+        one whose licence puts the date in it fills in.
+        """
+        return cls.credit or cls.attribution
 
     @classmethod
     def path(cls):
@@ -325,6 +335,14 @@ def notice(token, name, registries=None):
         return text
     text += '\nAddresses OpenStreetMap does not have were added from:\n'
     for registry, day in found:
+        if day is None and registry.needs_date and registries is None:
+            # a snapshot exported before they said which registers they hold,
+            # whose houses of it, if any, cannot be credited as its licence asks
+            raise NoticeError(
+                '{} asks for the date of its data, and {} does not say which registers it holds, nor '
+                'their dates: exported before 0.4.28, whose export wrote neither. Export it again '
+                '(locations_export_snapshot, as repair-packs.sh does), which says so, or pack it with '
+                'the code that built it'.format(registry.attribution, name))
         if day is None and registry.needs_date:
             raise NoticeError(
                 '{} asks for the date of its data, and {} gives none: the export puts it in the snapshot '
@@ -332,7 +350,7 @@ def notice(token, name, registries=None):
                 'or locations_add_registry_addresses {})'.format(
                     registry.attribution, name, ' or '.join(importers_of(token)) or token))
         lines = ['', registry.title or registry.attribution,
-                 '  Credit: {}'.format(registry.credit or registry.attribution),
+                 '  Credit: {}'.format(registry.credit_of(day)),
                  '  Licence: {}'.format(registry.licence) + (', {}'.format(registry.licence_url)
                                                              if registry.licence_url else ''),
                  '  Data: {}'.format(registry.url)]
@@ -350,7 +368,9 @@ def credited(token, registries=None):
     Where its snapshot does not say, those its country's import adds
     addresses from, and not those a database happens to hold, which a pack
     is made long after, or from another country's: a licence's credit is not
-    left to what happens to be there to ask.
+    left to what happens to be there to ask. One whose licence asks for
+    the date of its data in every release (needs_date) is credited so too.
     """
-    return '\n'.join('Addresses OSM does not have from {}: {}.'.format(registry.attribution, registry.url)
-                     for registry, _day in pack_registers(token, registries))
+    return '\n'.join('Addresses OSM does not have from {}{}: {}.'.format(
+        registry.attribution, ' ("{}")'.format(registry.credit_of(day)) if registry.needs_date else '',
+        registry.url) for registry, day in pack_registers(token, registries))

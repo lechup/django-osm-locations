@@ -659,8 +659,10 @@ class TestTheNotice:
         from django_osm_locations.registries import NoticeError, notice
 
         monkeypatch.setattr(Ryhti, 'needs_date', True)
-        with pytest.raises(NoticeError, match='Syke Ryhti.*locations_add_registry_addresses finland'):
+        with pytest.raises(NoticeError, match='Syke Ryhti.*fi-2026-12-30 does not say.*Export it again'):
             notice('fi', 'fi-2026-12-30')
+        with pytest.raises(NoticeError, match='Syke Ryhti.*locations_add_registry_addresses finland'):
+            notice('fi', 'fi-2026-12-30', {'RYHTI': {'houses': 5}})
         with pytest.raises(NoticeError, match='fi-2026-12-30 gives none'):
             notice('fi', 'fi-2026-12-30', {'RYHTI': {'houses': 5, 'data_date': None}})
         assert 'Data as of: 2026-12-29' in notice('fi', 'fi-2026-12-30', RYHTI_HELD)
@@ -668,8 +670,8 @@ class TestTheNotice:
     def test_nor_of_a_register_this_code_does_not_know(self):
         from django_osm_locations.registries import NoticeError, notice
 
-        with pytest.raises(NoticeError, match='BEV'):
-            notice('at', 'at-2027-01-10', {'BEV': {'houses': 5, 'data_date': '2027-01-02'}})
+        with pytest.raises(NoticeError, match='NO-SUCH-REGISTER'):
+            notice('at', 'at-2027-01-10', {'NO-SUCH-REGISTER': {'houses': 5, 'data_date': '2027-01-02'}})
 
 
 def test_the_batch_read_ahead_is_let_go_of_once_read():
