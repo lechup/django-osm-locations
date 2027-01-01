@@ -33,6 +33,7 @@ least id of them.
 import csv
 import io
 import math
+import os
 import re
 import zipfile
 import zlib
@@ -91,9 +92,9 @@ class Best(PointRegister):
               'status')
     #: Points read from the file at a time.
     BATCH = 500_000
-    #: Its first points check() reads: one of them at least where it reads
-    #: them, in Belgian Lambert 2008.
-    SAMPLE = 1000
+    #: How many of its points with a position outside Belgian Lambert 2008
+    #: check() takes for a file in another coordinate system.
+    OUTSIDE = 1000
 
     @classmethod
     def street(cls, row):
@@ -138,18 +139,33 @@ class Best(PointRegister):
     def check(cls, path):
         """
         A zip of one CSV whose first line names the columns read from it, as
-        BOSA names them, and whose first points it can read: one in another
+        BOSA names them, and a point of it it can read: one in another
         coordinate system would put every point it adds outside the country.
+        Past those with no position, at (0, 0) (130,462 of Wallonia's, in
+        December 2026), in whatever order the file has them, until OUTSIDE
+        of those with one are not in Belgian Lambert 2008: the whole file
+        only where none has a position.
         """
         try:
             with zipfile.ZipFile(path) as archive:
                 at, reader = cls._rows(archive, path)
-                sample = [[row[i] if i < len(row) else '' for i in at] for row, _ in zip(reader, range(cls.SAMPLE))]
+                read = outside = 0
+                for line in reader:
+                    read += 1
+                    x, y = (line[i] if i < len(line) else '' for i in at[:2])
+                    if cls._placed(x, y):
+                        return
+                    try:
+                        positioned = float(x) != 0 or float(y) != 0
+                    except ValueError:
+                        positioned = False
+                    outside += positioned
+                    if outside >= cls.OUTSIDE:
+                        break
         except UNREADABLE as exc:
             raise RegistryError('{} cannot be read: {}'.format(path, exc)) from exc
-        if not any(cls._placed(row[0], row[1]) for row in sample):
-            raise RegistryError('none of the first {} points of {} has a position in Belgian Lambert 2008 '
-                                '(EPSG:{})'.format(len(sample), path, cls.srid))
+        raise RegistryError('none of the first {} points of {} has a position in Belgian Lambert 2008 '
+                            '(EPSG:{})'.format(read, path, cls.srid))
 
     @classmethod
     def check_download(cls, path):
@@ -171,18 +187,47 @@ class Best(PointRegister):
             raise RegistryError('{} cannot be read whole: {}'.format(path, exc)) from exc
         if broken is not None:
             raise RegistryError('{} cannot be read whole: {} is broken'.format(path, broken))
+        if cls.needs_date and os.path.exists(cls.path()):
+            # one whose credit needs its date replaces a file only with one
+            try:
+                cls.data_date(path)
+            except (RegistryError, *UNREADABLE) as exc:
+                raise RegistryError('{} gives no date of its data, which its credit needs: {}'.format(
+                    path, exc)) from exc
 
     @classmethod
     def data_date(cls, path):
-        """The day BOSA made it, as its CSV in the zip says; the day it was downloaded where that says nothing."""
+        """
+        The day BOSA made it, as its CSV in the zip says; where that says
+        nothing, the day it was downloaded, or, of a register whose credit
+        carries the date (needs_date), RegistryError: not a day that is not
+        its data's.
+        """
         from datetime import date
 
         with zipfile.ZipFile(path) as archive:
             made = cls._member(archive, path).date_time
         if made[0] <= 1980:
             # what a zip says where it was given no time
+            if cls.needs_date:
+                raise RegistryError('{} does not say when BOSA made it'.format(path))
             return Registry.data_date(path)
         return date(*made[:3])
+
+    @classmethod
+    def edition_date(cls, path, say=print):
+        """
+        As a register's, but of one whose credit carries the date, None where
+        it cannot be told, said, and not the day it was downloaded: no pack
+        is made of it (needs_date).
+        """
+        if not cls.needs_date:
+            return super().edition_date(path, say=say)
+        try:
+            return cls.data_date(path)
+        except (RegistryError, *UNREADABLE) as exc:
+            say('  the date of its data cannot be told, and is not noted: {}'.format(exc))
+            return None
 
     @classmethod
     def points(cls, path, say=print):

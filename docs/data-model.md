@@ -568,8 +568,11 @@ whole as text and its first points in a zone of MGI. A BEV file whose
 reference date cannot be told is imported with none noted, and makes no
 pack: its credit is the date; a download of one does not replace the file
 before it. Nor does BOSA publish a checksum: a download of BeST is unpacked
-whole and read as text, and its first points read in Lambert 2008, where a
-file in Lambert 72 would put every house outside the country. A
+whole and read as text, and a point with a position read in Lambert 2008,
+where a file in Lambert 72 would put every house outside the country.
+Wallonia's credit carries the date of its data, BeST's of the file: one
+whose zip does not say it makes no pack, as BEV's, and a download of one
+does not replace the file before it. A
 register of which no point is read at all is a file that cannot be read as
 it was, not one with no houses: what it added before is kept as it was.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;

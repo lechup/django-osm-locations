@@ -208,6 +208,15 @@ class TestItsFileIsChecked:
         with pytest.raises(RegistryError, match='none of the first 0 points'):
             BestFlanders.check(write_register(tmp_path, []))
 
+    def test_but_one_whose_first_points_have_no_position(self, tmp_path):
+        rows = [row(None, str(n), street_nl='Korenmarkt', address_id=n) for n in range(1, 1501)]
+        BestFlanders.check(write_register(tmp_path, rows + [row(GENT, '5', street_nl='Korenmarkt')]))
+
+    def test_and_one_whose_first_point_is_wrong(self, tmp_path):
+        line = row(GENT, '4', street_nl='Korenmarkt')
+        line[HEADER.index('EPSG:3812_x')] = '1e300'
+        BestFlanders.check(write_register(tmp_path, [line, row(GENT, '5', street_nl='Korenmarkt')]))
+
     def test_nor_one_in_lambert_72(self, tmp_path):
         line = row(GENT, '5', street_nl='Korenmarkt')
         for name in ('EPSG:3812_x', 'EPSG:3812_y'):
@@ -267,6 +276,33 @@ class TestItsDate:
         when = datetime(2026, 12, 30, 2, tzinfo=timezone.utc).timestamp()
         os.utime(path, (when, when))
         assert BestFlanders.data_date(path) == date(2026, 12, 30)
+
+    def test_but_not_of_wallonia_whose_credit_carries_it(self, tmp_path):
+        """Not the day it was downloaded for SPW's: no pack is made (needs_date)."""
+        path = write_register(tmp_path, [], made=(1980, 1, 1, 0, 0, 0), name='openaddress-bewal.zip')
+        with pytest.raises(RegistryError, match='does not say when'):
+            BestWallonia.data_date(path)
+        assert BestWallonia.edition_date(path, say=lambda *a: None) is None
+
+    def test_nor_replaces_a_file_of_wallonia_that_gives_it(self, tmp_path, settings, monkeypatch):
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
+        os.makedirs(os.path.dirname(BestWallonia.path()))
+        rows = [wallonia(NAMUR, '3', "Place d'Armes")]
+        undated = open(write_register(tmp_path, rows, made=(1980, 1, 1, 0, 0, 0), name='undated.zip'), 'rb').read()
+
+        def download(url, path, say, data_dir):
+            with open(path, 'wb') as file:
+                file.write(undated)
+
+        from django_osm_locations.utils import download as downloads
+        monkeypatch.setattr(downloads, 'download_extract', download)
+        # the first is taken, with no date noted
+        assert BestWallonia.ensure(say=lambda *a: None) == BestWallonia.path()
+        os.replace(write_register(tmp_path, rows, name='openaddress-bewal.zip'), BestWallonia.path())
+        before = open(BestWallonia.path(), 'rb').read()
+        with pytest.raises(RegistryError, match='gives no date of its data.*is kept'):
+            BestWallonia.ensure(update=True, say=lambda *a: None)
+        assert open(BestWallonia.path(), 'rb').read() == before
 
     def test_in_wallonias_credit(self):
         assert BestWallonia.credit_of(date(2026, 12, 27)) == (
