@@ -540,10 +540,10 @@ unpacked whole, which checks its length and CRC, and its first points read,
 before it replaces the file that worked: Syke publishes no checksum, nor
 does swisstopo, whose zip is unpacked whole so too, and its first points
 read in LV95, where a file in LV03 would put every house outside the
-country; nor does BEV, whose zip is unpacked whole too, its reference date
-read and its first points in a zone of MGI. A BEV file whose reference date
-cannot be told is imported with none noted, and makes no pack: its credit
-is the date. A
+country; nor does BEV, whose zip is unpacked whole too, its tables read
+whole as text and its first points in a zone of MGI. A BEV file whose
+reference date cannot be told is imported with none noted, and makes no
+pack: its credit is the date. A
 register of which no point is read at all is a file that cannot be read as
 it was, not one with no houses: what it added before is kept as it was.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;

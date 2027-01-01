@@ -149,6 +149,9 @@ class TestItsFile:
 
     def test_leaves_out_and_counts_what_it_does_not_add(self, tmp_path):
         said = []
+        far = row('000002', '8', EISENSTADT)
+        # no point PROJ could project, which would fail its zone's others with it
+        far[ADDRESS.index('RW')] = '1e300'
         path = write_register(tmp_path, [
             row('000002', 'GNR 480/3', EISENSTADT, parcel='1'),
             row('000002', 'neben 1', EISENSTADT, text='neben'),
@@ -157,12 +160,13 @@ class TestItsFile:
             row('000002', '5', None),
             row('000002', '6', EISENSTADT, zone='4326'),
             row('000002', '7', EISENSTADT),
+            far,
         ])
         points = [point for rows in Bev.points(path, say=said.append) for point in rows]
         assert [point[1] for point in points] == ['7']
         assert said == ['  1 points of a parcel left out', "  1 points beside another's number left out",
                         '  2 points with no number or street left out', '  1 points with no position left out',
-                        '  1 points in another coordinate system left out']
+                        '  1 points in another coordinate system left out', '  1 points outside its zone left out']
 
     def test_a_batch_at_a_time(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Bev, 'BATCH', 2)
@@ -192,11 +196,32 @@ class TestItsFileIsChecked:
         with pytest.raises(RegistryError, match='GNRADRESSE'):
             Bev.check(write_register(tmp_path, [], members=members))
 
-    def test_nor_one_that_gives_no_reference_date(self, tmp_path):
+    @pytest.mark.parametrize('text', [b'BEV\r\n\r\nwww.bev.gv.at', b'Stichtag: 2027-04-01', None])
+    def test_but_one_that_gives_no_reference_date_is_one(self, tmp_path, text):
+        """Imported with none noted, and no pack made of it (needs_date): not no import."""
         members = tables([row('000002', '1', EISENSTADT)])
-        members['Aktualitaetsstand.txt'] = b'BEV\r\n\r\nwww.bev.gv.at'
-        with pytest.raises(RegistryError, match='no reference date'):
+        if text is None:
+            del members['Aktualitaetsstand.txt']
+        else:
+            members['Aktualitaetsstand.txt'] = text
+        path = write_register(tmp_path, [], members=members)
+        Bev.check_download(path)
+        assert Bev.edition_date(path, say=lambda *a: None) is None
+
+    def test_nor_one_whose_streets_are_not_in_utf_8(self, tmp_path):
+        members = tables([row('000002', '1', EISENSTADT)])
+        members['STRASSE.csv'] = members['STRASSE.csv'].decode('utf-8').encode('cp1252')
+        with pytest.raises(RegistryError, match='cannot be read'):
             Bev.check(write_register(tmp_path, [], members=members))
+
+    def test_nor_a_download_whose_addresses_are_not_in_utf_8_further_on(self, tmp_path):
+        rows = [row('000002', str(n), EISENSTADT, code=n) for n in range(1, 3001)]
+        members = tables(rows)
+        members['ADRESSE.csv'] = members['ADRESSE.csv'].replace(b';2999;0;', b';2999\xdf;0;')
+        path = write_register(tmp_path, [], members=members)
+        Bev.check(path)
+        with pytest.raises(RegistryError, match='cannot be read whole'):
+            Bev.check_download(path)
 
     def test_nor_one_of_its_header_alone(self, tmp_path):
         with pytest.raises(RegistryError, match='none of the first 0 points'):

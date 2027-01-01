@@ -114,7 +114,7 @@ class Bev(PointRegister):
         """Whether a point is in a zone it knows, where a point of the zone can be."""
         try:
             x, y = float(x), float(y)
-        except ValueError:
+        except (TypeError, ValueError):
             return False
         return zone in ZONES and BOUNDS[0] <= x <= BOUNDS[2] and BOUNDS[1] <= y <= BOUNDS[3]
 
@@ -122,17 +122,17 @@ class Bev(PointRegister):
     def check(cls, path):
         """
         A zip of the register's tables with the columns read from them, as
-        BEV names them, its reference date, and first points it can read:
-        one whose date cannot be told makes no pack (needs_date), and points
-        it cannot read would leave the import of hours with no house.
+        BEV names them, its streets and Gemeinden read whole (seconds), and
+        first points it can read: points it cannot read would leave the
+        import of hours with no house. Not its reference date: a file that
+        gives none is imported with none noted, and makes no pack
+        (needs_date), rather than no import.
         """
         try:
             with zipfile.ZipFile(path) as archive:
-                for name in (cls.STREETS, cls.MUNICIPALITIES):
-                    cls._table(archive, name)
+                cls._names(archive)
                 at, reader = cls._table(archive, cls.ADDRESSES)
                 sample = [[row[i] if i < len(row) else '' for i in at] for row, _ in zip(reader, range(cls.SAMPLE))]
-                cls._reference_date(archive)
         except UNREADABLE as exc:
             raise RegistryError('{} cannot be read: {}'.format(path, exc)) from exc
         if not any(cls._placed(row[9].strip(), row[7], row[8]) for row in sample):
@@ -142,14 +142,18 @@ class Bev(PointRegister):
     @classmethod
     def check_download(cls, path):
         """
-        Of a download, every file of the zip unpacked, which checks its CRC:
-        BEV publishes no checksum, and replaces the file at its address
-        twice a year. Seconds.
+        Of a download, every file of the zip unpacked, which checks its CRC,
+        and its addresses read whole as text: BEV publishes no checksum, and
+        replaces the file at its address twice a year. Seconds.
         """
         cls.check(path)
         try:
             with zipfile.ZipFile(path) as archive:
                 broken = archive.testzip()
+                if broken is None:
+                    with io.TextIOWrapper(archive.open(cls.ADDRESSES), encoding='utf-8-sig', newline='') as text:
+                        while text.read(1 << 20):
+                            pass
         except UNREADABLE as exc:
             raise RegistryError('{} cannot be read whole: {}'.format(path, exc)) from exc
         if broken is not None:
@@ -191,11 +195,13 @@ class Bev(PointRegister):
         """
         Its points, a list of rows at a time, as registry_points holds them,
         in MGI's Lambert. A parcel's address, one beside another's number,
-        one with no number, street or position, or in a zone it does not
-        know, is left out, and counted.
+        one with no number, street or position, in a zone it does not know
+        or outside where a point of its zone can be, is left out, and
+        counted: GDAL projects a zone's points together, and a point it
+        cannot would fail them all.
         """
         left = {'of a parcel': 0, 'beside another\'s number': 0, 'with no number or street': 0,
-                'with no position': 0, 'in another coordinate system': 0}
+                'with no position': 0, 'in another coordinate system': 0, 'outside its zone': 0}
         try:
             with zipfile.ZipFile(path) as archive:
                 yield from cls._points(archive, left)
@@ -248,6 +254,9 @@ class Bev(PointRegister):
                 continue
             if zone not in ZONES:
                 left['in another coordinate system'] += 1
+                continue
+            if not cls._placed(zone, x, y):
+                left['outside its zone'] += 1
                 continue
             rows.append(('BEV:' + code if code.isdigit() else 'BEV:', number,
                          postcode if POSTCODE.match(postcode) else '', street, cls.street_name(street),
