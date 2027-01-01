@@ -35,6 +35,7 @@ addr:place as often; a house of it OSM has is found by its number within 50 m.
 import csv
 import io
 import math
+import os
 import re
 import struct
 import zipfile
@@ -146,7 +147,9 @@ class Bev(PointRegister):
         """
         Of a download, every file of the zip unpacked, which checks its CRC,
         and its addresses read whole as text: BEV publishes no checksum, and
-        replaces the file at its address twice a year. Seconds.
+        replaces the file at its address twice a year. Seconds. And its
+        reference date, where it would replace a file: one that gives none
+        makes no pack, and the one before may have.
         """
         cls.check(path)
         try:
@@ -160,6 +163,11 @@ class Bev(PointRegister):
             raise RegistryError('{} cannot be read whole: {}'.format(path, exc)) from exc
         if broken is not None:
             raise RegistryError('{} cannot be read whole: {} is broken'.format(path, broken))
+        if os.path.exists(cls.path()):
+            try:
+                cls.data_date(path)
+            except (RegistryError, *UNREADABLE) as exc:
+                raise RegistryError('{} gives no reference date, which its credit needs: {}'.format(path, exc)) from exc
 
     @classmethod
     def _reference_date(cls, archive):

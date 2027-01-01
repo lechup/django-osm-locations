@@ -197,8 +197,10 @@ class TestItsFileIsChecked:
             Bev.check(write_register(tmp_path, [], members=members))
 
     @pytest.mark.parametrize('text', [b'BEV\r\n\r\nwww.bev.gv.at', b'Stichtag: 2027-04-01', None])
-    def test_but_one_that_gives_no_reference_date_is_one(self, tmp_path, text):
+    def test_but_one_that_gives_no_reference_date_is_one(self, tmp_path, settings, text):
         """Imported with none noted, and no pack made of it (needs_date): not no import."""
+        # where it replaces no file
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
         members = tables([row('000002', '1', EISENSTADT)])
         if text is None:
             del members['Aktualitaetsstand.txt']
@@ -249,6 +251,30 @@ class TestItsFileIsChecked:
             read(path)
         with pytest.raises(RegistryError, match='cannot be read whole'):
             Bev.check_download(path)
+
+    def test_a_download_without_its_date_replaces_nothing(self, tmp_path, settings, monkeypatch):
+        """The file before gives its date, which a pack's credit needs: the first is taken without."""
+        settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')
+        os.makedirs(os.path.dirname(Bev.path()))
+        members = tables([row('000002', '1', EISENSTADT)])
+        del members['Aktualitaetsstand.txt']
+        undated = open(write_register(tmp_path, [], members=members, name='undated.zip'), 'rb').read()
+
+        def download(url, path, say, data_dir):
+            with open(path, 'wb') as file:
+                file.write(undated)
+
+        from django_osm_locations.utils import download as downloads
+        monkeypatch.setattr(downloads, 'download_extract', download)
+        assert Bev.ensure(say=lambda *a: None) == Bev.path()
+        assert Bev.edition_date(Bev.path(), say=lambda *a: None) is None
+
+        os.replace(write_register(tmp_path, [row('000002', '1', EISENSTADT)]), Bev.path())
+        before = open(Bev.path(), 'rb').read()
+        with pytest.raises(RegistryError, match='gives no reference date.*is kept'):
+            Bev.ensure(update=True, say=lambda *a: None)
+        assert open(Bev.path(), 'rb').read() == before
+        assert not os.path.exists(Bev.path() + '.new')
 
     def test_a_download_cut_off_replaces_nothing(self, tmp_path, settings, monkeypatch):
         settings.LOCATIONS_DATA_DIR = str(tmp_path / 'data')

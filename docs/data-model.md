@@ -543,7 +543,8 @@ read in LV95, where a file in LV03 would put every house outside the
 country; nor does BEV, whose zip is unpacked whole too, its tables read
 whole as text and its first points in a zone of MGI. A BEV file whose
 reference date cannot be told is imported with none noted, and makes no
-pack: its credit is the date. A
+pack: its credit is the date; a download of one does not replace the file
+before it. A
 register of which no point is read at all is a file that cannot be read as
 it was, not one with no houses: what it added before is kept as it was.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;
