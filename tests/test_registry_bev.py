@@ -22,18 +22,24 @@ ADDRESS = ('ADRCD;GKZ;OKZ;PLZ;SKZ;ZAEHLSPRENGEL;HAUSNRTEXT;HAUSNRZAHL1;HAUSNRBUC
            'QUELLADRESSE;BESTIMMUNGSART').split(';')
 STREET = 'SKZ;STRASSENNAME;STRASSENNAMENZUSATZ;SZUSADRBEST;GKZ;ZUSTELLORT;ZUSTELLORT_ID'.split(';')
 MUNICIPALITY = ['GKZ', 'GEMEINDENAME']
+#: (SKZ, its name, its Gemeinde, the name beside it, whether that is part of the address)
 STREETS = [
-    ('000001', 'Josef Stanislaus Albach-Gasse', '10101'), ('000002', 'Hauptstraße', '10101'),
-    ('100001', 'Herrengasse', '60101'), ('200001', 'Getreidegasse', '50101'),
-    ('300001', 'Maria-Theresien-Straße', '70101'), ('400001', 'Unterpurkla', '62347'),
+    ('000001', 'Josef Stanislaus Albach-Gasse', '10101', '', '0'), ('000002', 'Hauptstraße', '10101', '', '0'),
+    ('100001', 'Herrengasse', '60101', '', '0'), ('200001', 'Getreidegasse', '50101', '', '0'),
+    ('300001', 'Maria-Theresien-Straße', '70101', '', '0'), ('400001', 'Unterpurkla', '62347', '', '0'),
+    # a Gemeinde's two Hauptstraßen, of two of its villages, whose names are part of their addresses;
+    # and a street whose name beside it is not
+    ('111451', 'Hauptstraße', '10408', 'Neusiedl', '1'), ('115729', 'Hauptstraße', '10408', 'Limbach', '1'),
+    ('111452', 'Kirchengasse', '10408', 'Neusiedl', '0'),
 ]
 MUNICIPALITIES = [('10101', 'Eisenstadt'), ('60101', 'Graz'), ('50101', 'Salzburg'), ('70101', 'Innsbruck'),
-                  ('62347', 'Halbenrain')]
+                  ('62347', 'Halbenrain'), ('10408', 'Güssing')]
 #: Eisenstadt's Hauptstraße and Graz's Herrengasse (M34), Salzburg's
 #: Getreidegasse (M31), Innsbruck's Maria-Theresien-Straße (M28), and a
 #: village of Styria whose streets are its name.
-EISENSTADT, GRAZ, SALZBURG, INNSBRUCK, PURKLA = (
-    (16.5239, 47.8470), (15.4391, 47.0712), (13.0433, 47.7999), (11.3946, 47.2660), (15.9317, 46.7211))
+EISENSTADT, GRAZ, SALZBURG, INNSBRUCK, PURKLA, GUSSING = (
+    (16.5239, 47.8470), (15.4391, 47.0712), (13.0433, 47.7999), (11.3946, 47.2660), (15.9317, 46.7211),
+    (16.3247, 47.0577))
 ZONE_OF = {EISENSTADT: '31256', GRAZ: '31256', SALZBURG: '31255', INNSBRUCK: '31254', PURKLA: '31256'}
 DATE = ('BEV - Bundesamt für Eich- und Vermessungswesen\r\n\r\nProdukt: Adresse Relationale Tabellen - '
         'Stichtagsdaten\r\n\r\nAktualitätsstand (Stichtag) der enthaltenen Daten: 01.10.2026\r\n\r\nwww.bev.gv.at')
@@ -80,8 +86,8 @@ def csv_text(header, rows):
 def tables(rows, address=ADDRESS):
     return {
         'ADRESSE.csv': csv_text(address, rows).encode('utf-8'),
-        'STRASSE.csv': csv_text(STREET, [(code, name, '', '0', gkz, '', '') for code, name, gkz in STREETS])
-        .encode('utf-8'),
+        'STRASSE.csv': csv_text(STREET, [(code, name, beside, flag, gkz, '', '')
+                                         for code, name, gkz, beside, flag in STREETS]).encode('utf-8'),
         'GEMEINDE.csv': csv_text(MUNICIPALITY, MUNICIPALITIES).encode('utf-8'),
         'ORTSCHAFT.csv': csv_text(['GKZ', 'OKZ', 'ORTSNAME'], []).encode('utf-8'),
         'Aktualitaetsstand.txt': DATE.encode('cp1252'),
@@ -126,6 +132,16 @@ class TestItsFile:
         assert [point[6] for point in points] == ['Graz', 'Salzburg', 'Innsbruck']
         for point, (at, _, _) in zip(points, places):
             assert (point[8], point[9]) == pytest.approx(in_lambert(at), abs=0.05)
+
+    def test_in_the_village_where_its_name_is_part_of_the_address(self, tmp_path):
+        """Not as two Hauptstraße 5 of one Gemeinde."""
+        path = write_register(tmp_path, [
+            row('111451', '5', GUSSING, code=1, municipality='10408'),
+            row('115729', '5', east(GUSSING, 2500), code=2, municipality='10408'),
+            row('111452', '2', GUSSING, code=3, municipality='10408'),
+        ])
+        assert [(point[3], point[1], point[6]) for point in read(path)] == [
+            ('Hauptstraße', '5', 'Neusiedl'), ('Hauptstraße', '5', 'Limbach'), ('Kirchengasse', '2', 'Güssing')]
 
     def test_a_range_as_osm_writes_it(self, tmp_path):
         (point,) = read(write_register(tmp_path, [row('000002', '12 - 14', EISENSTADT)]))
@@ -315,6 +331,8 @@ def world(importer, tmp_path):
         # what OSM has not: on a street OSM has houses of, and has not
         row('000002', '3', east(EISENSTADT, 60), code=5),
         row('200001', '9', SALZBURG, code=6, postcode='5020', municipality='50101'),
+        row('111451', '5', GUSSING, code=9, postcode='7540', municipality='10408'),
+        row('115729', '5', east(GUSSING, 2500), code=10, postcode='7540', municipality='10408'),
         # a parcel's, and one beside another's number
         row('000002', 'GNR 480/3', east(EISENSTADT, 200), code=7, parcel='1'),
         row('000002', 'neben 1', east(EISENSTADT, 10), code=8, text='neben'),
@@ -325,22 +343,31 @@ def world(importer, tmp_path):
 
 def registered():
     from django_osm_locations.models import Address
-    return {(a.street_name, a.house_number): a for a in Address.objects.filter(registry_id__startswith='BEV:')}
+    return {(a.street_name, a.house_number, a.settlement_name): a
+            for a in Address.objects.filter(registry_id__startswith='BEV:')}
 
 
 @pytest.mark.django_db
 class TestTheImport:
     def test_adds_what_osm_has_not(self, world):
         _, added, _ = world
-        assert added == 2
-        assert sorted(registered()) == [('Getreidegasse', '9'), ('Hauptstraße', '3')]
+        assert added == 4
+        assert sorted(registered()) == [('Getreidegasse', '9', 'Salzburg'), ('Hauptstraße', '3', 'Eisenstadt'),
+                                        ('Hauptstraße', '5', 'Limbach'), ('Hauptstraße', '5', 'Neusiedl')]
 
     def test_in_its_gemeinde_and_by_its_code(self, world):
-        house = registered()[('Getreidegasse', '9')]
+        house = registered()[('Getreidegasse', '9', 'Salzburg')]
         assert (house.name, house.settlement_name, house.postcode) == ('Getreidegasse 9', 'Salzburg', '5020')
         assert house.registry_id == 'BEV:6'
         # where it is, within a metre, read from its zone and back
         assert house.center.distance(Point(*SALZBURG, srid=4326)) * 75800 < 1
+
+    def test_each_in_its_village_where_one_gemeinde_has_two_streets_of_one_name(self, world):
+        from django_osm_locations.models import Address
+
+        found = Address.objects.filter(registry_id__in=['BEV:9', 'BEV:10']).order_by('registry_id')
+        assert [(a.registry_id, a.name, a.settlement_name) for a in found] == [
+            ('BEV:10', 'Hauptstraße 5', 'Limbach'), ('BEV:9', 'Hauptstraße 5', 'Neusiedl')]
 
     def test_gives_its_postcode_to_osms_house_without_one(self, world):
         from django_osm_locations.models import Address
@@ -353,7 +380,7 @@ class TestTheImport:
     def test_again_rewrites_what_it_added_in_place(self, world, importer):
         _, _, path = world
         before = {key: a.pk for key, a in registered().items()}
-        assert Bev.add_addresses(importer, say=lambda *a: None, points=Bev.points(path, say=lambda *a: None)) == 2
+        assert Bev.add_addresses(importer, say=lambda *a: None, points=Bev.points(path, say=lambda *a: None)) == 4
         assert {key: a.pk for key, a in registered().items()} == before
 
 

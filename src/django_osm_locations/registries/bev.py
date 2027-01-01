@@ -21,7 +21,14 @@ M28, M31 or M34 (EPSG:31254, 31255, 31256), read into MGI's Lambert of the
 whole country (EPSG:31287), the same datum, so that the pairing measures
 metres in one system. It is paired by its street and number, not its town,
 and named in its Gemeinde, as 92% of OSM's addresses it has are: 62% name the
-Ortschaft, the village within it, and 74% the post's town. A village without
+Ortschaft, the village within it, and 74% the post's town. Where a Gemeinde
+has two streets of one name, in two of its villages, the register gives each
+the village's name beside it, "Hauptstraße" in "Neusiedl" and in "Limbach",
+and says where that is part of the address (SZUSADRBEST): there the house is
+named in it, and not twice as "Hauptstraße 5" of one Gemeinde -- of 7,302
+such names of 2026-10-01, 275 are left, each twice in the register. OSM's
+houses there name the one or the other about as often: of those where the
+two differ, 36% the village's, 41% the Gemeinde. A village without
 streets has its name for a street, "Unterpurkla 12", which OSM names as an
 addr:place as often; a house of it OSM has is found by its number within 50 m.
 """
@@ -75,7 +82,7 @@ class Bev(PointRegister):
     ADDRESSES, STREETS, MUNICIPALITIES, DATE = 'ADRESSE.csv', 'STRASSE.csv', 'GEMEINDE.csv', 'Aktualitaetsstand.txt'
     FIELDS = {
         ADDRESSES: ('ADRCD', 'GKZ', 'PLZ', 'SKZ', 'HAUSNRTEXT', 'HNR_ADR_ZUSAMMEN', 'GNRADRESSE', 'RW', 'HW', 'EPSG'),
-        STREETS: ('SKZ', 'STRASSENNAME'),
+        STREETS: ('SKZ', 'STRASSENNAME', 'STRASSENNAMENZUSATZ', 'SZUSADRBEST'),
         MUNICIPALITIES: ('GKZ', 'GEMEINDENAME'),
     }
     #: Points read from the file at a time.
@@ -200,12 +207,18 @@ class Bev(PointRegister):
 
     @classmethod
     def _names(cls, archive):
-        """Its streets' names, and its Gemeinden's, by their codes."""
-        names = []
-        for table in (cls.STREETS, cls.MUNICIPALITIES):
-            at, reader = cls._table(archive, table)
-            names.append({row[at[0]].strip(): ' '.join(row[at[1]].split()) for row in reader if len(row) > max(at)})
-        return names
+        """
+        Its streets' names by their codes, each with the name beside it where
+        that is part of the address, or '' (SZUSADRBEST); and its Gemeinden's.
+        """
+        at, reader = cls._table(archive, cls.STREETS)
+        streets = {}
+        for row in reader:
+            code, name, beside, of_the_address = (' '.join(row[i].split()) if i < len(row) else '' for i in at)
+            streets[code] = (name, beside if of_the_address == '1' else '')
+        at, reader = cls._table(archive, cls.MUNICIPALITIES)
+        municipalities = {row[at[0]].strip(): ' '.join(row[at[1]].split()) for row in reader if len(row) > max(at)}
+        return streets, municipalities
 
     @classmethod
     def _points(cls, archive, left):
@@ -222,7 +235,7 @@ class Bev(PointRegister):
                 left['beside another\'s number'] += 1
                 continue
             number = number_of(number)
-            street = streets.get(street_code, '')
+            street, town = streets.get(street_code, ('', ''))
             if not re.search(r'\d', number) or not street:
                 left['with no number or street'] += 1
                 continue
@@ -238,7 +251,7 @@ class Bev(PointRegister):
                 continue
             rows.append(('BEV:' + code if code.isdigit() else 'BEV:', number,
                          postcode if POSTCODE.match(postcode) else '', street, cls.street_name(street),
-                         street_code, municipalities.get(municipality, ''), municipality, x, y, zone))
+                         street_code, town or municipalities.get(municipality, ''), municipality, x, y, zone))
             if len(rows) >= cls.BATCH:
                 yield cls._projected(rows)
                 rows = []

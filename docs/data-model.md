@@ -502,7 +502,11 @@ their row, MGI's M28, M31 or M34, and read into MGI's Lambert of the whole
 country, the same datum, to be paired in metres. A house is paired by its
 street and number, not its town, and named in its Gemeinde, as 92% of the
 houses OSM has of it are (62% name its Ortschaft, the village within, and
-74% the post's town). A village without streets has its name for a street,
+74% the post's town). Where a Gemeinde has two streets of one name, in two
+of its villages, the register gives each the village's name beside it and
+says where that is part of the address (`SZUSADRBEST`): the house is named
+in the village there, `Hauptstraße 5` in `Neusiedl` and in `Limbach`, not
+twice in the one Gemeinde. A village without streets has its name for a street,
 `Unterpurkla 12`, which OSM names as an `addr:place` as often: a house of it
 OSM has is found by its number within 50 m.
 
