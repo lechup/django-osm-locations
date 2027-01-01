@@ -212,4 +212,9 @@ Austria's come from the address register of the Bundesamt für Eich- und
 Vermessungswesen (BEV), its data of a reference date, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 "© Österreichisches Adressregister, Stichtagsdaten vom" and the date.
+Belgium's come from BeST-Address, which the FPS BOSA makes of the three
+regions' registers, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
+each region credited as its own licence asks: "Bron: Digitaal Vlaanderen",
+"Source : Service public de Wallonie (SPW) - ICAR - Points d'adresses" with
+the date of its data, and "BeSt Brussels, paradigm.brussels" (CC0).
 Each pack's `NOTICE` gives the credits and licences of its data.

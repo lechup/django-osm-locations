@@ -408,14 +408,17 @@ addresses holds the houses nobody has mapped yet, and the import adds them
 once OSM's are written; so far Poland's, the address points of PRG
 (Państwowy Rejestr Granic, GUGiK), Finland's, the open addresses of Ryhti
 (Syke), Switzerland's and Liechtenstein's, the official directory of
-building addresses swisstopo publishes, and Austria's, the address register
-of BEV. Of PRG's 8,624,700 points of
+building addresses swisstopo publishes, Austria's, the address register
+of BEV, and Belgium's, BeST-Address, which the FPS BOSA makes of the three
+regions' registers. Of PRG's 8,624,700 points of
 2026-12-23, 493,238 (5.7%) had no OSM address, 65,000 of them none within
 100 m; of Ryhti's 1.9 million addresses of 2026-12-29 about 1.1 million (58%)
 were not among OSM's 853,588, 933,000 of them with none within 100 m; of
 swisstopo's 2.47 million real Swiss addresses with a number of their own,
 341,415 (13.8%), and 516 of Liechtenstein's 12,733; of BEV's 2.5 million
-houses of 2026-10-01, about 276,685 (11%).
+houses of 2026-10-01, about 276,685 (11%); of BeST's 4.6 million of
+December 2026, 606,665 (13.2%): 345,720 in Flanders, 259,510 in Wallonia and
+1,435 in Brussels.
 
 A house is in both more often than not, under names written two ways. A
 point is OSM's house where an OSM address has its town, street and number
@@ -510,6 +513,31 @@ twice in the one Gemeinde. A village without streets has its name for a street,
 `Unterpurkla 12`, which OSM names as an `addr:place` as often: a house of it
 OSM has is found by its number within 50 m.
 
+BeST is a register of each region, `BEST-VLG`, `BEST-WAL` and `BEST-BRU`,
+each its own file and credit, whose ids are the address's in BeST, numbered
+in each region apart. It has a row for each letter box of a house (`RDC`,
+`0003`): 7.2 million rows for 4.6 million houses. A house is its row of no
+box, or the first of its boxes where it has none; an address proposed,
+retired or rejected is left out, and so is one at Lambert 2008's origin,
+130,462 of Wallonia's in December 2026, which have no position. A house is
+paired by its street and number, not its town, and named as OSM names each
+region's streets: in Dutch in Flanders; in French in Wallonia, and in
+German in the German-speaking Community's nine municipalities; in Brussels
+in both, `Rue Laneau - Laneaustraat`, and paired by either. Its town is its
+municipality's in Flanders, where OSM's houses name one (a quarter do); the
+post's in Wallonia, the municipality's section (`Jambes` of Namur), as OSM's
+do, and the municipality's German name in the German-speaking Community
+(`Sankt Vith`, not `Saint-Vith`), whose sections BeST does not give; in
+Brussels the commune's, in both languages where they differ. A house of
+letter boxes alone takes the least id of them, whatever the file's order.
+Each region's register is paired with all of OSM's houses in Belgium, not
+only its own region's: at a regional border a house OSM lacks can be taken
+for a neighbouring region's house of the same street and number, and not
+added. Measured in December 2026 that was 96 houses of 4.6 million
+(Flanders 61, Wallonia 29, Brussels 6), against 606,665 added; pairing
+inside each region's border alone would instead add twice the houses that
+lie on it.
+
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
 `--update`; and opened, to see its layer and its fields are there, so that
@@ -525,11 +553,13 @@ temporary tables take a gigabyte of PostgreSQL's memory where the session
 has had none before, which the session keeps to its end: the step closes
 it after, unless it runs inside its caller's transaction.
 Ryhti's file, a gzip of 350 MB Syke makes each morning, is read as it is,
-and so is swisstopo's, a zip of one CSV (137 MB for Switzerland), and BEV's,
-a zip of its tables (113 MB), in about a minute each. A point with no
+and so is swisstopo's, a zip of one CSV (137 MB for Switzerland), BEV's,
+a zip of its tables (113 MB), and each of BeST's (153 MB for Flanders), in
+about a minute each. A point with no
 position is left out, and counted, as is one of Ryhti's with no number or
-street, one of swisstopo's planned, without a number or of a sub-number, and
-one of BEV's of a parcel or beside another's number. The date of the data
+street, one of swisstopo's planned, without a number or of a sub-number,
+one of BEV's of a parcel or beside another's number, and one of BeST's not
+current or a letter box of a house. The date of the data
 the import read, PRG's and swisstopo's in their zips, BEV's reference date
 in its `Aktualitaetsstand.txt` and Ryhti's in its gzip, is noted in the database
 with the addresses
@@ -544,7 +574,12 @@ country; nor does BEV, whose zip is unpacked whole too, its tables read
 whole as text and its first points in a zone of MGI. A BEV file whose
 reference date cannot be told is imported with none noted, and makes no
 pack: its credit is the date; a download of one does not replace the file
-before it. A
+before it. Nor does BOSA publish a checksum: a download of BeST is unpacked
+whole and read as text, and a point with a position read in Lambert 2008,
+where a file in Lambert 72 would put every house outside the country.
+Wallonia's credit carries the date of its data, BeST's of the file: one
+whose zip does not say it makes no pack, as BEV's, and a download of one
+does not replace the file before it. A
 register of which no point is read at all is a file that cannot be read as
 it was, not one with no houses: what it added before is kept as it was.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;

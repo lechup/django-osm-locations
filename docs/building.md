@@ -121,7 +121,9 @@ flowchart TD
    pairing it, with `unzip` installed and 7.3 GB of disk free beside it for
    the while; Finland's Ryhti, 350 MB; Switzerland's directory of building
    addresses, 137 MB, about a minute, and Liechtenstein's, 386 KB; Austria's
-   address register, 113 MB, about a minute (see
+   address register, 113 MB, about a minute; Belgium's BeST-Address, a file
+   of each region, 231 MB, about two minutes to read, each paired on its own
+   (see
    [Addresses from a country's register](data-model.md#addresses-from-a-countrys-register)).
 3. `locations_clip_borders_to_land`, then `locations_check_coverage <country>`,
    which writes `local/logs/coverage-<iso>.json`. Its report stops nothing

@@ -561,7 +561,12 @@ its list of sources, which the pack's NOTICE is. Austria's hold them from
 BEV's address register under CC BY 4.0, whose credit carries the reference
 date of its data in every product, "© Österreichisches Adressregister,
 Stichtagsdaten vom 01.10.2026": in the NOTICE and the release notes, and no
-pack is made where the date cannot be told. `pack-snapshot.sh`
+pack is made where the date cannot be told. Belgium's hold them from
+BeST-Address, which the FPS BOSA makes of the three regions' registers under
+CC BY 4.0, with each region's own credit beside BOSA's: "Bron: Digitaal
+Vlaanderen", which the Flemish model licence asks for; the SPW's words, which
+carry the date of its data (BeST's, made of them); and paradigm.brussels',
+whose data are CC0, all the same. `pack-snapshot.sh`
 names the registers of the pack's country, and packs nothing where it cannot
 tell which they are.
 
