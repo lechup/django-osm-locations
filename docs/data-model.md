@@ -407,13 +407,15 @@ OSM's addresses are where somebody mapped them. A country's register of
 addresses holds the houses nobody has mapped yet, and the import adds them
 once OSM's are written; so far Poland's, the address points of PRG
 (Państwowy Rejestr Granic, GUGiK), Finland's, the open addresses of Ryhti
-(Syke), and Switzerland's and Liechtenstein's, the official directory of
-building addresses swisstopo publishes. Of PRG's 8,624,700 points of
+(Syke), Switzerland's and Liechtenstein's, the official directory of
+building addresses swisstopo publishes, and Austria's, the address register
+of BEV. Of PRG's 8,624,700 points of
 2026-12-23, 493,238 (5.7%) had no OSM address, 65,000 of them none within
 100 m; of Ryhti's 1.9 million addresses of 2026-12-29 about 1.1 million (58%)
 were not among OSM's 853,588, 933,000 of them with none within 100 m; of
 swisstopo's 2.47 million real Swiss addresses with a number of their own,
-341,415 (13.8%), and 516 of Liechtenstein's 12,733.
+341,415 (13.8%), and 516 of Liechtenstein's 12,733; of BEV's 2.5 million
+houses of 2026-10-01, about 276,685 (11%).
 
 A house is in both more often than not, under names written two ways. A
 point is OSM's house where an OSM address has its town, street and number
@@ -490,6 +492,20 @@ recalculation, which tells a house repeated by its slug, where the dot is
 not, still merges a house added into OSM's shed of its digits within 100 m
 (`11` into `1.1`): 22 of the 341,415 in December 2026.
 
+BEV's register is of a reference date, the Stichtag, twice a year, and gives
+a point for each address, its id the address's code, `BEV:<ADRCD>`. Only a
+house is added: not the address of a parcel, numbered by it (`GNR 480/3`,
+17,553 of 2026-10-01), nor one beside another's number (`neben 1`, `vor 3`,
+650), nor one with no number (`Parz.`, 1,792). A range is written as OSM
+writes it, `12-14` for `12 - 14`. Its points are in the Gauss-Krüger zone of
+their row, MGI's M28, M31 or M34, and read into MGI's Lambert of the whole
+country, the same datum, to be paired in metres. A house is paired by its
+street and number, not its town, and named in its Gemeinde, as 92% of the
+houses OSM has of it are (62% name its Ortschaft, the village within, and
+74% the post's town). A village without streets has its name for a street,
+`Unterpurkla 12`, which OSM names as an `addr:place` as often: a house of it
+OSM has is found by its number within 50 m.
+
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
 `--update`; and opened, to see its layer and its fields are there, so that
@@ -505,11 +521,13 @@ temporary tables take a gigabyte of PostgreSQL's memory where the session
 has had none before, which the session keeps to its end: the step closes
 it after, unless it runs inside its caller's transaction.
 Ryhti's file, a gzip of 350 MB Syke makes each morning, is read as it is,
-and so is swisstopo's, a zip of one CSV (137 MB for Switzerland), in about a
-minute. A point with no position is left out, and counted, as is one of
-Ryhti's with no number or street, and one of swisstopo's planned, without a
-number or of a sub-number. The date of the data the import read, PRG's and
-swisstopo's in their zips and Ryhti's in its gzip, is noted in the database
+and so is swisstopo's, a zip of one CSV (137 MB for Switzerland), and BEV's,
+a zip of its tables (113 MB), in about a minute each. A point with no
+position is left out, and counted, as is one of Ryhti's with no number or
+street, one of swisstopo's planned, without a number or of a sub-number, and
+one of BEV's of a parcel or beside another's number. The date of the data
+the import read, PRG's and swisstopo's in their zips, BEV's reference date
+in its `Aktualitaetsstand.txt` and Ryhti's in its gzip, is noted in the database
 with the addresses
 (`RegistryEdition`), and an index built of them carries it into its
 snapshot, for the pack's `NOTICE` (see
@@ -518,7 +536,10 @@ unpacked whole, which checks its length and CRC, and its first points read,
 before it replaces the file that worked: Syke publishes no checksum, nor
 does swisstopo, whose zip is unpacked whole so too, and its first points
 read in LV95, where a file in LV03 would put every house outside the
-country. A
+country; nor does BEV, whose zip is unpacked whole too, its reference date
+read and its first points in a zone of MGI. A BEV file whose reference date
+cannot be told is imported with none noted, and makes no pack: its credit
+is the date. A
 register of which no point is read at all is a file that cannot be read as
 it was, not one with no houses: what it added before is kept as it was.
 `LOCATIONS_REGISTRY_ADDRESSES = False` leaves every register out;

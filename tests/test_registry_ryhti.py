@@ -668,8 +668,8 @@ class TestTheNotice:
     def test_nor_of_a_register_this_code_does_not_know(self):
         from django_osm_locations.registries import NoticeError, notice
 
-        with pytest.raises(NoticeError, match='BEV'):
-            notice('at', 'at-2027-01-10', {'BEV': {'houses': 5, 'data_date': '2027-01-02'}})
+        with pytest.raises(NoticeError, match='NO-SUCH-REGISTER'):
+            notice('at', 'at-2027-01-10', {'NO-SUCH-REGISTER': {'houses': 5, 'data_date': '2027-01-02'}})
 
 
 def test_the_batch_read_ahead_is_let_go_of_once_read():

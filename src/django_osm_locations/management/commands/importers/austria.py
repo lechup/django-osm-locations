@@ -1,3 +1,4 @@
+from ....registries.bev import Bev
 from .nordic import AdminLevelImporter
 
 
@@ -16,6 +17,8 @@ class AustriaImporter(AdminLevelImporter):
 
     The extract reaches into all eight neighbours, which the country boundary
     filter excludes.
+
+    The houses OSM has not come from BEV's address register (registries.bev).
     """
 
     geofabrik_name = 'austria'
@@ -36,6 +39,7 @@ class AustriaImporter(AdminLevelImporter):
     whitelist_tags = AdminLevelImporter.whitelist_tags + ['ref:at:gkz']
     coverage_regions = (('countrysubarea', (4,)), ('place', (4,)))
     coverage_municipalities = (('place', (4, 6, 8)),)
+    registries = (Bev,)
 
     @classmethod
     def _is_city_division(cls, tags):
