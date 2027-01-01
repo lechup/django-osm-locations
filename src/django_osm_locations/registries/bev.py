@@ -50,10 +50,12 @@ POSTCODE = re.compile(r'^\d{4}$')
 UNREADABLE = (OSError, EOFError, zipfile.BadZipFile, zlib.error, UnicodeDecodeError, csv.Error, KeyError)
 #: The Gauss-Krüger zones of MGI its rows are in, and where a point of each
 #: can be: x from the zone's meridian, y from 5,000 km south of the equator.
+#: Those of 2026-10-01 were within 121 km of it, and 141 to 432 km north.
 ZONES = {'31254': 'M28', '31255': 'M31', '31256': 'M34'}
-BOUNDS = (-200_000, 100_000, 200_000, 450_000)
-#: "Stichtag" in Aktualitaetsstand.txt, and the date after it.
-REFERENCE_DATE = re.compile(r'Stichtag[^\d]*(\d{1,2})\.(\d{1,2})\.(\d{4})')
+BOUNDS = (-300_000, 50_000, 300_000, 500_000)
+#: "Stichtag", the word alone (not "Stichtagsdaten", the product's name), in
+#: Aktualitaetsstand.txt, and the date after it on its line.
+REFERENCE_DATE = re.compile(r'\bStichtag\b[^\d\r\n]*(\d{1,2})\.(\d{1,2})\.(\d{4})')
 
 
 def number_of(text):

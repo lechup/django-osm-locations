@@ -335,6 +335,14 @@ def notice(token, name, registries=None):
         return text
     text += '\nAddresses OpenStreetMap does not have were added from:\n'
     for registry, day in found:
+        if day is None and registry.needs_date and registries is None:
+            # a snapshot exported before they said which registers they hold,
+            # whose houses of it, if any, cannot be credited as its licence asks
+            raise NoticeError(
+                '{} asks for the date of its data, and {} does not say which registers it holds, nor '
+                'their dates: exported before 0.4.28, whose export wrote neither. Export it again '
+                '(locations_export_snapshot, as repair-packs.sh does), which says so, or pack it with '
+                'the code that built it'.format(registry.attribution, name))
         if day is None and registry.needs_date:
             raise NoticeError(
                 '{} asks for the date of its data, and {} gives none: the export puts it in the snapshot '

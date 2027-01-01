@@ -659,8 +659,10 @@ class TestTheNotice:
         from django_osm_locations.registries import NoticeError, notice
 
         monkeypatch.setattr(Ryhti, 'needs_date', True)
-        with pytest.raises(NoticeError, match='Syke Ryhti.*locations_add_registry_addresses finland'):
+        with pytest.raises(NoticeError, match='Syke Ryhti.*fi-2026-12-30 does not say.*Export it again'):
             notice('fi', 'fi-2026-12-30')
+        with pytest.raises(NoticeError, match='Syke Ryhti.*locations_add_registry_addresses finland'):
+            notice('fi', 'fi-2026-12-30', {'RYHTI': {'houses': 5}})
         with pytest.raises(NoticeError, match='fi-2026-12-30 gives none'):
             notice('fi', 'fi-2026-12-30', {'RYHTI': {'houses': 5, 'data_date': None}})
         assert 'Data as of: 2026-12-29' in notice('fi', 'fi-2026-12-30', RYHTI_HELD)

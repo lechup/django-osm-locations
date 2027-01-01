@@ -273,6 +273,12 @@ class TestItsDate:
     def test_the_reference_date_it_gives(self, tmp_path):
         assert Bev.data_date(write_register(tmp_path, [])) == date(2026, 10, 1)
 
+    def test_and_not_another_date_after_the_products_name(self, tmp_path):
+        members = tables([])
+        members['Aktualitaetsstand.txt'] = DATE.replace(
+            'Stichtagsdaten\r\n', 'Stichtagsdaten\r\nErstellt am: 03.10.2026\r\n').encode('cp1252')
+        assert Bev.data_date(write_register(tmp_path, [], members=members)) == date(2026, 10, 1)
+
     def test_and_none_where_it_gives_none(self, tmp_path):
         """Not the day it was downloaded, which its credit would give as its reference date."""
         members = tables([])
@@ -314,6 +320,14 @@ class TestTheCountry:
 
         with pytest.raises(NoticeError, match='at-2027-01-05 gives none'):
             notice('at', 'at-2027-01-05', {'BEV': {'houses': 5, 'data_date': None}})
+
+    def test_nor_of_a_snapshot_that_does_not_say_which_registers_it_holds(self):
+        """Exported before 0.4.28: again, which says so, it is packed."""
+        from django_osm_locations.registries import NoticeError, notice
+
+        with pytest.raises(NoticeError, match='at-2026-12-20 does not say.*Export it again'):
+            notice('at', 'at-2026-12-20')
+        assert 'were added from' not in notice('at', 'at-2026-12-20', {})
 
 
 @pytest.fixture
