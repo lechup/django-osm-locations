@@ -530,6 +530,13 @@ do, and the municipality's German name in the German-speaking Community
 (`Sankt Vith`, not `Saint-Vith`), whose sections BeST does not give; in
 Brussels the commune's, in both languages where they differ. A house of
 letter boxes alone takes the least id of them, whatever the file's order.
+Each region's register is paired with all of OSM's houses in Belgium, not
+only its own region's: at a regional border a house OSM lacks can be taken
+for a neighbouring region's house of the same street and number, and not
+added. Measured in December 2026 that was 96 houses of 4.6 million
+(Flanders 61, Wallonia 29, Brussels 6), against 606,665 added; pairing
+inside each region's border alone would instead add twice the houses that
+lie on it.
 
 The register is downloaded into `LOCATIONS_DATA_DIR/registries/` with the
 extract, before the extract is read, and like it again only with
