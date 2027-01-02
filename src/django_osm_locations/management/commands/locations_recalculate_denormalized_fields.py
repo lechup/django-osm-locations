@@ -2256,7 +2256,13 @@ class Command(BaseCommand):
             cursor.execute(cls.get_sql_for_houses_of_no_street())
             taken = cursor.fetchall()
             if taken:
-                execute_values(cursor, cls.HOUSE_OF_NO_STREET_POSTCODE, taken, page_size=1000)
+                # for each street's house the one postcode it may take: OSM's own before a
+                # register's, then the least id, whatever page of the update it is on
+                given = {}
+                for gone, into, postcode, source in sorted(
+                        (row for row in taken if row[2]), key=lambda row: (row[1], row[3] != '', row[0])):
+                    given.setdefault(into, (into, postcode, source))
+                execute_values(cursor, cls.HOUSE_OF_NO_STREET_POSTCODE, list(given.values()), page_size=1000)
                 pairs = [(gone, into) for gone, into, *_ in taken]
                 execute_values(cursor, """
                     UPDATE "locations_address" AS a SET merged_into_id = v.keeper
@@ -2280,7 +2286,8 @@ class Command(BaseCommand):
         """
         ``(id, id of the house it is, its postcode, the register that is
         from)`` of each house of no street at all that is the house of a
-        street in its place, of its name in any case, and within
+        street in its place, of its name in any case and its number as it
+        is, and within
         SAME_HOUSE_METRES of it -- the nearest of them, in metres, flat, as
         utils.duplicates measures them.
 
@@ -2297,7 +2304,8 @@ class Command(BaseCommand):
                                 * cos(radians((ST_Y(s.center) + ST_Y(l.center)) / 2)) * 111320, 2)
                           + power((ST_Y(s.center) - ST_Y(l.center)) * 110540, 2))"""
         houses = """
-                SELECT a2.id, a2.place[1][2] AS place_slug, lower(a2.name) AS lowered, a2.center,
+                SELECT a2.id, a2.place[1][2] AS place_slug, lower(a2.name) AS lowered, a2.house_number,
+                       a2.center,
                        a2.registry_id <> '' AS registered, a2.postcode,
                        -- the register its postcode is from, '' where it is OSM's own
                        CASE WHEN a2.registry_id <> '' THEN split_part(a2.registry_id, ':', 1)
@@ -2311,7 +2319,10 @@ class Command(BaseCommand):
             near AS (
                 SELECT s.id, l.id AS into_id, {metres} AS metres, s.postcode, s.postcode_from
                 FROM streetless s
+                -- its number as it is: a link to its slug is kept by OSM id and number
+                -- (search.former_slugs), which 239D and 239d are two of
                 JOIN of_a_street l ON l.place_slug = s.place_slug AND l.lowered = s.lowered
+                                  AND l.house_number = s.house_number
                                   AND ST_DWithin(s.center, l.center, {reach})
                                   AND (s.registered OR NOT l.registered)
             )
@@ -2321,18 +2332,13 @@ class Command(BaseCommand):
         """.format(houses=houses, unlinked=cls.UNLINKED, metres=metres, reach=cls.REACH_DEGREES,
                    same=SAME_HOUSE_METRES)
 
-    #: The postcode of the house of no street given to the street's that has
-    #: none, with the register it is from: OSM's own, where one carries it,
-    #: before a register's.
+    #: The postcode of the house of no street given to the street's, with the
+    #: register it is from, where that has none, or has a register's and this
+    #: is OSM's own: as merged_postcode has them, OSM's before a register's.
     HOUSE_OF_NO_STREET_POSTCODE = """
         UPDATE "locations_address" AS a SET postcode = v.postcode, postcode_registry = v.given
-        FROM (
-            SELECT DISTINCT ON (into_id) into_id, postcode, given
-            FROM (VALUES %s) AS t(id, into_id, postcode, given)
-            WHERE postcode <> ''
-            ORDER BY into_id, given <> '', id
-        ) v
-        WHERE a.id = v.into_id AND a.postcode = ''
+        FROM (VALUES %s) AS v(into_id, postcode, given)
+        WHERE a.id = v.into_id AND (a.postcode = '' OR (a.postcode_registry <> '' AND v.given = ''))
     """
 
     #: How many settlements a street keeps from its addresses, and how many of

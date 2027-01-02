@@ -476,6 +476,32 @@ class TestAHouseOfNoStreetNamedAsOneOfAStreet:
         kept.refresh_from_db()
         assert kept.postcode == '00-901'
 
+    def test_osm_s_own_before_one_a_register_gave_it(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        Address.objects.filter(pk=kept.pk).update(postcode='00-999', postcode_registry='PRG')
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-901')
+        Denorm.merge_repeated_houses()
+        kept.refresh_from_db()
+        assert (kept.postcode, kept.postcode_registry) == ('00-901', '')
+
+    def test_and_osm_s_of_two_before_a_register_s_whatever_their_order(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        # two houses of no street, 180 m apart, each 90 m from the street's: the register's first
+        address('1', 20.0 + 90 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-999',
+                registry_id='PRG:1')
+        address('1', 20.0 - 90 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-901')
+        Denorm.merge_repeated_houses()
+        kept.refresh_from_db()
+        assert (kept.postcode, kept.postcode_registry) == ('00-901', '')
+        assert self.live() == [kept]
+
+    def test_not_one_of_its_number_in_the_other_case(self, square):
+        """Its old slug is kept by its OSM id and its number as it was."""
+        address('12a', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('12A', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 2
+
     def test_the_rows_merged_into_it_go_on_with_it(self, square):
         kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
         address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', way=True)
