@@ -540,6 +540,29 @@ class TestAHouseOfNoStreetNamedAsOneOfAStreet:
         Denorm.merge_repeated_houses()
         assert [a.pk for a in self.live()] == [kept.pk, kept.pk + 2]
 
+    def test_the_nearest_in_metres_not_in_degrees(self, square):
+        """95 m east is more degrees than 140 m north, at 50 degrees."""
+        other = street('Plac Defilad', WOLA, 20.0, 50.0 + 140 * NORTH, slug='plac-defilad-wola-2')
+        east = address('1', 20.0 + 95 * EAST, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0, 50.0 + 140 * NORTH, 'Plac Defilad', on=other)
+        address('1', 20.0, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        live = self.live()
+        assert len(live) == 2 and east in live
+
+    def test_nor_are_two_houses_of_the_street_made_one_through_it(self, square):
+        """Two buildings of Plac Defilad 1 180 m apart, one of no street 90 m from each."""
+        first = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        second = address('1', 20.0 + 180 * EAST, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 89 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [first, second]
+        # the one it is nearest takes it, and the other stays where it is
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert first.center.coords == pytest.approx((20.0 + 44.5 * EAST, 50.0))
+        assert second.center.coords == pytest.approx((20.0 + 180 * EAST, 50.0))
+
     def test_twice_changes_nothing_more(self, square):
         address('1', 20.0, 50.0, 'Plac Defilad', on=square)
         address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
