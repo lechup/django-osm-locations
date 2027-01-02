@@ -79,18 +79,14 @@ def merged_center(points, outlines, registered=None):
     return (sum(p[0] for p in chosen) / len(chosen), sum(p[1] for p in chosen) / len(chosen))
 
 
-def keeper(outlines, registered=None, linked=None):
+def keeper(outlines, registered=None):
     """
     Which of several rows stands for the house: the first outline, or the
     first of OSM's, or the first row. A register's stands for none OSM has.
-    Of OSM's, one of a street before one of none (``linked``), whose name it
-    has: that house is found on its street, "Plac Defilad 1" of
-    addr:street, not the two of addr:place beside it.
     """
     registered = registered or [False] * len(outlines)
-    linked = linked or [True] * len(outlines)
-    # the first of the best: OSM's, then of a street, then an outline
-    return max(range(len(outlines)), key=lambda i: (not registered[i], linked[i], bool(outlines[i]), -i))
+    return next((i for i, outline in enumerate(outlines) if outline),
+                next((i for i, added in enumerate(registered) if not added), 0))
 
 
 def merged_postcode(postcodes, registered=None):

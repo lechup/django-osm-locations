@@ -84,16 +84,6 @@ class TestWhichRowStays:
     def test_the_first_row_without_one(self):
         assert keeper([False, False]) == 0
 
-    def test_one_of_a_street_before_an_outline_of_none(self):
-        """Plac Defilad 1 of addr:street, not the building of addr:place=Plac Defilad."""
-        assert keeper([True, False], linked=[False, True]) == 1
-
-    def test_osm_s_of_none_before_a_register_s_of_one(self):
-        assert keeper([False, False], registered=[True, False], linked=[True, False]) == 1
-
-    def test_of_the_streets_the_first_outline(self):
-        assert keeper([True, False, True], linked=[False, True, True]) == 2
-
 
 class TestPostcode:
     def test_the_one_most_carry(self):

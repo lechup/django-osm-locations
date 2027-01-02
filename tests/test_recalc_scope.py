@@ -142,6 +142,7 @@ class TestEveryStepIsRestricted:
         'address link in its place': Denorm.get_sql_for_address_street_in_place,
         'address in its street\'s town': Denorm.get_sql_for_address_in_its_streets_town,
         'repeated houses': Denorm.get_sql_for_repeated_houses,
+        'houses of no street': Denorm.get_sql_for_houses_of_no_street,
         'shared address slugs': Denorm.get_sql_for_shared_address_slugs,
         'street postcodes': lambda: Denorm.get_sql_for_postcodes('street', 'street'),
         'place postcodes': lambda: Denorm.get_sql_for_postcodes('place', 'place'),
