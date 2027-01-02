@@ -461,11 +461,30 @@ class TestAHouseOfNoStreetNamedAsOneOfAStreet:
         # where the building is
         assert house.center.coords == pytest.approx((20.0 + 20 * EAST, 50.0))
 
-    def test_osm_s_of_no_street_stays_for_a_register_s_of_one(self, square):
+    def test_not_osm_s_of_no_street_into_a_register_s_of_one(self, square):
+        """OSM's row would stand for the house, and the house be on no street: both stay, as before."""
         osm = address('1', 20.0, 50.0, street_name='', hung_on='Plac Defilad')
-        address('1', 20.0 + 5 * EAST, 50.0, 'Plac Defilad', on=square, registry_id='PRG:1')
+        registered = address('1', 20.0 + 5 * EAST, 50.0, 'Plac Defilad', on=square, registry_id='PRG:1')
         Denorm.merge_repeated_houses()
-        assert self.live() == [osm]
+        assert self.live() == [osm, registered]
+
+    def test_nor_one_of_another_name_of_its_number_beside_it(self, square):
+        """A place numbered without streets is a slug for each number: Plac Zamkowy 1 stays itself."""
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        other = address('1', 20.0 + 60 * EAST, 50.0, street_name='', hung_on='Plac Zamkowy')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [kept, other]
+
+    def test_nor_into_another_name_s_house_nearer_the_other(self, square):
+        """Each of the two goes to its own name's house."""
+        castle = street('Plac Zamkowy', WOLA, 20.0 + 100 * EAST, 50.0, slug='plac-zamkowy-wola')
+        defilad = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        zamkowy = address('1', 20.0 + 100 * EAST, 50.0, 'Plac Zamkowy', on=castle)
+        address('1', 20.0 + 40 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('1', 20.0 + 90 * EAST, 50.0, street_name='', hung_on='Plac Zamkowy')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [defilad, zamkowy]
 
     def test_and_a_register_s_of_none_goes_into_osm_s_of_a_street(self, square):
         kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)

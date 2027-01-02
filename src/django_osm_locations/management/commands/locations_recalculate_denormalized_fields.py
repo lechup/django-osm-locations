@@ -2160,7 +2160,7 @@ class Command(BaseCommand):
         stays, utils.duplicates.keeper); of one of no street, the id of the
         nearest such house within REACH_DEGREES, nearest in metres as
         utils.duplicates measures them, and where it is, which
-        resolve_repeated_houses measures.
+        resolve_repeated_houses measures; and its name, in lower case.
         """
         return """
             WITH houses AS MATERIALIZED (
@@ -2192,7 +2192,7 @@ class Command(BaseCommand):
                          l.id
             )
             SELECT id, own_slug, named, ST_X(center), ST_Y(center), outline, postcode, registered,
-                   postcode_from, linked, target, tx, ty
+                   postcode_from, linked, target, tx, ty, lowered
             FROM (
                 SELECT h.*, k.target, k.tx, k.ty,
                        count(*) OVER (PARTITION BY h.own_slug, h.named) AS n
@@ -2221,50 +2221,67 @@ class Command(BaseCommand):
         The rows of each slug are its houses first, as they always were;
         then a house of no street one of whose rows is within
         SAME_HOUSE_METRES of the row of a street of its name that is nearest
-        it goes into that row's house, all its rows together, and into no
-        other: two of one house near two such stay one, and two houses of
-        the street are not made one by one of no street between them.
+        it goes into that row's house, its rows of that name together, and
+        into no other: two of one house near two such stay one, and two
+        houses of the street are not made one by one of no street between
+        them. Its rows of another name (a place numbered without streets
+        is one slug for each number) stay a house of their own; and none
+        goes where a row of no street would then stand for the house (OSM's
+        before a register's, keeper), which would no longer be on its street.
         """
         from itertools import groupby
 
         from ...utils.duplicates import clusters, keeper, merged_center, merged_postcode, metres_between
 
+        def stays(rows_):
+            # a register's row stands for no house OSM has (registries)
+            registered = [bool(row[7]) if len(row) > 7 else False for row in rows_]
+            linked = [bool(row[9]) if len(row) > 9 else True for row in rows_]
+            return rows_[keeper([row[5] for row in rows_], registered, linked)]
+
+        def apart(rows_):
+            return [[rows_[i] for i in members] for members in clusters([(row[3], row[4]) for row in rows_])]
+
         houses, moving = [], []
         for _, group in groupby(rows, key=lambda row: (row[1], row[2])):
-            group = list(group)
-            for members in clusters([(row[3], row[4]) for row in group]):
-                house = [group[i] for i in members]
-                near = [(metres_between((row[3], row[4]), (row[11], row[12])), row[10]) for row in house
-                        if len(row) > 12 and row[10] is not None]
-                near = [(metres, target) for metres, target in near if metres <= SAME_HOUSE_METRES]
-                (moving if near else houses).append((min(near)[1] if near else None, house))
-        houses = [house for _, house in houses]
+            left = apart(list(group))
+            while left:
+                house = left.pop()
+                near = sorted((metres_between((row[3], row[4]), (row[11], row[12])), row[10], row[13])
+                              for row in house if len(row) > 13 and row[10] is not None)
+                near = [found for found in near if found[0] <= SAME_HOUSE_METRES]
+                if not near:
+                    houses.append(house)
+                    continue
+                _, target, name = near[0]
+                moving.append((target, [row for row in house if row[13] == name]))
+                # the rest, of other names, as houses of their own, which may go to theirs
+                left += apart([row for row in house if row[13] != name])
         of_row = {row[0]: house for house in houses for row in house}
-        for target, house in moving:
-            # into the house of the row it was measured against; as it was where that is not read
+        for target, going in moving:
+            # into the house of the row it was measured against, where a row of a street
+            # stands for it then; as a house of its own where not, or that is not read
             into = of_row.get(target)
-            if into is None:
-                houses.append(house)
+            if into is not None and stays(into + going)[9]:
+                into.extend(going)
             else:
-                into.extend(house)
+                houses += apart(going)
 
         kept, merged = [], []
         for rows_ in houses:
             if len(rows_) < 2:
                 continue
             outlines = [row[5] for row in rows_]
-            # a register's row stands for no house OSM has (registries)
             registered = [bool(row[7]) if len(row) > 7 else False for row in rows_]
             given = [row[8] if len(row) > 8 else '' for row in rows_]
-            linked = [bool(row[9]) if len(row) > 9 else True for row in rows_]
-            stays = rows_[keeper(outlines, registered, linked)]
+            stays_ = stays(rows_)
             lon, lat = merged_center([(row[3], row[4]) for row in rows_], outlines, registered)
             postcode = merged_postcode([row[6] for row in rows_],
                                        [bool(code) or added for code, added in zip(given, registered)])
             # its register's where no row carries it as OSM's own
             sources = [code for row, code in zip(rows_, given) if postcode and row[6] == postcode]
-            kept.append((stays[0], lon, lat, postcode, '' if '' in sources else (sources or [''])[0]))
-            merged.extend((row[0], stays[0]) for row in rows_ if row is not stays)
+            kept.append((stays_[0], lon, lat, postcode, '' if '' in sources else (sources or [''])[0]))
+            merged.extend((row[0], stays_[0]) for row in rows_ if row is not stays_)
         return kept, merged
 
     @classmethod
