@@ -6,6 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction, connection
 from django.db.models import F
 from django.utils.text import slugify
+from ...utils.duplicates import SAME_HOUSE_METRES
 from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
@@ -2149,14 +2150,16 @@ class Command(BaseCommand):
         Python: see utils.duplicates.
 
         An address of no street at all goes with the house of a street in its
-        place whose name it has, the nearest of them: "Plac Defilad 1" of
-        addr:place=Plac Defilad, twice, beside Plac Defilad 1 of
-        addr:street, in Warsaw, where the three of one score were answered in
-        any order. 874 of Poland's houses had one within SAME_HOUSE_METRES
-        (pl-2027-01-01), a square's or a village's of its name ("Czechy 239d"
-        in Czechy), or a register's house of none beside OSM's of a street.
-        ``linked`` says which rows have a street, the one that stays
-        (utils.duplicates.keeper).
+        place whose name it has, within SAME_HOUSE_METRES of it: "Plac
+        Defilad 1" of addr:place=Plac Defilad, twice, beside Plac Defilad 1
+        of addr:street, in Warsaw, where the three of one score were answered
+        in any order. 874 of Poland's houses had one (pl-2027-01-01), a
+        square's or a village's of its name ("Czechy 239d" in Czechy), or a
+        register's house of none beside OSM's of a street. Each row after
+        ``postcode_from``: whether it has a street (``linked``: the one that
+        stays, utils.duplicates.keeper); of one of no street, the slug of the
+        nearest such house and where it is, within REACH_DEGREES of it,
+        which resolve_repeated_houses measures.
         """
         return """
             WITH houses AS MATERIALIZED (
@@ -2172,25 +2175,32 @@ class Command(BaseCommand):
                 FROM "locations_address" a2
                 WHERE NOT is_merged AND center IS NOT NULL AND house_number <> ''{scope}
             ),
-            -- of no street, named as a house of a street in its place: with that house
-            taken AS (
-                SELECT DISTINCT ON (u.id) u.id, l.own_slug AS slug
+            -- of no street, named as a house of a street in its place: the nearest such house
+            taken AS MATERIALIZED (
+                SELECT DISTINCT ON (u.id) u.id, l.own_slug AS target, ST_X(l.center) AS tx, ST_Y(l.center) AS ty
                 FROM houses u
                 JOIN houses l ON l.linked AND l.place_slug = u.place_slug AND l.lowered = u.lowered
+                              AND ST_DWithin(u.center, l.center, {reach})
                 WHERE NOT u.linked AND u.streetless AND u.place_slug <> ''
                 ORDER BY u.id, u.center <-> l.center, l.id
             )
-            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode, registered,
-                   postcode_from, linked
+            SELECT id, own_slug, named, ST_X(center), ST_Y(center), outline, postcode, registered,
+                   postcode_from, linked, target, tx, ty
             FROM (
-                SELECT h.*, coalesce(k.slug, h.own_slug) AS slug,
-                       count(*) OVER (PARTITION BY coalesce(k.slug, h.own_slug), h.named) AS n
+                SELECT h.*, k.target, k.tx, k.ty,
+                       count(*) OVER (PARTITION BY h.own_slug, h.named) AS n
                 FROM houses h LEFT JOIN taken k ON k.id = h.id
             ) t
-            WHERE n > 1
-            ORDER BY slug, named, id
-        """.format(slug=cls.ADDRESS_SLUG, unlinked=cls.UNLINKED,
+            WHERE n > 1 OR target IS NOT NULL
+               OR (linked AND named = '' AND own_slug IN (SELECT target FROM taken))
+            ORDER BY own_slug, named, id
+        """.format(slug=cls.ADDRESS_SLUG, unlinked=cls.UNLINKED, reach=cls.REACH_DEGREES,
                    scope=RecalcScope.sql('address', 'a2'))
+
+    #: How far, in degrees, the house of a street is looked for that one of no
+    #: street of its name may be: SAME_HOUSE_METRES east at 80 degrees north,
+    #: and more of a metre elsewhere. resolve_repeated_houses measures it.
+    REACH_DEGREES = round(SAME_HOUSE_METRES / (111320 * math.cos(math.radians(80))), 6)
 
     @classmethod
     def resolve_repeated_houses(cls, rows):
@@ -2201,19 +2211,39 @@ class Command(BaseCommand):
         postcode, the register it is from)``, and ``(id, kept id)`` for each
         row it stands for. A postcode OSM carries comes before one a register
         gave, on OSM's row or its own.
+
+        The rows of each slug are its houses first, as they always were;
+        then a house of no street whose row is within SAME_HOUSE_METRES of
+        the house of a street of its name goes with that house, all its rows
+        together, so that two of one house near two such houses stay one.
         """
         from itertools import groupby
 
-        from ...utils.duplicates import clusters, keeper, merged_center, merged_postcode
+        from ...utils.duplicates import clusters, keeper, merged_center, merged_postcode, metres_between
+
+        houses, joined = {}, set()
+        for key, group in groupby(rows, key=lambda row: (row[1], row[2])):
+            group = list(group)
+            for members in clusters([(row[3], row[4]) for row in group]):
+                house = [group[i] for i in members]
+                near = [(metres_between((row[3], row[4]), (row[11], row[12])), row[10]) for row in house
+                        if len(row) > 12 and row[10] is not None]
+                near = [(metres, target) for metres, target in near if metres <= SAME_HOUSE_METRES]
+                goes = key
+                if near:
+                    goes = (min(near)[1], '')
+                    joined.add(goes)
+                houses.setdefault(goes, []).append(house)
 
         kept, merged = [], []
-        for _, group in groupby(rows, key=lambda row: (row[1], row[2])):
-            group = list(group)
-            points = [(row[3], row[4]) for row in group]
-            for members in clusters(points):
-                if len(members) < 2:
+        for key, parts in houses.items():
+            if key in joined:
+                # the houses of its street and those of no street that came to them, one by distance
+                every = [row for part in parts for row in part]
+                parts = [[every[i] for i in members] for members in clusters([(row[3], row[4]) for row in every])]
+            for rows_ in parts:
+                if len(rows_) < 2:
                     continue
-                rows_ = [group[i] for i in members]
                 outlines = [row[5] for row in rows_]
                 # a register's row stands for no house OSM has (registries)
                 registered = [bool(row[7]) if len(row) > 7 else False for row in rows_]

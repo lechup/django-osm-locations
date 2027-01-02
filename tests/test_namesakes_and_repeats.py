@@ -515,6 +515,31 @@ class TestAHouseOfNoStreetNamedAsOneOfAStreet:
         live = self.live()
         assert len(live) == 2 and near in live
 
+    def test_two_of_one_house_between_two_such_stay_one(self, square):
+        """Each nearer another piece, both beyond its reach: one house of no street, as before."""
+        street('Plac Defilad', WOLA, 20.0 + 1000 * EAST, 50.0, slug='plac-defilad-wola-2')
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 1000 * EAST, 50.0, 'Plac Defilad', on=Street.objects.get(slug='plac-defilad-wola-2'))
+        address('1', 20.0 + 480 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('1', 20.0 + 520 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 3
+
+    def test_and_one_of_them_in_reach_takes_the_other_with_it(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 90 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('1', 20.0 + 150 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [kept]
+
+    def test_one_of_its_street_alone_is_found_for_it(self, square):
+        """The house of the street repeated nowhere, and one of no street beside it."""
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 30 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('3', 20.0 + 30 * EAST, 50.0, 'Plac Defilad', on=square)
+        Denorm.merge_repeated_houses()
+        assert [a.pk for a in self.live()] == [kept.pk, kept.pk + 2]
+
     def test_twice_changes_nothing_more(self, square):
         address('1', 20.0, 50.0, 'Plac Defilad', on=square)
         address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
