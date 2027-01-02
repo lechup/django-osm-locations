@@ -36,13 +36,18 @@ def street(name, place, x, y, metres=100, slug=None):
 OSM_IDS = itertools.count(1)
 
 
-def address(number, x, y, street_name='Polna', place=WOLA, on=None, way=False, postcode=''):
-    """A node, or with ``way`` the outline of a building."""
+def address(number, x, y, street_name='Polna', place=WOLA, on=None, way=False, postcode='', hung_on=None,
+            registry_id=''):
+    """
+    A node, or with ``way`` the outline of a building; with ``hung_on`` one
+    of no street, of that addr:place.
+    """
     linked = {'street': [[on.name, on.slug]]} if on else {}
+    osm = {} if registry_id else {'way_osm_id' if way else 'node_osm_id': next(OSM_IDS)}
     return Address.objects.create(
-        name='{} {}'.format(street_name or place[0], number), house_number=number,
+        name='{} {}'.format(hung_on or street_name or place[0], number), house_number=number,
         street_name=street_name, center=Point(x, y), place=[place], postcode=postcode,
-        **linked, **{'way_osm_id' if way else 'node_osm_id': next(OSM_IDS)})
+        registry_id=registry_id, **linked, **osm)
 
 
 def live(name):
@@ -420,6 +425,187 @@ class TestOneAddressForEachHouse:
     def test_twice_changes_nothing_more(self, pawia):
         address('23', 20.0, 50.0, 'Pawia', on=pawia, way=True)
         address('23', 20.0 + 12 * EAST, 50.0, 'Pawia', on=pawia)
+        Denorm.merge_repeated_houses()
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 1
+
+
+class TestAHouseOfNoStreetNamedAsOneOfAStreet:
+    """
+    Plac Defilad 1 in Warsaw: the house of addr:street=Plac Defilad, and two
+    of addr:place=Plac Defilad beside it, of one score in the search.
+    """
+
+    @pytest.fixture
+    def square(self):
+        return street('Plac Defilad', WOLA, 20.0, 50.0, slug='plac-defilad-wola')
+
+    def live(self):
+        return list(Address.objects.filter(is_merged=False).order_by('id'))
+
+    def test_is_that_house(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        placed = address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        other = address('1', 20.0, 50.0 + 60 * NORTH, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [kept]
+        for row in (placed, other):
+            row.refresh_from_db()
+            assert (row.is_merged, row.merged_into_id) == (True, kept.pk)
+
+    def test_the_street_s_stays_where_it_is(self, square):
+        """Though the other is the building: a second run measures the same."""
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', way=True)
+        Denorm.merge_repeated_houses()
+        (house,) = self.live()
+        assert house.pk == kept.pk
+        assert house.center.coords == pytest.approx((20.0, 50.0))
+
+    def test_with_the_postcode_it_has_where_the_street_s_has_none(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-901')
+        Denorm.merge_repeated_houses()
+        kept.refresh_from_db()
+        assert (kept.postcode, kept.postcode_registry) == ('00-901', '')
+
+    def test_and_not_where_it_has_one(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square, postcode='00-901')
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-999')
+        Denorm.merge_repeated_houses()
+        kept.refresh_from_db()
+        assert kept.postcode == '00-901'
+
+    def test_osm_s_own_before_one_a_register_gave_it(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        Address.objects.filter(pk=kept.pk).update(postcode='00-999', postcode_registry='PRG')
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-901')
+        Denorm.merge_repeated_houses()
+        kept.refresh_from_db()
+        assert (kept.postcode, kept.postcode_registry) == ('00-901', '')
+
+    def test_and_osm_s_of_two_before_a_register_s_whatever_their_order(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        # two houses of no street, 180 m apart, each 90 m from the street's: the register's first
+        address('1', 20.0 + 90 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-999',
+                registry_id='PRG:1')
+        address('1', 20.0 - 90 * EAST, 50.0, street_name='', hung_on='Plac Defilad', postcode='00-901')
+        Denorm.merge_repeated_houses()
+        kept.refresh_from_db()
+        assert (kept.postcode, kept.postcode_registry) == ('00-901', '')
+        assert self.live() == [kept]
+
+    def test_not_one_of_its_number_in_the_other_case(self, square):
+        """Its old slug is kept by its OSM id and its number as it was."""
+        address('12a', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('12A', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 2
+
+    def test_the_rows_merged_into_it_go_on_with_it(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad', way=True)
+        shop = address('1', 20.0 + 25 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        shop.refresh_from_db()
+        assert self.live() == [kept] and shop.merged_into_id == kept.pk
+
+    def test_not_osm_s_of_no_street_into_a_register_s_of_one(self, square):
+        """A register's stands for no house OSM has: both stay, as before."""
+        osm = address('1', 20.0, 50.0, street_name='', hung_on='Plac Defilad')
+        registered = address('1', 20.0 + 5 * EAST, 50.0, 'Plac Defilad', on=square, registry_id='PRG:1')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [osm, registered]
+
+    def test_and_a_register_s_of_none_goes_into_osm_s_of_a_street(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='Plac Defilad', registry_id='PRG:1')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [kept]
+
+    def test_not_one_far_off(self, square):
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 120 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 2
+
+    def test_not_one_of_another_place(self, square):
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='Plac Defilad', place=KOWALE)
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 2
+
+    def test_nor_one_of_another_name_or_number(self, square):
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='Plac Zamkowy')
+        address('2', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 3
+
+    def test_nor_one_that_names_another_street(self, square):
+        """Of a street not linked yet: it is that street's, by its name."""
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 5 * EAST, 50.0, 'Marszałkowska', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 2
+
+    def test_in_the_case_of_its_name_whatever(self, square):
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 5 * EAST, 50.0, street_name='', hung_on='plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [kept]
+
+    def test_the_nearest_in_metres_not_in_degrees(self, square):
+        """95 m east is more degrees than 140 m north, at 50 degrees."""
+        other = street('Plac Defilad', WOLA, 20.0, 50.0 + 140 * NORTH, slug='plac-defilad-wola-2')
+        east = address('1', 20.0 + 95 * EAST, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0, 50.0 + 140 * NORTH, 'Plac Defilad', on=other)
+        address('1', 20.0, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        live = self.live()
+        assert len(live) == 2 and east in live
+
+    def test_two_of_one_house_between_two_such_stay_one(self, square):
+        """Each nearer another piece, both beyond its reach: one house of no street, as before."""
+        other = street('Plac Defilad', WOLA, 20.0 + 1000 * EAST, 50.0, slug='plac-defilad-wola-2')
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 1000 * EAST, 50.0, 'Plac Defilad', on=other)
+        address('1', 20.0 + 480 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('1', 20.0 + 520 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert len(self.live()) == 3
+
+    def test_a_house_of_two_rows_goes_whole_where_it_stands(self, square):
+        """Measured from where the house is, between its rows."""
+        kept = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 60 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('1', 20.0 + 120 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [kept]
+
+    def test_nor_are_two_houses_of_the_street_made_one_through_it(self, square):
+        """Two buildings of Plac Defilad 1 160 m apart, one of no street 70 m from the first, twice."""
+        first = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        second = address('1', 20.0 + 160 * EAST, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 70 * EAST, 50.0, street_name='', hung_on='Plac Defilad', way=True)
+        Denorm.merge_repeated_houses()
+        Denorm.merge_repeated_houses()
+        assert self.live() == [first, second]
+        first.refresh_from_db()
+        assert first.center.coords == pytest.approx((20.0, 50.0))
+
+    def test_into_each_name_s_own_house(self, square):
+        castle = street('Plac Zamkowy', WOLA, 20.0 + 200 * EAST, 50.0, slug='plac-zamkowy-wola')
+        defilad = address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        zamkowy = address('1', 20.0 + 200 * EAST, 50.0, 'Plac Zamkowy', on=castle)
+        address('1', 20.0 + 30 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
+        address('1', 20.0 + 170 * EAST, 50.0, street_name='', hung_on='Plac Zamkowy')
+        Denorm.merge_repeated_houses()
+        assert self.live() == [defilad, zamkowy]
+
+    def test_twice_changes_nothing_more(self, square):
+        address('1', 20.0, 50.0, 'Plac Defilad', on=square)
+        address('1', 20.0 + 20 * EAST, 50.0, street_name='', hung_on='Plac Defilad')
         Denorm.merge_repeated_houses()
         Denorm.merge_repeated_houses()
         assert len(self.live()) == 1

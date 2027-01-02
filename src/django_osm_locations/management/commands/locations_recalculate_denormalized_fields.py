@@ -6,6 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction, connection
 from django.db.models import F
 from django.utils.text import slugify
+from ...utils.duplicates import SAME_HOUSE_METRES
 from ...utils.progress import progress
 from ...utils.bulk_writes import relax_durability
 from ...utils.query_log import stop_logging_queries
@@ -2214,7 +2215,9 @@ class Command(BaseCommand):
         Mostly a shop or an office carrying the address of the building it is
         in, several buildings under one number, or an address point and the
         outline of its building: see utils.duplicates. The rest keep their
-        rows, marked as merged, and the index leaves them out.
+        rows, marked as merged, and the index leaves them out. Then a house
+        of no street that is a street's goes into it, whole
+        (get_sql_for_houses_of_no_street).
         """
         from django.contrib.gis.geos import Point
         from psycopg2.extras import execute_values
@@ -2249,6 +2252,94 @@ class Command(BaseCommand):
                     WHERE a.id = v.id
                 """, merged, page_size=1000)
             print("  {} houses from {} more rows".format(len(kept), len(merged)))
+            # once each house is one: those of no street that are a street's
+            cursor.execute(cls.get_sql_for_houses_of_no_street())
+            taken = cursor.fetchall()
+            if taken:
+                # for each street's house the one postcode it may take: OSM's own before a
+                # register's, then the least id, whatever page of the update it is on
+                given = {}
+                for gone, into, postcode, source in sorted(
+                        (row for row in taken if row[2]), key=lambda row: (row[1], row[3] != '', row[0])):
+                    given.setdefault(into, (into, postcode, source))
+                execute_values(cursor, cls.HOUSE_OF_NO_STREET_POSTCODE, list(given.values()), page_size=1000)
+                pairs = [(gone, into) for gone, into, *_ in taken]
+                execute_values(cursor, """
+                    UPDATE "locations_address" AS a SET merged_into_id = v.keeper
+                    FROM (VALUES %s) AS v(id, keeper)
+                    WHERE a.merged_into_id = v.id
+                """, pairs, page_size=1000)
+                execute_values(cursor, """
+                    UPDATE "locations_address" AS a SET is_merged = true, merged_into_id = v.keeper
+                    FROM (VALUES %s) AS v(id, keeper)
+                    WHERE a.id = v.id
+                """, pairs, page_size=1000)
+            print("  {} of no street into the house of a street of their name".format(len(taken)))
+
+    #: How far, in degrees, the house of a street is looked for that one of no
+    #: street of its name may be: SAME_HOUSE_METRES east at 80 degrees north,
+    #: and more of a metre elsewhere; measured in metres after.
+    REACH_DEGREES = round(SAME_HOUSE_METRES / (111320 * math.cos(math.radians(80))), 6)
+
+    @classmethod
+    def get_sql_for_houses_of_no_street(cls):
+        """
+        ``(id, id of the house it is, its postcode, the register that is
+        from)`` of each house of no street at all that is the house of a
+        street in its place, of its name in any case and its number as it
+        is, and within
+        SAME_HOUSE_METRES of it -- the nearest of them, in metres, flat, as
+        utils.duplicates measures them.
+
+        "Plac Defilad 1" of addr:place=Plac Defilad, twice, beside Plac
+        Defilad 1 of addr:street in Warsaw: three of one score, answered in
+        any order. 874 of Poland's houses had one (pl-2027-01-01), a square's
+        or a village's of its name ("Czechy 239d" in Czechy), or a register's
+        house of none beside OSM's of a street. Once merge_repeated_houses has
+        made each house one, and of each whole: the house of the street stays
+        as it is, where it is. OSM's house of no street does not go into a
+        register's (a register's stands for none OSM has).
+        """
+        metres = """sqrt(power((ST_X(s.center) - ST_X(l.center))
+                                * cos(radians((ST_Y(s.center) + ST_Y(l.center)) / 2)) * 111320, 2)
+                          + power((ST_Y(s.center) - ST_Y(l.center)) * 110540, 2))"""
+        houses = """
+                SELECT a2.id, a2.place[1][2] AS place_slug, lower(a2.name) AS lowered, a2.house_number,
+                       a2.center,
+                       a2.registry_id <> '' AS registered, a2.postcode,
+                       -- the register its postcode is from, '' where it is OSM's own
+                       CASE WHEN a2.registry_id <> '' THEN split_part(a2.registry_id, ':', 1)
+                            ELSE a2.postcode_registry END AS postcode_from
+                FROM "locations_address" a2
+                WHERE NOT a2.is_merged AND a2.center IS NOT NULL AND a2.house_number <> ''
+                  AND a2.place[1][2] <> ''{scope}""".format(scope=RecalcScope.sql('address', 'a2'))
+        return """
+            WITH streetless AS MATERIALIZED ({houses} AND a2.street_name = '' AND {unlinked}),
+            of_a_street AS MATERIALIZED ({houses} AND NOT {unlinked}),
+            near AS (
+                SELECT s.id, l.id AS into_id, {metres} AS metres, s.postcode, s.postcode_from
+                FROM streetless s
+                -- its number as it is: a link to its slug is kept by OSM id and number
+                -- (search.former_slugs), which 239D and 239d are two of
+                JOIN of_a_street l ON l.place_slug = s.place_slug AND l.lowered = s.lowered
+                                  AND l.house_number = s.house_number
+                                  AND ST_DWithin(s.center, l.center, {reach})
+                                  AND (s.registered OR NOT l.registered)
+            )
+            SELECT DISTINCT ON (id) id, into_id, postcode, postcode_from
+            FROM near WHERE metres <= {same}
+            ORDER BY id, metres, into_id
+        """.format(houses=houses, unlinked=cls.UNLINKED, metres=metres, reach=cls.REACH_DEGREES,
+                   same=SAME_HOUSE_METRES)
+
+    #: The postcode of the house of no street given to the street's, with the
+    #: register it is from, where that has none, or has a register's and this
+    #: is OSM's own: as merged_postcode has them, OSM's before a register's.
+    HOUSE_OF_NO_STREET_POSTCODE = """
+        UPDATE "locations_address" AS a SET postcode = v.postcode, postcode_registry = v.given
+        FROM (VALUES %s) AS v(into_id, postcode, given)
+        WHERE a.id = v.into_id AND (a.postcode = '' OR (a.postcode_registry <> '' AND v.given = ''))
+    """
 
     #: How many settlements a street keeps from its addresses, and how many of
     #: its houses have to name one: one house may be a typo.
