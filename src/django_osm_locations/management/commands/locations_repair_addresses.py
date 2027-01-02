@@ -5,7 +5,10 @@ place, and keep one address for each house -- in a pack's indexes.
 The recalculation does all three now (merge_namesake_streets,
 link_addresses_to_streets_in_their_place, merge_repeated_houses); this does
 them for the packs built before it did, without the database they came from,
-by the same rules: see utils.duplicates. Like locations_repair_ancestry it
+by the same rules: see utils.duplicates -- not yet the house of no street
+the recalculation takes in with a street's of its name, in its place
+(get_sql_for_repeated_houses), which a pack has only once built again. Like
+locations_repair_ancestry it
 works on the live indexes, so a pack is repaired by restoring it, running
 this, and snapshotting it again.
 

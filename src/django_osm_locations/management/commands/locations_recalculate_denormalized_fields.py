@@ -2147,22 +2147,45 @@ class Command(BaseCommand):
         no street yet by the street they name as well, since their slug is
         their place's. Which of them are one house is distance, decided in
         Python: see utils.duplicates.
+
+        An address of no street at all goes with the house of a street in its
+        place whose name it has, the nearest of them: "Plac Defilad 1" of
+        addr:place=Plac Defilad, twice, beside Plac Defilad 1 of
+        addr:street, in Warsaw, where the three of one score were answered in
+        any order. 874 of Poland's houses had one within SAME_HOUSE_METRES
+        (pl-2027-01-01), a square's or a village's of its name ("Czechy 239d"
+        in Czechy), or a register's house of none beside OSM's of a street.
+        ``linked`` says which rows have a street, the one that stays
+        (utils.duplicates.keeper).
         """
         return """
-            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode, registered,
-                   postcode_from
-            FROM (
-                SELECT id, {slug} AS slug,
+            WITH houses AS MATERIALIZED (
+                SELECT id, {slug} AS own_slug,
                        CASE WHEN {unlinked} THEN street_name ELSE '' END AS named,
+                       NOT {unlinked} AS linked, street_name = '' AS streetless,
+                       place[1][2] AS place_slug, lower(name) AS lowered,
                        center, (way_osm_id IS NOT NULL OR relation_osm_id IS NOT NULL) AS outline,
                        postcode, registry_id <> '' AS registered,
                        -- the register its postcode is from, '' where it is OSM's own
                        CASE WHEN registry_id <> '' THEN split_part(registry_id, ':', 1)
-                            ELSE postcode_registry END AS postcode_from,
-                       count(*) OVER (PARTITION BY {slug},
-                                      CASE WHEN {unlinked} THEN street_name ELSE '' END) AS n
+                            ELSE postcode_registry END AS postcode_from
                 FROM "locations_address" a2
                 WHERE NOT is_merged AND center IS NOT NULL AND house_number <> ''{scope}
+            ),
+            -- of no street, named as a house of a street in its place: with that house
+            taken AS (
+                SELECT DISTINCT ON (u.id) u.id, l.own_slug AS slug
+                FROM houses u
+                JOIN houses l ON l.linked AND l.place_slug = u.place_slug AND l.lowered = u.lowered
+                WHERE NOT u.linked AND u.streetless AND u.place_slug <> ''
+                ORDER BY u.id, u.center <-> l.center, l.id
+            )
+            SELECT id, slug, named, ST_X(center), ST_Y(center), outline, postcode, registered,
+                   postcode_from, linked
+            FROM (
+                SELECT h.*, coalesce(k.slug, h.own_slug) AS slug,
+                       count(*) OVER (PARTITION BY coalesce(k.slug, h.own_slug), h.named) AS n
+                FROM houses h LEFT JOIN taken k ON k.id = h.id
             ) t
             WHERE n > 1
             ORDER BY slug, named, id
@@ -2195,7 +2218,8 @@ class Command(BaseCommand):
                 # a register's row stands for no house OSM has (registries)
                 registered = [bool(row[7]) if len(row) > 7 else False for row in rows_]
                 given = [row[8] if len(row) > 8 else '' for row in rows_]
-                stays = rows_[keeper(outlines, registered)]
+                linked = [bool(row[9]) if len(row) > 9 else True for row in rows_]
+                stays = rows_[keeper(outlines, registered, linked)]
                 lon, lat = merged_center([(row[3], row[4]) for row in rows_], outlines, registered)
                 postcode = merged_postcode([row[6] for row in rows_],
                                            [bool(code) or added for code, added in zip(given, registered)])

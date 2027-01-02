@@ -372,7 +372,12 @@ one street, its pieces joined, so there is only ever one to choose. And a
 house is one address however many times the extract has it — a building, the
 shops in it, an address point beside it: one number on one street within
 100 m. It stands where its building outlines are, or its points where it has
-none.
+none. An address of no street whose name is a house's of a street in its
+place -- `Plac Defilad 1` of `addr:place=Plac Defilad` beside `Plac Defilad 1`
+of `addr:street` in Warsaw, a village's of its name beside the street of it
+-- is that house within 100 m, the nearest of them, and the house is the
+street's: it is found on its street. Poland had 874 of them in its build of
+2027-01-01.
 
 Addresses are read in a pass of their own rather than cached with everything
 else: 62.6% of them are building outlines, whose node references come to 43.9
